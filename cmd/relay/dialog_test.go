@@ -68,7 +68,7 @@ func (f *fakeAgent) Turn(ctx context.Context, input string) (string, error) {
 func (f *fakeAgent) Model() string { return f.model }
 func (f *fakeAgent) ID() string    { return f.id }
 func (f *fakeAgent) Alive() bool   { return !f.dead }
-func (f *fakeAgent) Close()        {}
+func (f *fakeAgent) Close()        { f.dead = true }
 
 func captureUI(out *strings.Builder) tui.UI {
 	return tui.UI{Emit: func(e tui.Entry) {
@@ -668,5 +668,59 @@ func TestSessionGrantsAndDenials(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "Subagent · fake/m wants to run a command:\ngit push") {
 		t.Fatal(output.String())
+	}
+}
+
+func TestModeReopensThreadAndPersists(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.options.Mode = harness.ModeAsk
+	var opened []string
+	reject := harness.Mode("")
+	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
+		opened = append(opened, string(a.options.Mode)+" "+resume)
+		if a.options.Mode == reject {
+			return nil, errors.New("mode unavailable")
+		}
+		id := resume
+		if id == "" {
+			id = fmt.Sprintf("thread-%d", len(opened))
+		}
+		return &fakeAgent{id: id, model: "m", turn: func(string) (string, error) { return "reply", nil }}, nil
+	}
+	var status tui.Status
+	a.ui = tui.UI{Status: func(s tui.Status) { status = s }}
+	run := func(text string) error {
+		t.Helper()
+		handled, err := a.command(t.Context(), text)
+		if !handled {
+			t.Fatal(text, "not handled")
+		}
+		return err
+	}
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("/mode yolo"); err != nil || store.Mode() != "yolo" || status.Mode != "yolo" {
+		t.Fatal(err, store.Mode(), status)
+	}
+	if err := a.chat(t.Context(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("/mode ask"); err != nil || store.Mode() != "ask" || status.Mode != "ask" {
+		t.Fatal(err, store.Mode(), status)
+	}
+	reject = harness.ModeAuto
+	if err := run("/mode auto"); err == nil || !strings.Contains(err.Error(), "mode is still ask") || store.Mode() != "ask" || a.options.Mode != harness.ModeAsk {
+		t.Fatal(err, store.Mode(), a.options.Mode)
+	}
+	if err := a.chat(t.Context(), "again"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ask ", "yolo ", "ask thread-2", "auto thread-2", "ask thread-2"}; !slices.Equal(opened, want) || count(a.history.Messages, "reply") != 2 {
+		t.Fatalf("opened = %q, messages = %q", opened, a.history.Messages)
+	}
+	if err := run("/mode fast"); err == nil || !strings.Contains(err.Error(), "usage: /mode") {
+		t.Fatal(err)
 	}
 }

@@ -52,6 +52,15 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	if rules, err := b.Defaults(); err != nil || rules["*"] != "b/two" || rules["review"] != "a/one" {
 		t.Fatal(rules, err)
 	}
+	if mode := b.Mode(); mode != "" {
+		t.Fatal("mode without a saved value", mode)
+	}
+	if err := a.SaveMode("yolo"); err != nil || b.Mode() != "yolo" {
+		t.Fatal(b.Mode(), err)
+	}
+	if err := os.WriteFile(filepath.Join(a.root, "mode.json"), []byte("{"), 0600); err != nil || b.Mode() != "" {
+		t.Fatal("corrupt mode was used", b.Mode(), err)
+	}
 	entries, _, err := a.List()
 	if err != nil || len(entries) != 1 || entries[0].NativeID != "native" {
 		t.Fatal(entries, err)

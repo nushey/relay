@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 func TestDraftAndPermissionRemainSeparate(t *testing.T) {
@@ -218,7 +219,13 @@ func TestHeaderMarksAndRoles(t *testing.T) {
 		t.Fatalf("missing compact mark in narrow view:\n%s", narrowView)
 	}
 
-	m.width = 80
+	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "yolo"})
+	for _, width := range []int{8, 16, 24, 40, 80} {
+		m.width = width
+		if header := m.renderHeader(width); !strings.Contains(header, "yolo") || lipgloss.Width(header) > width {
+			t.Fatalf("header at width %d: %q", width, header)
+		}
+	}
 	m.Update(entryMsg{Role: RoleUser, Text: "Run checks"})
 	m.Update(entryMsg{Role: RoleOrchestrator, Title: "claude/sonnet", Text: "Delegating now."})
 	m.Update(entryMsg{Role: RoleSubagent, Title: "[j1] codex/gpt", Text: "Tests pass."})

@@ -21,9 +21,9 @@ import (
 const instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. Set automatic=true and optional role (plan, implement, review) when you choose the model. Honor a user-specified destination exactly with automatic=false. Never launch background work. Queue at most one delegation per turn. When queued, end the turn immediately without editing, polling, or executing further tools. Relay runs it and returns its ID and state in this thread; read agent_result and report the outcome or ask the user when a decision or approval is needed.\n\n"
 
 const help = `/models · /model [CLI/model] · /default [plan|implement|review|*] CLI/model|-
-/jobs · /diff [id] · /retry [CLI/model] · /help · /exit`
+/mode [ask|auto|yolo] · /jobs · /diff [id] · /retry [CLI/model] · /help · /exit`
 
-var commands = []string{"/model", "/models", "/default", "/jobs", "/diff", "/retry", "/help", "/exit"}
+var commands = []string{"/model", "/models", "/default", "/mode", "/jobs", "/diff", "/retry", "/help", "/exit"}
 
 const principalPaused = "Orchestrator paused on quota. Use /retry to resend the pending input on the same thread, or /model CLI/model to continue on a new thread."
 const turnCancelled = "Turn cancelled."
@@ -59,6 +59,9 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 	}
 	defer release()
 	a := app{ask: ask, ui: ui, repo: repoName(ctx), store: store}
+	if a.options.Mode = harness.Mode(store.Mode()); !a.options.Mode.Valid() {
+		a.options.Mode = harness.ModeAsk
+	}
 	a.updateStatus()
 	if len(os.Args) > 2 {
 		return errors.New("usage: relay [resume | CLI/model]")
@@ -149,7 +152,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 		return err
 	}
 	defer stop()
-	a.options = harness.Options{Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, Approve: a.approve, Ask: a.questions, Notify: a.system, Progress: a.progress}
+	a.options = harness.Options{Mode: a.options.Mode, Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, Approve: a.approve, Ask: a.questions, Notify: a.system, Progress: a.progress}
 	if a.history.ID != "" && a.history.NativeID == "" {
 		a.system("No recoverable native session ID. History is loaded; use /model to start another thread.")
 	} else if err := a.open(ctx, a.history.Harness, a.history.Model, a.history.NativeID); err != nil {
@@ -228,7 +231,7 @@ func (a *app) updateStatus() {
 	if a.coord != nil && (a.coord.Principal != nil || a.coord.Paused != nil) {
 		state = "Paused: quota"
 	}
-	a.ui.SetStatus(tui.Status{Target: a.activeTarget(), Repo: a.repo, State: state})
+	a.ui.SetStatus(tui.Status{Target: a.activeTarget(), Repo: a.repo, State: state, Mode: string(a.options.Mode)})
 }
 
 func (a *app) publishModels() {
@@ -406,6 +409,12 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		if a.history.ID != "" {
 			return true, a.save()
 		}
+	case "/mode":
+		if args == "" {
+			a.system("Mode · " + string(a.options.Mode))
+			return true, nil
+		}
+		return true, a.setMode(ctx, harness.Mode(args))
 	case "/default":
 		if args == "" {
 			if len(c.Defaults) == 0 {
@@ -490,6 +499,39 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		return true, errors.New(message + "See /help")
 	}
 	return true, nil
+}
+
+func (a *app) setMode(ctx context.Context, mode harness.Mode) error {
+	if !mode.Valid() {
+		return errors.New("usage: /mode [ask|auto|yolo]")
+	}
+	previous := a.options.Mode
+	a.options.Mode = mode
+	resume := a.history.NativeID
+	if a.agent != nil {
+		if a.fresh {
+			resume = ""
+		}
+		a.agent.Close()
+	}
+	if a.agent != nil || resume != "" || a.history.ID == "" {
+		if err := a.open(ctx, a.history.Harness, a.history.Model, resume); err != nil {
+			a.options.Mode = previous
+			return fmt.Errorf("mode is still %s: %w", previous, err)
+		}
+	}
+	a.updateStatus()
+	a.system("Mode · " + string(mode) + " · " + map[harness.Mode]string{
+		harness.ModeAsk:  "commands and file edits need your approval",
+		harness.ModeAuto: "each CLI decides what needs your approval",
+		harness.ModeYolo: "commands and file edits run without approval",
+	}[mode])
+	if a.history.ID != "" {
+		if err := a.save(); err != nil {
+			return err
+		}
+	}
+	return a.store.SaveMode(string(mode))
 }
 
 func closest(name string) string {
@@ -722,7 +764,7 @@ func (a *app) worker(ctx context.Context, job session.Job, task string) (string,
 	defer func() { a.job = "" }()
 	open := a.subagent
 	if open == nil {
-		open = harness.Options{Approve: a.approve, Ask: a.questions, Notify: a.system, Progress: a.progress}.Open
+		open = harness.Options{Mode: a.options.Mode, Approve: a.approve, Ask: a.questions, Notify: a.system, Progress: a.progress}.Open
 	}
 	var worker harness.Agent
 	err := a.opening(ctx, func(ctx context.Context) error {

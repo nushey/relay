@@ -131,6 +131,21 @@ func (s *Store) SaveDefaults(rules Preferences) error {
 	return writeJSON(filepath.Join(s.root, "defaults.json"), rules)
 }
 
+func (s *Store) Mode() string {
+	var saved struct {
+		Mode string `json:"mode"`
+	}
+	raw, err := os.ReadFile(filepath.Join(s.root, "mode.json"))
+	if err != nil || json.Unmarshal(raw, &saved) != nil {
+		return ""
+	}
+	return saved.Mode
+}
+
+func (s *Store) SaveMode(mode string) error {
+	return writeJSON(filepath.Join(s.root, "mode.json"), map[string]string{"mode": mode})
+}
+
 func (s *Store) Save(h *History) error {
 	if h.ID == "" {
 		h.ID = rand.Text()

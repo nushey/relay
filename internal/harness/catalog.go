@@ -60,7 +60,25 @@ func (o Options) approve(p Permission) bool {
 	return o.Approve != nil && o.Approve(p)
 }
 
+type Mode string
+
+const (
+	ModeAsk  Mode = "ask"
+	ModeAuto Mode = "auto"
+	ModeYolo Mode = "yolo"
+)
+
+func (m Mode) Valid() bool { return m == ModeAsk || m == ModeAuto || m == ModeYolo }
+
+func (m Mode) rejected(cli, reported string) error {
+	if m == ModeAsk {
+		return fmt.Errorf("%s did not apply the ask mode (reported %q)", cli, reported)
+	}
+	return fmt.Errorf("%s did not apply the %s mode (reported %q). Use /mode ask", cli, m, reported)
+}
+
 type Options struct {
+	Mode                         Mode
 	Executable, Endpoint, Secret string
 	Approve                      func(Permission) bool
 	Ask                          func([]Question) (map[string][]string, bool)

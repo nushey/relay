@@ -365,6 +365,20 @@ func TestCodexProcess(t *testing.T) {
 			os.Exit(2)
 		}
 	}
+	if strings.HasPrefix(mode, "policy:") {
+		var policy map[string]any
+		_ = json.Unmarshal(thread.Params, &policy)
+		if got := fmt.Sprint(policy["approvalPolicy"], " ", policy["approvalsReviewer"], " ", policy["sandbox"]); got != strings.TrimPrefix(mode, "policy:") {
+			fmt.Fprintln(os.Stderr, "unexpected policy", got)
+			os.Exit(2)
+		}
+		applied := map[string]string{"read-only": "readOnly", "workspace-write": "workspaceWrite", "danger-full-access": "dangerFullAccess"}
+		reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model",
+			"approvalPolicy": policy["approvalPolicy"], "approvalsReviewer": policy["approvalsReviewer"], "sandbox": map[string]string{"type": applied[fmt.Sprint(policy["sandbox"])]}})
+	} else if mode == "permissive" {
+		reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model",
+			"approvalPolicy": "never", "approvalsReviewer": "user", "sandbox": map[string]string{"type": "dangerFullAccess"}})
+	}
 	reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model"})
 
 	for i, text := range []string{"delegate", "read result"} {
@@ -502,5 +516,22 @@ func TestCodexRequestsAreReadable(t *testing.T) {
 		if err != nil || out.String() != want+"\n" || asked.Action != "use the tool relay_x/delegate" || !strings.Contains(asked.Detail, `"task": "x"`) || asked.Grant != "" {
 			t.Fatalf("reply = %s, permission = %+v, %v", out.String(), asked, err)
 		}
+	}
+}
+
+func TestCodexModes(t *testing.T) {
+	for mode, policy := range map[Mode]string{
+		ModeAsk:  "untrusted user read-only",
+		ModeAuto: "on-request auto_review workspace-write",
+		ModeYolo: "never user danger-full-access",
+	} {
+		c, err := startCodexTest(t, "policy:"+policy, Options{Mode: mode})
+		if err != nil {
+			t.Fatal(mode, err)
+		}
+		c.Close()
+	}
+	if c, err := startCodexTest(t, "permissive", Options{Mode: ModeAsk}); err == nil || !strings.Contains(err.Error(), "did not apply the ask mode") {
+		t.Fatal(c, err)
 	}
 }

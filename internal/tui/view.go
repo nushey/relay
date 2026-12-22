@@ -102,10 +102,14 @@ func (m *model) renderHeader(width int) string {
 	badgeText, badgeStyled := m.statusBadge()
 	badgeWidth := cells(badgeText) + 1
 	right := badgeStyled + " "
+	if m.status.Mode != "" {
+		right = modeStyle(m.status.Mode).Render(m.status.Mode) + "  " + right
+		badgeWidth += cells(m.status.Mode) + 2
+	}
 
 	avail := width - leftWidth - badgeWidth
 	if avail < 1 {
-		return clip(" "+mark, width)
+		return clip(" "+strings.TrimLeft(m.status.Mode+" "+mark, " "), width)
 	}
 
 	meta := ""
@@ -125,6 +129,16 @@ func (m *model) renderHeader(width int) string {
 
 	gap := max(1, width-leftWidth-metaWidth-badgeWidth)
 	return left + meta + strings.Repeat(" ", gap) + right
+}
+
+func modeStyle(mode string) lipgloss.Style {
+	switch mode {
+	case "yolo":
+		return styleErrorLabel
+	case "auto":
+		return styleAmberBold
+	}
+	return styleMuted
 }
 
 func (m *model) statusBadge() (string, string) {

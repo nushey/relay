@@ -14,6 +14,12 @@ import (
 
 var ErrCodexQuota = errors.New("Codex quota exhausted")
 
+var codexPolicies = map[Mode]struct{ approval, reviewer, sandbox, applied string }{
+	ModeAsk:  {"untrusted", "user", "read-only", "readOnly"},
+	ModeAuto: {"on-request", "auto_review", "workspace-write", "workspaceWrite"},
+	ModeYolo: {"never", "user", "danger-full-access", "dangerFullAccess"},
+}
+
 type Codex struct {
 	*process[codexMessage]
 	options  Options
@@ -126,11 +132,20 @@ func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, res
 	if model != "" {
 		params["model"] = model
 	}
+	policy, managed := codexPolicies[c.options.Mode]
+	if managed {
+		params["approvalPolicy"], params["approvalsReviewer"], params["sandbox"] = policy.approval, policy.reviewer, policy.sandbox
+	}
 	var thread struct {
 		Thread struct {
 			ID string `json:"id"`
 		} `json:"thread"`
-		Model string `json:"model"`
+		Model    string          `json:"model"`
+		Approval json.RawMessage `json:"approvalPolicy"`
+		Reviewer string          `json:"approvalsReviewer"`
+		Sandbox  struct {
+			Type string `json:"type"`
+		} `json:"sandbox"`
 	}
 	if err := c.call(ctx, method, params, &thread); err != nil {
 		return err
@@ -143,6 +158,9 @@ func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, res
 	}
 	if model != "" && thread.Model != "" && thread.Model != model {
 		return fmt.Errorf("Codex selected %q for requested model %q", thread.Model, model)
+	}
+	if managed && (string(thread.Approval) != strconv.Quote(policy.approval) || thread.Reviewer != policy.reviewer || thread.Sandbox.Type != policy.applied) {
+		return c.options.Mode.rejected("Codex", fmt.Sprintf("%s, %s, %s", thread.Approval, thread.Reviewer, thread.Sandbox.Type))
 	}
 	c.threadID = thread.Thread.ID
 	c.model = thread.Model

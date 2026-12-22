@@ -61,6 +61,11 @@ type acpModelState struct {
 			ID string `json:"modelId"`
 		} `json:"availableModels"`
 	} `json:"models"`
+	Modes struct {
+		Available []struct {
+			ID string `json:"id"`
+		} `json:"availableModes"`
+	} `json:"modes"`
 	Config []struct {
 		ID       string           `json:"id"`
 		Category string           `json:"category"`
@@ -112,7 +117,11 @@ func StartAgy(ctx context.Context, options Options, model, resume string) (*Agy,
 }
 
 func startAgy(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options, model, resume string) (*Agy, error) {
-	p, err := startProcess[acpFrame](ctx, command, "Antigravity", options.Secret, "agy", "acp")
+	args := []string{"acp"}
+	if options.Mode == ModeYolo {
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	p, err := startProcess[acpFrame](ctx, command, "Antigravity", options.Secret, "agy", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -195,6 +204,9 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 	if a.id == "" {
 		return errors.New("Antigravity returned an unexpected session ID")
 	}
+	if err := a.setMode(ctx, state); err != nil {
+		return err
+	}
 	config, current, ids := state.modelOptions()
 	a.models = ids
 	a.model.Store(current)
@@ -221,6 +233,24 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 	}
 	if a.Model() != "" && a.Model() != model {
 		return fmt.Errorf("Antigravity selected %q for requested model %q", a.Model(), model)
+	}
+	return nil
+}
+
+func (a *Agy) setMode(ctx context.Context, state acpModelState) error {
+	id := map[Mode]string{ModeAsk: "default", ModeAuto: "auto"}[a.options.Mode]
+	if id == "" {
+		return nil
+	}
+	var offered []string
+	for _, mode := range state.Modes.Available {
+		offered = append(offered, mode.ID)
+	}
+	if !slices.Contains(offered, id) {
+		return a.options.Mode.rejected("Antigravity", "available: "+strings.Join(offered, ", "))
+	}
+	if err := a.call(ctx, "session/set_mode", map[string]string{"sessionId": a.id, "modeId": id}, nil, nil); err != nil {
+		return fmt.Errorf("Antigravity did not apply the %s mode: %w", a.options.Mode, err)
 	}
 	return nil
 }
@@ -291,6 +321,9 @@ func (a *Agy) call(ctx context.Context, method string, params, result any, answe
 				quota := frame.Error.Code == 429 || strings.Contains(normalized, "quota") ||
 					strings.Contains(normalized, "resource_exhausted") || strings.Contains(normalized, "rate limit")
 				return &AgyError{Method: method, Code: frame.Error.Code, Detail: detail, Quota: quota}
+			}
+			if result == nil {
+				return nil
 			}
 			return json.Unmarshal(frame.Result, result)
 		}
@@ -372,7 +405,8 @@ func (a *Agy) answerRequest(frame acpFrame) error {
 		permission.Grant, permission.Paths = "", nil
 	}
 	selected := reject
-	if request.SessionID == a.id && allow != "" && a.options.approve(permission) {
+	if request.SessionID == a.id && allow != "" &&
+		(a.options.Mode == ModeYolo && kinds["allow_once"] != "" || a.options.approve(permission)) {
 		selected = allow
 	}
 	outcome := map[string]string{"outcome": "cancelled"}
@@ -402,7 +436,7 @@ func agyRequest(data json.RawMessage) Permission {
 	case "execute":
 		command := text("CommandLine")
 		for name := range call.Input {
-			if !slices.Contains([]string{"CommandLine", "Cwd", "WaitMsBeforeAsync", "toolAction", "toolSummary"}, name) {
+			if !slices.Contains([]string{"CommandLine", "Cwd", "NotificationTimeoutSeconds", "WaitMsBeforeAsync", "toolAction", "toolSummary"}, name) {
 				command = ""
 			}
 		}

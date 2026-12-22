@@ -94,7 +94,7 @@ func TestClaudeProcess(t *testing.T) {
 		fmt.Println(`{"type":"result","subtype":"success","session_id":"original-thread","result":"finished"}`)
 		os.Exit(0)
 	case "orchestrator", "failed-turn":
-		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"model":"configured-only"}`+"\n", session)
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"model":"configured-only","permissionMode":%q}`+"\n", session, os.Getenv("RELAY_TEST_MODE"))
 		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model"}}`)
 		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test\n./... test-secret"}}]}}`)
 		fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`)
@@ -546,5 +546,40 @@ func TestClaudeRequestIsReadable(t *testing.T) {
 	options := Options{Secret: "hidden", Approve: func(p Permission) bool { seen = p; return true }}
 	if !options.approve(commandPermission("echo hidden")) || seen.Detail != "echo [redacted]" {
 		t.Fatalf("permission = %+v", seen)
+	}
+}
+
+func TestClaudeModes(t *testing.T) {
+	for _, test := range []struct {
+		mode     Mode
+		reported string
+		flags    []string
+		fails    bool
+	}{
+		{ModeAsk, "default", []string{"--permission-mode=manual", `--settings={"permissions":{"ask":["Bash","PowerShell","Edit","Write","NotebookEdit"]}}`}, false},
+		{ModeAuto, "auto", []string{"--permission-mode=auto"}, false},
+		{ModeYolo, "bypassPermissions", []string{"--permission-mode=bypassPermissions"}, false},
+		{ModeAsk, "bypassPermissions", nil, true},
+		{ModeAuto, "default", nil, true},
+	} {
+		t.Setenv("RELAY_TEST_MODE", test.reported)
+		var flags []string
+		fake := fakeClaude(t, "orchestrator")
+		command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			flags = args
+			return fake(ctx, name, args...)
+		}
+		claude, err := startClaude(t.Context(), command, Options{Mode: test.mode}, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer claude.Close()
+		_, err = claude.Turn(t.Context(), "hello")
+		if test.fails != (err != nil) || test.fails && !strings.Contains(err.Error(), "did not apply the "+string(test.mode)+" mode") {
+			t.Fatalf("%s reported as %s: %v", test.mode, test.reported, err)
+		}
+		if !test.fails && !reflect.DeepEqual(flags[7:len(flags)-1], test.flags) {
+			t.Fatalf("flags = %q", flags)
+		}
 	}
 }

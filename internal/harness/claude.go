@@ -26,6 +26,7 @@ type claudeModel struct {
 type claudeFrame struct {
 	Type            string                     `json:"type"`
 	Subtype         string                     `json:"subtype"`
+	PermissionMode  string                     `json:"permissionMode"`
 	SessionID       string                     `json:"session_id"`
 	RequestID       string                     `json:"request_id"`
 	Request         json.RawMessage            `json:"request"`
@@ -61,6 +62,32 @@ type Claude struct {
 	stateMu  sync.RWMutex
 	id       string
 	observed string
+}
+
+const claudeAskRules = `{"permissions":{"ask":["Bash","PowerShell","Edit","Write","NotebookEdit"]}}`
+
+func claudeModeArgs(mode Mode) []string {
+	switch mode {
+	case ModeAsk:
+		return []string{"--permission-mode=manual", "--settings=" + claudeAskRules}
+	case ModeAuto:
+		return []string{"--permission-mode=auto"}
+	case ModeYolo:
+		return []string{"--permission-mode=bypassPermissions"}
+	}
+	return nil
+}
+
+func claudeModeApplied(mode Mode, reported string) bool {
+	switch mode {
+	case ModeAsk:
+		return reported == "default" || reported == "manual"
+	case ModeAuto:
+		return reported == "auto"
+	case ModeYolo:
+		return reported == "bypassPermissions"
+	}
+	return true
 }
 
 func claudeReadOnlyTools(server string) []string {
@@ -236,7 +263,7 @@ func (c *Claude) Turn(ctx context.Context, input string) (string, error) {
 		c.unsure = false
 	}
 	first := !c.started
-	var args []string
+	args := claudeModeArgs(c.options.Mode)
 	if c.model != "" {
 		args = append(args, "--model="+c.model)
 	}
@@ -370,6 +397,7 @@ func claudeTurn(ctx context.Context, command claudeCommand, args []string, expec
 			return err
 		}
 		var turnError string
+		initialized := false
 		progress := tracker{report: options.Progress, secret: options.Secret}
 		for {
 			var event claudeFrame
@@ -381,6 +409,12 @@ func claudeTurn(ctx context.Context, command claudeCommand, args []string, expec
 			}
 			switch event.Type {
 			case "system":
+				if event.Subtype == "init" && !initialized {
+					initialized = true
+					if !claudeModeApplied(options.Mode, event.PermissionMode) {
+						return options.Mode.rejected("Claude Code", event.PermissionMode)
+					}
+				}
 				if event.Subtype == "init" && event.SessionID != "" {
 					id = event.SessionID
 				}

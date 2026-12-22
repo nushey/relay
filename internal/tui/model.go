@@ -59,6 +59,7 @@ type Status struct {
 	Target string
 	Repo   string
 	State  string
+	Mode   string
 }
 
 type Work struct {
@@ -244,6 +245,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Target: safeText(msg.Target),
 			Repo:   safeText(msg.Repo),
 			State:  safeText(msg.State),
+			Mode:   safeText(msg.Mode),
 		}
 		return m, m.next()
 	case modelsMsg:
