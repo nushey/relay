@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"relay/internal/session"
+	"github.com/nushey/relay/internal/session"
 )
 
 func TestPartialDiscovery(t *testing.T) {

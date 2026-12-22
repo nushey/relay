@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"relay/internal/changes"
+	"github.com/nushey/relay/internal/changes"
 )
 
 type History struct {

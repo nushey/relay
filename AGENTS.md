@@ -6,6 +6,7 @@
 - Use `sdd-implement` to execute an approved plan. Respect task order and the caller's commit policy.
 - Check Git status and preserve unrelated changes. Keep edits strictly scoped to the task.
 - Keep all user-facing text, docs, and commit messages in English. Keep `.spec/` out of Git.
+- Follow Gitflow: branch work from `dev` as `feat/*`, `fix/*`, or `refactor/*` (or `hotfix/*`). Cut releases with `scripts/release.sh <patch|minor|major>`.
 
 ## Architecture
 

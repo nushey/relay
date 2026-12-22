@@ -19,25 +19,54 @@ Relay keeps you in one shared workspace and conversation while letting you eithe
 
 To delegate between providers, at least two CLIs must be logged in.
 
-## Build and Run
+## Install and Update
 
-From the repository root:
+No local clone required. Session history and `defaults.json` live outside the binary, so updating keeps your data intact.
+
+### Option 1: Prebuilt binary (no Go required)
 
 **Windows (PowerShell)**
 
 ```powershell
-go build -o relay.exe ./cmd/relay
-.\relay.exe
+$dir = "$env:LOCALAPPDATA\Programs\relay"
+New-Item -ItemType Directory -Force $dir | Out-Null
+Invoke-WebRequest "https://github.com/nushey/relay/releases/latest/download/relay-windows-amd64.exe" -OutFile "$dir\relay.exe"
+# Add $dir to your user PATH once if it isn't already there:
+[Environment]::SetEnvironmentVariable("Path", "$([Environment]::GetEnvironmentVariable('Path', 'User'));$dir", "User")
 ```
+
+To **update** on Windows, re-run the `Invoke-WebRequest` command (close any running `relay.exe` first). Verify optionally against `checksums.txt` from the release with `Get-FileHash "$dir\relay.exe" -Algorithm SHA256`.
 
 **Linux**
 
 ```sh
-go build -o relay ./cmd/relay
-./relay
+curl -fsSL https://github.com/nushey/relay/releases/latest/download/relay-linux-amd64 -o /tmp/relay
+chmod +x /tmp/relay
+sudo mv /tmp/relay /usr/local/bin/relay   # or mv /tmp/relay ~/.local/bin/relay
 ```
 
-Run Relay from your target project directory (put the binary on `PATH` or invoke it by full path):
+To **update** on Linux, re-run the same three commands. Verify optionally with:
+
+```sh
+curl -fsSLO https://github.com/nushey/relay/releases/latest/download/checksums.txt
+sha256sum -c checksums.txt --ignore-missing
+```
+
+### Option 2: `go install` (requires Go 1.26+, no clone)
+
+Install or update on both Windows and Linux with the same command:
+
+```sh
+go install github.com/nushey/relay/cmd/relay@latest
+```
+
+Make sure `%USERPROFILE%\go\bin` (Windows) or `~/go/bin` (Linux) is on your `PATH`.
+
+Release binaries are published automatically on `v*` tags via GitHub Actions. On Windows, `relay.exe` embeds the `logo-min.png` icon from `cmd/relay/rsrc_windows_amd64.syso`.
+
+### Run
+
+Open any project directory and run:
 
 ```sh
 relay                # start with the first available CLI
