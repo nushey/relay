@@ -15,7 +15,7 @@
 - Use authenticated local subscriptions for Claude Code, Codex, and Antigravity (`agy`). Preserve each CLI's native rules, skills, and MCP servers. Do not copy installations, store credentials, use API keys, or edit permanent CLI configs.
 - Apply the global `/mode` (`ask`, `auto`, `yolo`; `ask` by default) to the orchestrator and subagents through launch flags and protocol parameters only. Report a mode that a CLI does not apply, and never fall back to a more permissive one.
 - Discover models from each harness. Start plain `relay` with the saved global `/default` target when available (falling back to `codex → claude → agy`); resolve delegation targets as explicit request > orchestrator choice. Pause on quota exhaustion until the user decides how to continue.
-- Allow one writer per project (including the orchestrator) in the shared working tree without Git worktrees, guarded by `active.lock`. Track diffs against `baseHead`.
+- Allow one writer per project (including the orchestrator) in the shared working tree, guarded by `active.lock` against other `relay` processes. Within one process, delegation batches may run read-only subagents in parallel in the shared tree; parallel writers, or writers mixed with readers, must each use an isolated, ephemeral Git worktree. Track diffs against `baseHead`.
 
 ## Verification
 
