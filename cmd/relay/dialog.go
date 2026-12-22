@@ -38,6 +38,7 @@ type app struct {
 	coord     *session.Coordinator
 	agent     harness.Agent
 	fresh     bool
+	unproven  bool
 	turn      context.Context
 	work      tui.Work
 	job       string
@@ -298,7 +299,7 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 	if a.agent != nil {
 		a.agent.Close()
 	}
-	a.agent, a.fresh = agent, resume == ""
+	a.agent, a.fresh, a.unproven = agent, resume == "", resume == ""
 	a.history.Harness, a.history.Model, a.history.NativeID, a.history.Observed = name, model, agent.ID(), agent.Model()
 	requested := "default"
 	if model != "" {
@@ -338,15 +339,21 @@ func (a *app) opening(ctx context.Context, open func(context.Context) error) err
 	return err
 }
 
-func (a *app) reopen(ctx context.Context) error {
+func (a *app) openThread(ctx context.Context) error {
 	resume := a.history.NativeID
 	if a.fresh {
 		resume = ""
 	}
+	err := a.open(ctx, a.history.Harness, a.history.Model, resume)
+	if a.unproven && errors.Is(err, harness.ErrSessionNotFound) {
+		return a.open(ctx, a.history.Harness, a.history.Model, "")
+	}
+	return err
+}
+
+func (a *app) reopen(ctx context.Context) error {
 	a.system("Restarting " + a.history.Harness + "…")
-	err := a.opening(ctx, func(ctx context.Context) error {
-		return a.open(ctx, a.history.Harness, a.history.Model, resume)
-	})
+	err := a.opening(ctx, a.openThread)
 	if a.cancelled() {
 		return a.turn.Err()
 	}
@@ -507,15 +514,11 @@ func (a *app) setMode(ctx context.Context, mode harness.Mode) error {
 	}
 	previous := a.options.Mode
 	a.options.Mode = mode
-	resume := a.history.NativeID
 	if a.agent != nil {
-		if a.fresh {
-			resume = ""
-		}
 		a.agent.Close()
 	}
-	if a.agent != nil || resume != "" || a.history.ID == "" {
-		if err := a.open(ctx, a.history.Harness, a.history.Model, resume); err != nil {
+	if a.agent != nil || a.history.NativeID != "" || a.history.ID == "" {
+		if err := a.openThread(ctx); err != nil {
 			a.options.Mode = previous
 			return fmt.Errorf("mode is still %s: %w", previous, err)
 		}
@@ -685,6 +688,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 		a.fresh = false
 		a.working("Orchestrator · " + a.activeTarget())
 		text, err := a.agent.Turn(a.turn, input)
+		a.unproven = a.unproven && err != nil
 		a.observe()
 		if text != "" {
 			a.replyMessage(text)

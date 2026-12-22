@@ -724,3 +724,31 @@ func TestModeReopensThreadAndPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestModeAfterCancelledFirstTurnStartsNewThread(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	a.options.Mode = harness.ModeAsk
+	var resumed []string
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		resumed = append(resumed, resume)
+		if resume != "" {
+			return nil, harness.ErrSessionNotFound
+		}
+		return &fakeAgent{id: "native", model: model, turn: func(string) (string, error) {
+			a.work.Cancel()
+			return "", context.Canceled
+		}}, nil
+	}
+	if err := a.open(context.Background(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.chat(context.Background(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.command(context.Background(), "/mode yolo"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(resumed, []string{"", "native", ""}) || a.options.Mode != harness.ModeYolo {
+		t.Fatalf("resumed = %q, mode = %s", resumed, a.options.Mode)
+	}
+}
