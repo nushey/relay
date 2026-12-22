@@ -12,7 +12,7 @@ Relay is a terminal chat for **Codex**, **Claude Code**, and **Antigravity**. Sw
 
 ## Installation
 
-Install at least one supported CLI, make sure it’s on your `PATH`, and sign in with `codex login`, `claude auth login`, or `agy login`. To delegate across providers, sign in to both. Git is optional and enables `/diff`.
+Install at least one supported CLI, make sure it’s on your `PATH`, and sign in with `codex login`, `claude auth login`, or `agy login`. To delegate across providers, sign in to both. Git is optional and enables `/diff`. Running several editing tasks in parallel needs Git 2.38 or later.
 
 ### Option 1 · Go
 
@@ -45,6 +45,38 @@ If you’re using Codex and signed in to Claude Code, try delegating a review.
 
 Press `F3` to follow the review. The result comes back to the same conversation.
 
+## Parallel delegation
+
+Ask for several tasks at once and the active model can delegate up to 8 of them in one turn. Relay runs up to 4 together.
+
+- **Read tasks**, such as reviews and research, can’t edit files. They run in your project directory.
+- **A single editing task** also runs in your project directory.
+- **Several editing tasks, or editing and read tasks together,** give each editor its own temporary Git worktree, starting from your current files, including uncommitted ones. Relay merges the results back as unstaged changes. Outside Git, or with Git older than 2.38, an editing task must run alone.
+
+If a task’s changes conflict with another task or with your own edits, or touch a submodule or nested repository, Relay leaves them out and keeps that worktree. `F3` shows its path. Ask the model to resolve it, then run `/clean`. `/new` and `/clear` also remove the worktrees of the current conversation.
+
+### Prepare worktrees
+
+A new worktree has only tracked and non-ignored files. Two optional files in the repository root add the rest.
+
+`.worktreeinclude` lists ignored files to copy, using `.gitignore` syntax:
+
+```gitignore
+.env
+config/*.local.json
+```
+
+`.relay/worktree.json` shares ignored directories and runs a setup command:
+
+```json
+{
+  "shared_dirs": ["node_modules", ".venv"],
+  "setup": "pnpm install --offline"
+}
+```
+
+`shared_dirs` are linked, not copied, so use them only for dependencies that tasks don’t modify. `setup` runs in each new worktree. Relay asks before running it in `ask` and `auto`, and asks again if the file changes. Only `yolo` runs it without asking.
+
 ## Commands
 
 Use a name from `/models` wherever you see `CLI/model`. To start with a specific model, run `relay CLI/model` in your terminal. Inside Relay, type `/` to browse commands.
@@ -61,7 +93,8 @@ Use a name from `/models` wherever you see `CLI/model`. To start with a specific
 | `/jobs` | Check the status and results of delegated tasks. |
 | `/diff [id]` | Show Git changes for the project or a specific job. |
 | `/usage` | Check provider limits and reset times. |
-| `/retry [CLI/model]` | Continue a task paused by a usage limit. |
+| `/retry [[job-id] CLI/model]` | Continue a task paused by a usage limit. |
+| `/clean` | Remove worktrees preserved from parallel tasks. |
 | `/help` | List the commands available in your installed version. |
 | `/exit` | Quit Relay. |
 
@@ -108,9 +141,10 @@ At an approval prompt, press `y` to allow once, `s` to allow for this session wh
 | Reopen a conversation | Run `relay resume` from the same directory or use `/resume` in chat. |
 | A task stopped unexpectedly | Run `git status` to check for partial changes. Cancelling a task leaves existing edits in place. |
 | The active model hit a limit | Use `/retry` after the limit resets, or `/model CLI/model` to continue on another model. |
-| A delegated task hit a limit | Use `/retry CLI/model` to send the pending task to another model. |
+| A delegated task hit a limit | Use `/retry CLI/model` to send every paused task to another model, or `/retry <job-id> CLI/model` for one. |
+| A parallel task’s changes weren’t merged | Run `/jobs` for the job ID and `/diff <job-id>` for its changes. A patch of each editing worktree’s changes is kept; `F3` shows its path. Apply it with `git apply <path>`. |
 | The original CLI thread is unavailable | Use `/model` to start a new thread with the saved conversation visible. |
 
 When you switch models or retry a delegation on another model, Relay sends the new model your first request, your last three messages with the replies to them, recent delegated work, pending items, and Git status. This can send one provider’s replies to another. Keep secrets out of chat. Relay doesn’t redact them.
 
-Relay saves conversations, jobs, and diffs outside your project in `%APPDATA%\relay` on Windows or `$XDG_CONFIG_HOME/relay` (usually `~/.config/relay`) on Linux.
+Relay saves conversations, jobs, diffs, patches, and temporary worktrees outside your project in `%APPDATA%\relay` on Windows or `$XDG_CONFIG_HOME/relay` (usually `~/.config/relay`) on Linux.
