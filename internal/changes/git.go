@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -137,6 +138,10 @@ func TreeSHA(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return writeTree(ctx, root)
+}
+
+func writeTree(ctx context.Context, root string) (string, error) {
 	out, err := git(ctx, root, "rev-parse", "--git-path", "index")
 	if err != nil {
 		return "", err
@@ -145,21 +150,37 @@ func TreeSHA(ctx context.Context) (string, error) {
 	if !filepath.IsAbs(index) {
 		index = filepath.Join(root, index)
 	}
-	dir, err := os.MkdirTemp("", "relay-index-")
+	env, cleanup, err := tempIndex(index)
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(dir)
-	temp := filepath.Join(dir, "index")
-	if err := copyIndex(index, temp); err != nil {
-		return "", err
-	}
-	env := []string{"GIT_INDEX_FILE=" + temp}
-	if _, err := gitEnv(ctx, root, env, "add", "-A"); err != nil {
+	defer cleanup()
+	if err := addAll(ctx, root, env); err != nil {
 		return "", err
 	}
 	tree, err := gitEnv(ctx, root, env, "write-tree")
 	return strings.TrimSpace(tree), err
+}
+
+func tempIndex(index string) ([]string, func(), error) {
+	dir, err := os.MkdirTemp("", "relay-index-")
+	if err != nil {
+		return nil, nil, err
+	}
+	temp := filepath.Join(dir, "index")
+	if err := copyIndex(index, temp); err != nil {
+		os.RemoveAll(dir)
+		return nil, nil, err
+	}
+	return []string{"GIT_INDEX_FILE=" + temp}, func() { os.RemoveAll(dir) }, nil
+}
+
+func addAll(ctx context.Context, root string, env []string) error {
+	_, err := gitEnv(ctx, root, append([]string{"LC_ALL=C"}, env...), "-c", "core.safecrlf=false", "-c", "advice.addEmbeddedRepo=false", "add", "-A")
+	if err != nil && strings.Contains(err.Error(), "does not have a commit checked out") {
+		return fmt.Errorf("%w: %w", ErrNestedRepository, err)
+	}
+	return err
 }
 
 func copyIndex(from, to string) error {
@@ -291,9 +312,20 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 }
 
 func gitEnv(ctx context.Context, dir string, env []string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	return gitRun(ctx, dir, env, nil, args...)
+}
+
+func gitRun(ctx context.Context, dir string, env []string, stdin []byte, args ...string) (string, error) {
+	options := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false"}
+	if runtime.GOOS == "windows" {
+		options = append(options, "-c", "core.longpaths=true")
+	}
+	cmd := exec.CommandContext(ctx, "git", append(options, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(append(os.Environ(), "GIT_OPTIONAL_LOCKS=0"), env...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
@@ -303,7 +335,11 @@ func gitEnv(ctx context.Context, dir string, env []string, args ...string) (stri
 		if exit, ok := err.(*exec.ExitError); ok && len(exit.Stderr) != 0 {
 			detail = strings.TrimSpace(string(exit.Stderr))
 		}
-		return "", fmt.Errorf("git %s: %s: %w", args[0], detail, err)
+		name := args[0]
+		for i := 0; i+2 < len(args) && args[i] == "-c"; i += 2 {
+			name = args[i+2]
+		}
+		return string(out), fmt.Errorf("git %s: %s: %w", name, detail, err)
 	}
 	return string(out), nil
 }
