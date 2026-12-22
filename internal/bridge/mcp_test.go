@@ -246,6 +246,7 @@ func TestResultOverMCPHidesNativeIDAndSecret(t *testing.T) {
 	c.Restore(&session.History{Jobs: []session.Job{{
 		ID: "j1", Harness: "claude", Model: "candidate", State: "completed",
 		Native: "native-secret-7", Result: "done ref native-secret-7 key " + ch.Secret,
+		Denied: []string{"run a command: echo " + ch.Secret},
 	}}})
 	var out map[string]any
 	if err := call(t.Context(), "agent_result", query{ID: "j1"}, &out); err != nil {
@@ -254,5 +255,12 @@ func TestResultOverMCPHidesNativeIDAndSecret(t *testing.T) {
 	res, _ := out["result"].(string)
 	if strings.Contains(res, "native-secret-7") || strings.Contains(res, ch.Secret) || !strings.Contains(res, "[redacted]") {
 		t.Fatalf("result leaked secret/native ID: %q", res)
+	}
+	if denied, _ := out["denied_actions"].([]any); len(denied) != 1 || denied[0] != "run a command: echo [redacted]" {
+		t.Fatalf("denied actions = %v", out["denied_actions"])
+	}
+	clear(out)
+	if err := call(t.Context(), "agent_status", query{ID: "j1"}, &out); err != nil || out["denied_actions"] != nil {
+		t.Fatal(out, err)
 	}
 }

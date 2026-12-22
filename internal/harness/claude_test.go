@@ -65,7 +65,7 @@ func TestClaudeProcess(t *testing.T) {
 			os.Exit(14)
 		}
 		if slices.Contains(args, "--resume=missing-id") {
-			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"missing-id","errors":["No conversation found with session ID: missing-id"],"startup_failure_reason":"resume_target_not_found"}`)
+			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: missing-id"],"startup_failure_reason":"resume_target_not_found"}`)
 			os.Exit(1)
 		}
 		fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model"},{"value":"detected-provider-model"}]}}}`)
@@ -85,14 +85,19 @@ func TestClaudeProcess(t *testing.T) {
 		}
 	}
 	switch scenario {
+	case "hang":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q}`+"\n", session)
+		hangWithChild()
 	case "different-session":
 		fmt.Println(`{"type":"system","subtype":"init","session_id":"other-thread"}`)
 		fmt.Println(`{"type":"control_request","request_id":"unexpected","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{}}}`)
 		fmt.Println(`{"type":"result","subtype":"success","session_id":"original-thread","result":"finished"}`)
 		os.Exit(0)
 	case "orchestrator", "failed-turn":
-		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"model":"configured-only"}`+"\n", session)
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"model":"configured-only","permissionMode":%q}`+"\n", session, os.Getenv("RELAY_TEST_MODE"))
 		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model"}}`)
+		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test\n./... test-secret"}}]}}`)
+		fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`)
 		if scenario == "failed-turn" {
 			fmt.Printf(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"provider diagnostic","session_id":%q}`+"\n", session)
 		} else {
@@ -140,6 +145,7 @@ func TestClaudeProcess(t *testing.T) {
 	fmt.Println(`{"type":"result","subtype":"success","result":"finished"}`)
 	_, _ = io.Copy(io.Discard, os.Stdin)
 	if scenario == "failed-exit" {
+		fmt.Fprint(os.Stderr, strings.Repeat("old ", 1000)+"key bridge-secret\nlast diagnostic")
 		os.Exit(19)
 	}
 	os.Exit(0)
@@ -208,8 +214,8 @@ func TestClaudeQuestions(t *testing.T) {
 			var asked [][]Question
 			var approvals, notices []string
 			options := Options{
-				Approve: func(prompt string) bool {
-					approvals = append(approvals, prompt)
+				Approve: func(request Permission) bool {
+					approvals = append(approvals, request.Action)
 					return false
 				},
 				Ask: func(questions []Question) (map[string][]string, bool) {
@@ -232,7 +238,7 @@ func TestClaudeQuestions(t *testing.T) {
 			if !test.nilAsk && (len(asked) != 1 || !reflect.DeepEqual(asked[0], want)) {
 				t.Fatalf("questions = %+v", asked)
 			}
-			if len(approvals) != 1 || !strings.Contains(approvals[0], "Edit") {
+			if len(approvals) != 1 || !strings.Contains(approvals[0], "edit files") {
 				t.Fatalf("approvals = %q", approvals)
 			}
 			if len(notices) != 1 || !strings.Contains(notices[0], "docs") || !strings.Contains(notices[0], "Sign in") {
@@ -243,7 +249,7 @@ func TestClaudeQuestions(t *testing.T) {
 }
 
 func TestClaudeRejectsMismatchedSessionBeforeApproval(t *testing.T) {
-	options := Options{Approve: func(string) bool {
+	options := Options{Approve: func(Permission) bool {
 		t.Fatal("received an approval for a different session")
 		return false
 	}}
@@ -291,9 +297,9 @@ func TestClaudeNativeID(t *testing.T) {
 }
 
 func TestClaudeModels(t *testing.T) {
-	models, err := claudeModels(context.Background(), fakeClaude(t, "models"))
-	if err != nil || !reflect.DeepEqual(models, []string{"detected-alias", "detected-provider-model"}) {
-		t.Fatalf("models = %v, err = %v", models, err)
+	models, aliases, err := claudeModels(context.Background(), fakeClaude(t, "models"))
+	if err != nil || !reflect.DeepEqual(models, []string{"detected-provider-model"}) || !reflect.DeepEqual(aliases, []string{"detected-alias"}) {
+		t.Fatalf("models = %v, aliases = %v, err = %v", models, aliases, err)
 	}
 }
 
@@ -342,7 +348,9 @@ func TestClaudeSession(t *testing.T) {
 		}
 		return fake(ctx, executable, args...)
 	}
-	claude, err := startClaude(ctx, command, Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret"}, "requested-model", "")
+	var progress []string
+	report := func(tool string) { progress = append(progress, tool) }
+	claude, err := startClaude(ctx, command, Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret", Progress: report}, "requested-model", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,6 +361,9 @@ func TestClaudeSession(t *testing.T) {
 		if err != nil || answer != "finished" || claude.Model() != "observed-provider-model" || claude.ID() != id {
 			t.Fatalf("turn %q returned %q, %q, %q, %v", input, answer, claude.Model(), claude.ID(), err)
 		}
+	}
+	if want := []string{"Bash: go test ./... [redacted]", "", "Bash: go test ./... [redacted]", ""}; !reflect.DeepEqual(progress, want) {
+		t.Fatalf("progress = %q", progress)
 	}
 	claude.Close()
 	if _, err := claude.Turn(ctx, "after close"); !errors.Is(err, context.Canceled) {
@@ -386,6 +397,48 @@ func TestClaudeSession(t *testing.T) {
 	}
 }
 
+func TestClaudeCancel(t *testing.T) {
+	scenario := "hang"
+	var flags [][]string
+	missing := false
+	command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if args[0] == "--print" && !slices.Contains(args, "--no-session-persistence") {
+			flags = append(flags, args[7:])
+		}
+		if missing && slices.Contains(args, "--no-session-persistence") {
+			args = append(args, "--resume=missing-id")
+		}
+		return fakeClaude(t, scenario)(ctx, name, args...)
+	}
+	for _, missing = range []bool{false, true} {
+		scenario, flags = "hang", nil
+		claude, err := startClaude(t.Context(), command, Options{}, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer claude.Close()
+		id := claude.ID()
+		cancelWithChild(t, func(ctx context.Context) error {
+			_, err := claude.Turn(ctx, "first")
+			return err
+		})
+		if !claude.Alive() {
+			t.Fatal("cancelled session reported dead")
+		}
+		scenario = "orchestrator"
+		if answer, err := claude.Turn(t.Context(), "second"); err != nil || answer != "finished" {
+			t.Fatalf("next turn = %q, %v", answer, err)
+		}
+		want := "--resume=" + id
+		if missing {
+			want = "--session-id=" + claude.ID()
+		}
+		if (claude.ID() != id) != missing || len(flags) != 2 || flags[1][0] != want {
+			t.Fatalf("missing = %t, ID = %q, flags = %v", missing, claude.ID(), flags)
+		}
+	}
+}
+
 func TestClaudeReadOnlyMCPAutoAllow(t *testing.T) {
 	const server = "relay_session123"
 	cases := []struct {
@@ -413,7 +466,7 @@ func TestClaudeReadOnlyMCPAutoAllow(t *testing.T) {
 				t.Fatal(err)
 			}
 			frame := claudeFrame{Type: "control_request", RequestID: "req-1", Request: req}
-			opts := Options{Approve: func(string) bool {
+			opts := Options{Approve: func(Permission) bool {
 				prompted = true
 				return false
 			}}
@@ -443,17 +496,18 @@ func TestRunClaude(t *testing.T) {
 		{scenario: "deny"},
 		{scenario: "early-exit", wantErr: "exited before completing"},
 		{scenario: "failed-exit", wantErr: "exit status 19"},
+		{scenario: "failed-exit", wantErr: "last diagnostic"},
 		{scenario: "quota", wantErr: "rate_limit"},
 		{scenario: "api-key", wantErr: "without a Claude subscription"},
 	} {
 		t.Run(test.scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			var approve func(string) bool
+			var approve func(Permission) bool
 			if test.scenario == "allow" || test.scenario == "deny" {
-				approve = func(details string) bool {
-					if !strings.Contains(details, "Edit") || !strings.Contains(details, "file.txt") {
-						t.Errorf("permission details = %q", details)
+				approve = func(request Permission) bool {
+					if !reflect.DeepEqual(request, Permission{Action: "edit files", Detail: "file.txt", Paths: []string{"file.txt"}}) {
+						t.Errorf("permission = %+v", request)
 					}
 					return test.scenario == "allow"
 				}
@@ -467,5 +521,65 @@ func TestRunClaude(t *testing.T) {
 				t.Fatalf("result = %q, model = %q, err = %v", result, model, err)
 			}
 		})
+	}
+}
+
+func TestClaudeRequestIsReadable(t *testing.T) {
+	for _, test := range []struct {
+		tool, input string
+		want        Permission
+	}{
+		{"Bash", `{"command":"go test ./...","description":"Run tests","timeout":1000}`,
+			Permission{Action: "run a command", Detail: "go test ./...", Grant: "Bash\x00go test ./..."}},
+		{"Bash", `{"command":"go test","dangerouslyDisableSandbox":true}`,
+			Permission{Action: "use the tool Bash", Detail: "{\n  \"command\": \"go test\",\n  \"dangerouslyDisableSandbox\": true\n}"}},
+		{"NotebookEdit", `{"notebook_path":"a.ipynb","new_source":"x"}`,
+			Permission{Action: "edit files", Detail: "a.ipynb", Paths: []string{"a.ipynb"}}},
+		{"mcp__docs__publish", `{"page":"home"}`,
+			Permission{Action: "use the tool mcp__docs__publish", Detail: "{\n  \"page\": \"home\"\n}"}},
+	} {
+		if got := claudeRequest(test.tool, json.RawMessage(test.input)); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s %s = %+v", test.tool, test.input, got)
+		}
+	}
+	var seen Permission
+	options := Options{Secret: "hidden", Approve: func(p Permission) bool { seen = p; return true }}
+	if !options.approve(commandPermission("echo hidden")) || seen.Detail != "echo [redacted]" {
+		t.Fatalf("permission = %+v", seen)
+	}
+}
+
+func TestClaudeModes(t *testing.T) {
+	for _, test := range []struct {
+		mode     Mode
+		reported string
+		flags    []string
+		fails    bool
+	}{
+		{ModeAsk, "default", []string{"--permission-mode=manual", `--settings={"permissions":{"ask":["Bash","PowerShell","Edit","Write","NotebookEdit"]}}`}, false},
+		{ModeAuto, "auto", []string{"--permission-mode=auto"}, false},
+		{ModeYolo, "bypassPermissions", []string{"--permission-mode=bypassPermissions"}, false},
+		{ModeAsk, "bypassPermissions", nil, true},
+		{ModeAuto, "default", nil, true},
+	} {
+		t.Setenv("RELAY_TEST_MODE", test.reported)
+		var flags []string
+		fake := fakeClaude(t, "orchestrator")
+		command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			flags = args
+			return fake(ctx, name, args...)
+		}
+		claude, err := startClaude(t.Context(), command, Options{Mode: test.mode}, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer claude.Close()
+		_, err = claude.Turn(t.Context(), "hello")
+		if test.fails != (err != nil) || test.fails && !strings.Contains(err.Error(), "did not apply the "+string(test.mode)+" mode") {
+			t.Fatalf("%s reported as %s: %v", test.mode, test.reported, err)
+		}
+		if !test.fails && !reflect.DeepEqual(flags[7:len(flags)-1], test.flags) {
+			t.Fatalf("flags = %q", flags)
+		}
 	}
 }

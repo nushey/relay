@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,6 +14,8 @@ import (
 type entryMsg Entry
 type statusMsg Status
 type modelsMsg []string
+type workMsg Work
+type tickMsg time.Time
 type finishedMsg struct{}
 type questionMsg struct {
 	prompt Prompt
@@ -28,9 +32,10 @@ const (
 )
 
 type Prompt struct {
-	Kind   Kind
-	Text   string
-	Secret bool
+	Kind    Kind
+	Text    string
+	Secret  bool
+	Session bool
 }
 
 type Role int
@@ -54,12 +59,20 @@ type Status struct {
 	Target string
 	Repo   string
 	State  string
+	Mode   string
+}
+
+type Work struct {
+	Agent  string
+	Tool   string
+	Cancel func()
 }
 
 type UI struct {
 	Emit   func(Entry)
 	Status func(Status)
 	Models func([]string)
+	Work   func(Work)
 }
 
 func (u UI) Entry(role Role, title, text string) {
@@ -77,6 +90,12 @@ func (u UI) SetStatus(s Status) {
 func (u UI) SetModels(models []string) {
 	if u.Models != nil {
 		u.Models(models)
+	}
+}
+
+func (u UI) SetWork(w Work) {
+	if u.Work != nil {
+		u.Work(w)
 	}
 }
 
@@ -127,11 +146,18 @@ type model struct {
 	entries   []Entry
 	status    Status
 	models    []string
+	work      Work
+	stopping  bool
+	started   time.Time
+	now       time.Time
+	ticking   bool
 	picking   bool
+	filter    input
 	selection int
 	width     int
 	height    int
 	scroll    int
+	markdown  markdownCache
 }
 
 func Run(ctx context.Context, run func(context.Context, func(Prompt) string, UI) error) error {
@@ -164,6 +190,7 @@ func Run(ctx context.Context, run func(context.Context, func(Prompt) string, UI)
 			Emit:   func(e Entry) { emit(entryMsg(e)) },
 			Status: func(s Status) { emit(statusMsg(s)) },
 			Models: func(list []string) { emit(modelsMsg(slices.Clone(list))) },
+			Work:   func(w Work) { emit(workMsg(w)) },
 		}
 		err := run(ctx, ask, ui)
 		done <- err
@@ -198,6 +225,14 @@ func (m *model) next() tea.Cmd {
 	}
 }
 
+func tick() tea.Cmd {
+	return tea.Tick(time.Second, func(now time.Time) tea.Msg { return tickMsg(now) })
+}
+
+func (m *model) elapsed() string {
+	return max(0, m.now.Sub(m.started)).Truncate(time.Second).String()
+}
+
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -211,6 +246,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Target: safeText(msg.Target),
 			Repo:   safeText(msg.Repo),
 			State:  safeText(msg.State),
+			Mode:   safeText(msg.Mode),
 		}
 		return m, m.next()
 	case modelsMsg:
@@ -223,11 +259,27 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.models = list
 		if len(m.models) == 0 {
 			m.picking = false
-			m.selection = 0
-		} else if m.selection >= len(m.models) {
-			m.selection = len(m.models) - 1
+		}
+		m.selection = max(0, min(m.selection, len(m.matches())-1))
+		return m, m.next()
+	case workMsg:
+		if m.work.Cancel == nil {
+			m.started = time.Now()
+			m.now = m.started
+		}
+		m.work = Work{Agent: safeText(msg.Agent), Tool: safeText(msg.Tool), Cancel: msg.Cancel}
+		m.stopping = m.stopping && m.work.Cancel != nil
+		if m.work.Cancel != nil && !m.ticking {
+			m.ticking = true
+			return m, tea.Batch(m.next(), tick())
 		}
 		return m, m.next()
+	case tickMsg:
+		m.now = time.Time(msg)
+		m.ticking = m.work.Cancel != nil
+		if m.ticking {
+			return m, tick()
+		}
 	case questionMsg:
 		msg.prompt.Text = safeText(msg.prompt.Text)
 		m.questions = append(m.questions, msg)
@@ -243,7 +295,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m, m.key(msg)
 	case tea.PasteMsg:
-		if !m.permission() && !m.picking {
+		if m.picking {
+			m.filter.insert(strings.ReplaceAll(safeText(msg.Content), "\n", " "))
+			m.selection = 0
+		} else if !m.permission() {
 			m.editor().insert(safeInput(msg.Content))
 		}
 	}
@@ -266,10 +321,14 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		switch strings.ToLower(key.String()) {
 		case "y", "n":
 			m.consent = strings.ToLower(key.String())
+		case "s":
+			if m.questions[0].prompt.Session {
+				m.consent = "s"
+			}
 		case "enter":
-			m.decide(m.consent == "y")
+			m.decide(cmp.Or(m.consent, "n"))
 		case "esc":
-			m.decide(false)
+			m.decide("n")
 		}
 		return nil
 	}
@@ -279,40 +338,53 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if m.picking {
+		matches := m.matches()
 		switch key.String() {
 		case "up":
 			m.selection = max(0, m.selection-1)
 		case "down":
-			m.selection = min(len(m.models)-1, m.selection+1)
+			m.selection = max(0, min(len(matches)-1, m.selection+1))
 		case "home":
 			m.selection = 0
 		case "end":
-			m.selection = max(0, len(m.models)-1)
+			m.selection = max(0, len(matches)-1)
 		case "enter":
-			m.picking = false
-			if len(m.models) > 0 && m.chat() {
-				command := "/model " + m.models[m.selection]
+			if len(matches) > 0 && m.chat() {
+				m.picking = false
+				command := "/model " + matches[m.selection]
 				m.answer(command, RoleUser, command)
 			}
 		case "esc":
 			m.picking = false
+		default:
+			m.filter.key(key)
+			m.selection = 0
 		}
 		return nil
 	}
 	editor := m.editor()
 	switch key.String() {
+	case "esc":
+		if m.cancellable() {
+			m.stopping = true
+			m.work.Cancel()
+		}
 	case "f2":
 		if m.chat() {
 			if len(m.models) == 0 {
 				m.addEntry(Entry{Role: RoleSystem, Text: "No models available."})
 			} else {
-				m.picking = true
-				m.selection = max(0, slices.Index(m.models, m.status.Target))
+				m.pick()
 			}
 		}
 	case "enter":
 		if len(m.questions) != 0 {
 			value := string(editor.text)
+			if m.chat() && strings.TrimSpace(value) == "/model" && len(m.models) != 0 {
+				*editor = input{}
+				m.pick()
+				return nil
+			}
 			if !m.chat() || strings.TrimSpace(value) != "" {
 				*editor = input{}
 				role, label := RoleUser, value
@@ -329,6 +401,27 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		editor.key(key)
 	}
 	return nil
+}
+
+func (m *model) cancellable() bool {
+	return len(m.questions) == 0 && m.work.Cancel != nil && !m.stopping
+}
+
+func (m *model) pick() {
+	m.picking = true
+	m.filter = input{}
+	m.selection = max(0, slices.Index(m.models, m.status.Target))
+}
+
+func (m *model) matches() []string {
+	filter := strings.ToLower(strings.TrimSpace(string(m.filter.text)))
+	var list []string
+	for _, item := range m.models {
+		if strings.Contains(strings.ToLower(item), filter) {
+			list = append(list, item)
+		}
+	}
+	return list
 }
 
 func (m *model) editor() *input {
@@ -351,12 +444,12 @@ func (m *model) question() bool { return m.kind() == Question }
 
 func (m *model) permission() bool { return m.kind() == Permission || m.kind() == Confirm }
 
-func (m *model) decide(allow bool) {
-	label := map[bool]string{true: "Allowed", false: "Denied"}[allow]
+func (m *model) decide(choice string) {
+	label := map[string]string{"y": "Allowed once", "s": "Allowed for this session", "n": "Denied"}[choice]
 	if m.kind() == Confirm {
-		label = map[bool]string{true: "Yes", false: "No"}[allow]
+		label = map[string]string{"y": "Yes", "n": "No"}[choice]
 	}
-	m.answer(map[bool]string{true: "y", false: "n"}[allow], RoleSystem, label)
+	m.answer(choice, RoleSystem, label)
 }
 
 func (m *model) answer(value string, role Role, label string) {

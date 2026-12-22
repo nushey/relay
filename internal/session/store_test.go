@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -42,7 +43,7 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	if err := a.Save(h); err != nil {
 		t.Fatal(err)
 	}
-	if entries, err := b.List(); err != nil || len(entries) != 0 {
+	if entries, _, err := b.List(); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
 	}
 	if err := a.SaveDefaults(Preferences{"*": "b/two", "review": "a/one"}); err != nil {
@@ -51,7 +52,16 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	if rules, err := b.Defaults(); err != nil || rules["*"] != "b/two" || rules["review"] != "a/one" {
 		t.Fatal(rules, err)
 	}
-	entries, err := a.List()
+	if mode := b.Mode(); mode != "" {
+		t.Fatal("mode without a saved value", mode)
+	}
+	if err := a.SaveMode("yolo"); err != nil || b.Mode() != "yolo" {
+		t.Fatal(b.Mode(), err)
+	}
+	if err := os.WriteFile(filepath.Join(a.root, "mode.json"), []byte("{"), 0600); err != nil || b.Mode() != "" {
+		t.Fatal("corrupt mode was used", b.Mode(), err)
+	}
+	entries, _, err := a.List()
 	if err != nil || len(entries) != 1 || entries[0].NativeID != "native" {
 		t.Fatal(entries, err)
 	}
@@ -185,10 +195,36 @@ func TestHistoryKeptByStartDirectory(t *testing.T) {
 	if err := legacy.Save(&History{ID: "legacy", Messages: []string{"old"}}); err != nil {
 		t.Fatal(err)
 	}
-	if entries, err := open(t, dir).List(); err != nil || len(entries) != 1 || entries[0].ID != "legacy" {
+	if entries, _, err := open(t, dir).List(); err != nil || len(entries) != 1 || entries[0].ID != "legacy" {
 		t.Fatal(entries, err)
 	}
-	if entries, err := open(t, repo).List(); err != nil || len(entries) != 0 {
+	if entries, _, err := open(t, repo).List(); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
+	}
+}
+
+func TestUnreadableSessionsAreSkipped(t *testing.T) {
+	s, err := openStore(t.TempDir(), "one", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(&History{ID: "valid"}); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for name, content := range map[string]string{"broken.json": "{\"ID\":", "empty.json": "", "renamed.json": `{"ID":"other"}`} {
+		path := filepath.Join(s.dir, name)
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, path)
+	}
+	slices.Sort(want)
+	entries, skipped, err := s.List()
+	if err != nil || len(entries) != 1 || entries[0].ID != "valid" || !slices.Equal(skipped, want) {
+		t.Fatal(entries, skipped, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(s.dir, "broken.json")); err != nil || string(data) != "{\"ID\":" {
+		t.Fatal("skipped file changed", string(data), err)
 	}
 }

@@ -4,25 +4,43 @@ import (
 	"context"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nushey/relay/internal/session"
 )
 
-func TestPartialDiscovery(t *testing.T) {
-	models, missing := discover(t.Context(), map[string]discovery{
-		"missing":    func(context.Context) ([]string, error) { return nil, os.ErrNotExist },
-		"signed-out": func(context.Context) ([]string, error) { return nil, os.ErrPermission },
-		"ready":      func(context.Context) ([]string, error) { return []string{"current"}, nil },
+func TestPartialDiscoveryRunsConcurrently(t *testing.T) {
+	var started sync.WaitGroup
+	started.Add(3)
+	probe := func(ids, short []string, err error) discovery {
+		return func(ctx context.Context) ([]string, []string, error) {
+			started.Done()
+			all := make(chan struct{})
+			go func() { started.Wait(); close(all) }()
+			select {
+			case <-all:
+				return ids, short, err
+			case <-time.After(5 * time.Second):
+				t.Error("probes did not run concurrently")
+				return nil, nil, context.DeadlineExceeded
+			}
+		}
+	}
+	models, aliases, missing := discover(t.Context(), map[string]discovery{
+		"missing":    probe(nil, nil, os.ErrNotExist),
+		"signed-out": probe(nil, nil, os.ErrPermission),
+		"ready":      probe([]string{"current"}, []string{"short"}, nil),
 	})
-	if len(models) != 1 || len(missing) != 2 || models["ready"][0] != "current" {
-		t.Fatal(models, missing)
+	if len(models) != 1 || len(missing) != 2 || models["ready"][0] != "current" || aliases["ready"][0] != "short" {
+		t.Fatal(models, aliases, missing)
 	}
 }
 
 func TestDelegationAcrossProcesses(t *testing.T) {
 	ctx := t.Context()
-	models, err := claudeModels(ctx, fakeClaude(t, "models"))
+	models, _, err := claudeModels(ctx, fakeClaude(t, "models"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +54,7 @@ func TestDelegationAcrossProcesses(t *testing.T) {
 	var id string
 	turn := func(ctx context.Context, input string) (string, error) {
 		if id == "" {
-			job, err := c.Delegate(session.Request{Model: models[1], Task: "Change the file"})
+			job, err := c.Delegate(session.Request{Model: models[0], Task: "Change the file"})
 			if err != nil {
 				return "", err
 			}
@@ -53,7 +71,7 @@ func TestDelegationAcrossProcesses(t *testing.T) {
 		if codex.Model() != "reported-model" {
 			t.Fatal("worker started before Codex finished")
 		}
-		return runClaude(ctx, worker, job.Model, task, func(string) bool { return true })
+		return runClaude(ctx, worker, job.Model, task, func(Permission) bool { return true })
 	}
 	answer, err := c.Chat(ctx, "delegate", turn, run, func(session.Job) {})
 	if err != nil || answer != "answer to read result" {

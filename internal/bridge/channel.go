@@ -31,26 +31,33 @@ type catalog struct {
 }
 
 type delegation struct {
-	ID       string `json:"id"`
-	Harness  string `json:"harness"`
-	Model    string `json:"model"`
-	Observed string `json:"observed_model,omitempty"`
-	State    string `json:"state"`
-	Result   string `json:"result,omitempty"`
+	ID       string   `json:"id"`
+	Harness  string   `json:"harness"`
+	Model    string   `json:"model"`
+	Observed string   `json:"observed_model,omitempty"`
+	State    string   `json:"state"`
+	Result   string   `json:"result,omitempty"`
+	Denied   []string `json:"denied_actions,omitempty"`
 }
 
 func public(j session.Job, secret string) delegation {
-	result := j.Result
-	for _, s := range []string{j.Native, secret} {
-		if s != "" {
-			result = strings.ReplaceAll(result, s, "[redacted]")
+	redact := func(text string) string {
+		for _, s := range []string{j.Native, secret} {
+			if s != "" {
+				text = strings.ReplaceAll(text, s, "[redacted]")
+			}
 		}
+		return text
 	}
-	result = strings.TrimSpace(result)
+	result := strings.TrimSpace(redact(j.Result))
+	var denied []string
+	for _, action := range j.Denied {
+		denied = append(denied, redact(action))
+	}
 	if j.Error != "" {
 		result = ""
 	}
-	return delegation{j.ID, j.Harness, j.Model, j.Observed, j.State, result}
+	return delegation{j.ID, j.Harness, j.Model, j.Observed, j.State, result, denied}
 }
 
 func Listen(c *session.Coordinator) (Channel, func() error, error) {
@@ -84,7 +91,7 @@ func Listen(c *session.Coordinator) (Channel, func() error, error) {
 				var job session.Job
 				job, err = c.Lookup(q.ID)
 				if r.URL.Path == "/agent_status" {
-					job.Result, job.Error = "", ""
+					job.Result, job.Error, job.Denied = "", "", nil
 				}
 				response = public(job, channel.Secret)
 			}
