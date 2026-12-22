@@ -190,8 +190,8 @@ func TestDefaultCommandFlatKeysOnly(t *testing.T) {
 		t.Fatalf("default not cleared: %v", a.coord.Defaults)
 	}
 	for _, removed := range []string{"/resources", "/prefer * fake/m", "/once fake/m", "/recover abc", "/agent fake/m"} {
-		if handled, _ := a.command(t.Context(), removed); handled {
-			t.Fatalf("removed command %q was still handled", removed)
+		if handled, err := a.command(t.Context(), removed); !handled || err == nil || !strings.Contains(err.Error(), "unknown command") {
+			t.Fatalf("removed command %q = %v, %v", removed, handled, err)
 		}
 	}
 }
@@ -521,5 +521,23 @@ func TestDeadThreadWithoutTurnsIsReplaced(t *testing.T) {
 	}
 	if !reflect.DeepEqual(resumed, []string{"", "", "thread-2"}) || len(r.inputs["thread-2"]) != 1 {
 		t.Fatal(resumed, r.inputs)
+	}
+}
+
+func TestUnknownCommandsAreReported(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	for text, want := range map[string]string{
+		"/modle x":      "unknown command /modle. Did you mean /model? See /help",
+		"/jbos\nsecond": "unknown command /jbos. Did you mean /jobs? See /help",
+		"/zzzzzzzz":     "unknown command /zzzzzzzz. See /help",
+	} {
+		if handled, err := a.command(t.Context(), text); !handled || err == nil || err.Error() != want {
+			t.Fatalf("%q = %v, %v", text, handled, err)
+		}
+	}
+	for _, text := range []string{"/usr/bin/x fails", "/notes.txt is wrong", "/retry"} {
+		if handled, err := a.command(t.Context(), text); handled || err != nil {
+			t.Fatalf("%q = %v, %v", text, handled, err)
+		}
 	}
 }

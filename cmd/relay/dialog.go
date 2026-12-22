@@ -23,6 +23,8 @@ const instructions = "For delegation, use only the Relay MCP server's list_model
 const help = `/models · /model CLI/model · /default [plan|implement|review|*] CLI/model|-
 /jobs · /diff [id] · /retry [CLI/model] · /help · /exit`
 
+var commands = []string{"/model", "/models", "/default", "/jobs", "/diff", "/retry", "/help", "/exit"}
+
 const principalPaused = "Orchestrator paused on quota. Use /retry to resend the pending input on the same thread, or /model CLI/model to continue on a new thread."
 const delegatePaused = "Delegation paused on quota. Choose a target with /retry CLI/model."
 
@@ -160,7 +162,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 	}
 	for ctx.Err() == nil {
 		text := strings.TrimSpace(ask(tui.Prompt{Kind: tui.Chat, Text: "> "}))
-		if text == "/exit" || ctx.Err() != nil {
+		if strings.HasPrefix(text+" ", "/exit ") || ctx.Err() != nil {
 			return nil
 		}
 		if text == "" {
@@ -436,10 +438,53 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		} else {
 			return true, errors.New("unknown delegation")
 		}
-	default:
+	case "/retry":
 		return false, nil
+	default:
+		name := strings.Fields(cmd)[0]
+		if strings.ContainsAny(name[1:], `/\.`) {
+			return false, nil
+		}
+		message := "unknown command " + name + ". "
+		if match := closest(name); match != "" {
+			message += "Did you mean " + match + "? "
+		}
+		return true, errors.New(message + "See /help")
 	}
 	return true, nil
+}
+
+func closest(name string) string {
+	best, found := 3, ""
+	for _, command := range commands {
+		if d := distance(name, command); d < best {
+			best, found = d, command
+		}
+	}
+	return found
+}
+
+func distance(a, b string) int {
+	rows := make([][]int, len(a)+1)
+	for i := range rows {
+		rows[i] = make([]int, len(b)+1)
+		rows[i][0] = i
+		for j := 1; j <= len(b); j++ {
+			if i == 0 {
+				rows[i][j] = j
+				continue
+			}
+			cost := rows[i-1][j-1]
+			if a[i-1] != b[j-1] {
+				cost++
+			}
+			rows[i][j] = min(cost, rows[i-1][j]+1, rows[i][j-1]+1)
+			if i > 1 && j > 1 && a[i-1] == b[j-2] && a[i-2] == b[j-1] {
+				rows[i][j] = min(rows[i][j], rows[i-2][j-2]+1)
+			}
+		}
+	}
+	return rows[len(a)][len(b)]
 }
 
 func jobLabel(j session.Job) string {
