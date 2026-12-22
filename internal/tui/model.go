@@ -136,8 +136,14 @@ func (in *input) key(key tea.KeyPressMsg) {
 	}
 }
 
+type Config struct {
+	PickTrigger string
+	FormatPick  func(string) string
+}
+
 type model struct {
 	ctx       context.Context
+	config    Config
 	events    <-chan tea.Msg
 	questions []questionMsg
 	draft     input
@@ -160,7 +166,7 @@ type model struct {
 	markdown  markdownCache
 }
 
-func Run(ctx context.Context, run func(context.Context, func(Prompt) string, UI) error) error {
+func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt) string, UI) error) error {
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -180,9 +186,6 @@ func Run(ctx context.Context, run func(context.Context, func(Prompt) string, UI)
 			case answer := <-reply:
 				return answer
 			case <-ctx.Done():
-				if prompt.Kind == Chat {
-					return "/exit"
-				}
 				return ""
 			}
 		}
@@ -196,7 +199,7 @@ func Run(ctx context.Context, run func(context.Context, func(Prompt) string, UI)
 		done <- err
 		emit(finishedMsg{})
 	}()
-	program := tea.NewProgram(&model{ctx: ctx, events: events, width: 80, height: 24}, tea.WithContext(ctx))
+	program := tea.NewProgram(&model{ctx: ctx, config: cfg, events: events, width: 80, height: 24}, tea.WithContext(ctx))
 	_, uiErr := program.Run()
 	cancel()
 	runErr := <-done
@@ -351,7 +354,10 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		case "enter":
 			if len(matches) > 0 && m.chat() {
 				m.picking = false
-				command := "/model " + matches[m.selection]
+				command := matches[m.selection]
+				if m.config.FormatPick != nil {
+					command = m.config.FormatPick(command)
+				}
 				m.answer(command, RoleUser, command)
 			}
 		case "esc":
@@ -380,7 +386,7 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 	case "enter":
 		if len(m.questions) != 0 {
 			value := string(editor.text)
-			if m.chat() && strings.TrimSpace(value) == "/model" && len(m.models) != 0 {
+			if m.chat() && m.config.PickTrigger != "" && strings.TrimSpace(value) == m.config.PickTrigger && len(m.models) != 0 {
 				*editor = input{}
 				m.pick()
 				return nil

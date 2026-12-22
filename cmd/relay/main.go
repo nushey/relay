@@ -17,7 +17,10 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "mcp" {
 		err = bridge.Serve(ctx)
 	} else if info, statErr := os.Stdin.Stat(); statErr == nil && info.Mode()&os.ModeCharDevice != 0 {
-		err = tui.Run(ctx, dialog)
+		err = tui.Run(ctx, tui.Config{
+			PickTrigger: "/model",
+			FormatPick:  func(target string) string { return "/model " + target },
+		}, dialog)
 	} else {
 		input := bufio.NewScanner(os.Stdin)
 		input.Buffer(nil, 1<<20)

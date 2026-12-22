@@ -788,13 +788,15 @@ func TestModeAfterCancelledFirstTurnStartsNewThread(t *testing.T) {
 	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
 	a.options.Mode = harness.ModeAsk
 	var resumed []string
+	var work tui.Work
+	a.ui = tui.UI{Work: func(w tui.Work) { work = w }}
 	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
 		resumed = append(resumed, resume)
 		if resume != "" {
 			return nil, harness.ErrSessionNotFound
 		}
 		return &fakeAgent{id: "native", model: model, turn: func(string) (string, error) {
-			a.work.Cancel()
+			work.Cancel()
 			return "", context.Canceled
 		}}, nil
 	}
@@ -809,5 +811,87 @@ func TestModeAfterCancelledFirstTurnStartsNewThread(t *testing.T) {
 	}
 	if !reflect.DeepEqual(resumed, []string{"", "native", ""}) || a.options.Mode != harness.ModeYolo {
 		t.Fatalf("resumed = %q, mode = %s", resumed, a.options.Mode)
+	}
+}
+
+func TestFormatTargetPrecedence(t *testing.T) {
+	cases := []struct {
+		harness, model, observed, want string
+	}{
+		{"codex", "req", "obs", "codex/obs"},
+		{"codex", "req", "", "codex/req"},
+		{"codex", "", "obs", "codex/obs"},
+		{"codex", "", "", "codex"},
+		{"", "req", "obs", ""},
+	}
+	for _, tc := range cases {
+		if got := formatTarget(tc.harness, tc.model, tc.observed); got != tc.want {
+			t.Fatalf("formatTarget(%q, %q, %q) = %q, want %q", tc.harness, tc.model, tc.observed, got, tc.want)
+		}
+	}
+}
+
+func TestWorkProgressGuardsAndNoDeadlock(t *testing.T) {
+	var seen []tui.Work
+	var callbackAgent string
+	var a *app
+	a = &app{ui: tui.UI{Work: func(w tui.Work) {
+		callbackAgent = a.workAgent()
+		seen = append(seen, w)
+	}}}
+	a.progress("ignored")
+	if len(seen) != 0 {
+		t.Fatalf("progress without cancel emitted %+v", seen)
+	}
+	a.setWork(tui.Work{Agent: "Orchestrator · fake/m", Cancel: func() {}})
+	a.progress("Read file")
+	if len(seen) != 2 || seen[1].Tool != "Read file" || callbackAgent != "Orchestrator · fake/m" {
+		t.Fatalf("seen = %+v, callbackAgent = %q", seen, callbackAgent)
+	}
+	a.working("Subagent · alt/x")
+	if len(seen) != 3 || seen[2].Agent != "Subagent · alt/x" || seen[2].Tool != "" || seen[2].Cancel == nil || callbackAgent != "Subagent · alt/x" {
+		t.Fatalf("working() seen = %+v, callbackAgent = %q", seen, callbackAgent)
+	}
+	a.setWork(tui.Work{})
+	a.progress("ignored after clear")
+	if len(seen) != 4 {
+		t.Fatalf("progress after clear emitted %+v", seen)
+	}
+}
+
+func TestModelsAndNoArgModelCommands(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	var output strings.Builder
+	var published []string
+	a.ui = tui.UI{
+		Emit: captureUI(&output).Emit,
+		Models: func(list []string) {
+			published = list
+		},
+	}
+	if handled, err := a.command(t.Context(), "/models"); !handled || err != nil {
+		t.Fatalf("/models = %v, %v", handled, err)
+	}
+	wantModels := []string{"alt/x", "fake/m", "fake/n"}
+	if !reflect.DeepEqual(published, wantModels) || strings.TrimSpace(output.String()) != strings.Join(wantModels, "\n") {
+		t.Fatalf("published = %v, output = %q", published, output.String())
+	}
+
+	output.Reset()
+	a.history.Observed = "obs-m"
+	if handled, err := a.command(t.Context(), "/model"); !handled || err != nil {
+		t.Fatalf("/model = %v, %v", handled, err)
+	}
+	if strings.TrimSpace(output.String()) != "Orchestrator · fake/obs-m" {
+		t.Fatalf("no-arg /model with observed = %q", output.String())
+	}
+
+	output.Reset()
+	a.history.Model, a.history.Observed = "", ""
+	if handled, err := a.command(t.Context(), "/model"); !handled || err != nil {
+		t.Fatalf("/model empty = %v, %v", handled, err)
+	}
+	if strings.TrimSpace(output.String()) != "Orchestrator · fake" {
+		t.Fatalf("no-arg /model without model = %q", output.String())
 	}
 }

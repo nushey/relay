@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/nushey/relay/internal/bridge"
 	"github.com/nushey/relay/internal/changes"
@@ -19,11 +20,6 @@ import (
 )
 
 const instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. Set automatic=true and optional role (plan, implement, review) when you choose the model. Honor a user-specified destination exactly with automatic=false. Never launch background work. Queue at most one delegation per turn. When queued, end the turn immediately without editing, polling, or executing further tools. Relay runs it and returns its ID and state in this thread; read agent_result and report the outcome or ask the user when a decision or approval is needed.\n\n"
-
-const help = `/models · /model [CLI/model] · /default [plan|implement|review|*] CLI/model|-
-/mode [ask|auto|yolo] · /jobs · /diff [id] · /retry [CLI/model] · /help · /exit`
-
-var commands = []string{"/model", "/models", "/default", "/mode", "/jobs", "/diff", "/retry", "/help", "/exit"}
 
 const principalPaused = "Orchestrator paused on quota. Use /retry to resend the pending input on the same thread, or /model CLI/model to continue on a new thread."
 const turnCancelled = "Turn cancelled."
@@ -40,6 +36,7 @@ type app struct {
 	fresh     bool
 	unproven  bool
 	turn      context.Context
+	workMu    sync.Mutex
 	work      tui.Work
 	job       string
 	grants    map[string]bool
@@ -81,11 +78,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 			return errors.New("no saved sessions in this project")
 		}
 		for i, h := range sessions {
-			model := h.Model
-			if model == "" {
-				model = h.Observed
-			}
-			a.system(fmt.Sprintf("%d  %s · %s/%s · %d messages", i+1, h.Updated.Local().Format("2006-01-02 15:04"), h.Harness, model, len(h.Entries)))
+			a.system(fmt.Sprintf("%d  %s · %s · %d messages", i+1, h.Updated.Local().Format("2006-01-02 15:04"), formatTarget(h.Harness, h.Model, h.Observed), len(h.Entries)))
 		}
 		n, err := strconv.Atoi(strings.TrimSpace(ask(tui.Prompt{Kind: tui.Question, Text: "Session to resume: "})))
 		if err != nil || n < 1 || n > len(sessions) {
@@ -211,18 +204,21 @@ func repoName(ctx context.Context) string {
 	return ""
 }
 
-func (a *app) activeTarget() string {
-	model := a.history.Observed
-	if model == "" {
-		model = a.history.Model
+func formatTarget(harnessName, model, observed string) string {
+	if observed != "" {
+		model = observed
 	}
-	if a.history.Harness == "" {
+	if harnessName == "" {
 		return ""
 	}
 	if model == "" {
-		return a.history.Harness
+		return harnessName
 	}
-	return a.history.Harness + "/" + model
+	return harnessName + "/" + model
+}
+
+func (a *app) activeTarget() string {
+	return formatTarget(a.history.Harness, a.history.Model, a.history.Observed)
 }
 
 func (a *app) updateStatus() {
@@ -233,9 +229,9 @@ func (a *app) updateStatus() {
 	a.ui.SetStatus(tui.Status{Target: a.activeTarget(), Repo: a.repo, State: state, Mode: string(a.options.Mode)})
 }
 
-func (a *app) publishModels() {
+func (a *app) modelList() []string {
 	if a.coord == nil {
-		return
+		return nil
 	}
 	var list []string
 	for _, name := range slices.Sorted(maps.Keys(a.coord.Models())) {
@@ -243,7 +239,14 @@ func (a *app) publishModels() {
 			list = append(list, name+"/"+model)
 		}
 	}
-	a.ui.SetModels(list)
+	return list
+}
+
+func (a *app) publishModels() {
+	if a.coord == nil {
+		return
+	}
+	a.ui.SetModels(a.modelList())
 }
 
 func (a *app) system(text string) {
@@ -328,14 +331,38 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 	return nil
 }
 
+func (a *app) setWork(w tui.Work) {
+	a.workMu.Lock()
+	a.work = w
+	a.workMu.Unlock()
+	a.ui.SetWork(w)
+}
+
 func (a *app) working(agent string) {
+	a.workMu.Lock()
 	a.work.Agent, a.work.Tool = agent, ""
-	a.ui.SetWork(a.work)
+	w := a.work
+	a.workMu.Unlock()
+	a.ui.SetWork(w)
 }
 
 func (a *app) progress(tool string) {
+	a.workMu.Lock()
+	if a.work.Cancel == nil {
+		a.workMu.Unlock()
+		return
+	}
 	a.work.Tool = tool
-	a.ui.SetWork(a.work)
+	w := a.work
+	a.workMu.Unlock()
+	a.ui.SetWork(w)
+}
+
+func (a *app) workAgent() string {
+	a.workMu.Lock()
+	agent := a.work.Agent
+	a.workMu.Unlock()
+	return agent
 }
 
 func (a *app) cancelled() bool { return a.turn != nil && a.turn.Err() != nil }
@@ -383,216 +410,6 @@ func (a *app) observe() {
 		a.systemMessage("Orchestrator · " + a.history.Harness + " · observed " + model)
 		a.updateStatus()
 	}
-}
-
-func (a *app) command(ctx context.Context, text string) (bool, error) {
-	cmd, args, _ := strings.Cut(text, " ")
-	args = strings.TrimSpace(args)
-	c := a.coord
-	switch cmd {
-	case "/help":
-		a.system(help)
-	case "/models":
-		a.publishModels()
-		var lines []string
-		for _, name := range slices.Sorted(maps.Keys(c.Models())) {
-			for _, model := range c.Models()[name] {
-				lines = append(lines, name+"/"+model)
-			}
-		}
-		if len(lines) > 0 {
-			a.system(strings.Join(lines, "\n"))
-		}
-	case "/model":
-		if args == "" {
-			model := a.history.Model
-			if model == "" {
-				model = a.history.Observed
-			}
-			a.system("Orchestrator · " + a.history.Harness + "/" + model)
-			return true, nil
-		}
-		name, model, err := c.Target(args)
-		if err != nil {
-			return true, err
-		}
-		a.history.Paused, a.history.Principal = c.Paused, c.Principal
-		gitStatus, _ := changes.Status(ctx)
-		handoff := session.Handoff(&a.history, gitStatus)
-		if err = a.open(ctx, name, model, ""); err != nil {
-			return true, err
-		}
-		c.Handoff = handoff
-		a.systemMessage("Switched to " + name + "/" + model + ". Previous history remains available in Relay.")
-		if c.Principal != nil {
-			return false, nil
-		}
-		if a.history.ID != "" {
-			return true, a.save()
-		}
-	case "/mode":
-		if args == "" {
-			a.system("Mode · " + string(a.options.Mode))
-			return true, nil
-		}
-		return true, a.setMode(ctx, harness.Mode(args))
-	case "/default":
-		if args == "" {
-			if len(c.Defaults) == 0 {
-				a.system("No defaults configured.")
-			} else {
-				for _, key := range slices.Sorted(maps.Keys(c.Defaults)) {
-					a.system(key + " → " + c.Defaults[key])
-				}
-			}
-			return true, nil
-		}
-		key, value, _ := strings.Cut(args, " ")
-		value = strings.TrimSpace(value)
-		if !session.ValidDefaultKey(key) {
-			return true, errors.New("usage: /default [plan|implement|review|*] CLI/model|-")
-		}
-		if value == "" {
-			if v := c.Defaults[key]; v != "" {
-				a.system(key + " → " + v)
-			} else {
-				a.system("No default for " + key)
-			}
-			return true, nil
-		}
-		if value == "-" {
-			delete(c.Defaults, key)
-		} else {
-			name, model, err := c.Target(value)
-			if err != nil {
-				return true, err
-			}
-			value = name + "/" + model
-			c.Defaults[key] = value
-		}
-		if err := a.store.SaveDefaults(c.Defaults); err != nil {
-			return true, err
-		}
-		a.system("/default · " + key + " → " + value)
-	case "/jobs":
-		if len(a.history.Jobs) == 0 {
-			a.system("No delegations yet.")
-			return true, nil
-		}
-		for _, job := range a.history.Jobs {
-			body := strings.TrimRight(job.Result+"\n"+job.Error, "\n")
-			a.ui.Entry(tui.RoleSubagent, jobLabel(job), body)
-		}
-	case "/diff":
-		if args == "" {
-			head, err := changes.Head(ctx)
-			if errors.Is(err, changes.ErrOutsideRepository) {
-				a.system("Not a Git repository: diff unavailable.")
-				return true, nil
-			}
-			if err != nil {
-				return true, err
-			}
-			current, err := changes.DiffFrom(ctx, head)
-			if err != nil {
-				return true, err
-			}
-			a.diff("Current state", describe(current, nil))
-			if a.history.TurnDiff != "" {
-				a.diff("Changes during the last turn", a.history.TurnDiff)
-			}
-		} else if diff, ok := a.history.Diffs[args]; ok {
-			a.diff("Changes during delegation "+args, diff)
-		} else {
-			return true, errors.New("unknown delegation")
-		}
-	case "/retry":
-		return false, nil
-	default:
-		name := strings.Fields(cmd)[0]
-		if strings.ContainsAny(name[1:], `/\.`) {
-			return false, nil
-		}
-		message := "unknown command " + name + ". "
-		if match := closest(name); match != "" {
-			message += "Did you mean " + match + "? "
-		}
-		return true, errors.New(message + "See /help")
-	}
-	return true, nil
-}
-
-func (a *app) setMode(ctx context.Context, mode harness.Mode) error {
-	if !mode.Valid() {
-		return errors.New("usage: /mode [ask|auto|yolo]")
-	}
-	previous := a.options.Mode
-	a.options.Mode = mode
-	if a.agent != nil {
-		a.agent.Close()
-	}
-	if a.agent != nil || a.history.NativeID != "" || a.history.ID == "" {
-		if err := a.openThread(ctx); err != nil {
-			a.options.Mode = previous
-			return fmt.Errorf("mode is still %s: %w", previous, err)
-		}
-	}
-	a.updateStatus()
-	a.system("Mode · " + string(mode) + " · " + map[harness.Mode]string{
-		harness.ModeAsk:  "commands and file edits need your approval",
-		harness.ModeAuto: "each CLI decides what needs your approval",
-		harness.ModeYolo: "commands and file edits run without approval",
-	}[mode])
-	if a.history.ID != "" {
-		if err := a.save(); err != nil {
-			return err
-		}
-	}
-	return a.store.SaveMode(string(mode))
-}
-
-func closest(name string) string {
-	best, found := 3, ""
-	for _, command := range commands {
-		if d := distance(name, command); d < best {
-			best, found = d, command
-		}
-	}
-	return found
-}
-
-func distance(a, b string) int {
-	rows := make([][]int, len(a)+1)
-	for i := range rows {
-		rows[i] = make([]int, len(b)+1)
-		rows[i][0] = i
-		for j := 1; j <= len(b); j++ {
-			if i == 0 {
-				rows[i][j] = j
-				continue
-			}
-			cost := rows[i-1][j-1]
-			if a[i-1] != b[j-1] {
-				cost++
-			}
-			rows[i][j] = min(cost, rows[i-1][j]+1, rows[i][j-1]+1)
-			if i > 1 && j > 1 && a[i-1] == b[j-2] && a[i-2] == b[j-1] {
-				rows[i][j] = min(rows[i][j], rows[i-2][j-2]+1)
-			}
-		}
-	}
-	return rows[len(a)][len(b)]
-}
-
-func jobLabel(j session.Job) string {
-	label := fmt.Sprintf("[%s] %s/%s · %s", j.ID, j.Harness, j.Model, j.State)
-	if j.State != session.StateRunning {
-		if j.Observed == "" {
-			return label + " · unverified model"
-		}
-		label += " · observed " + j.Observed
-	}
-	return label
 }
 
 func (a *app) systemMessage(line string) {
@@ -654,12 +471,8 @@ func (a *app) chat(ctx context.Context, text string) error {
 	var cancel context.CancelFunc
 	a.turn, cancel = context.WithCancel(ctx)
 	defer cancel()
-	a.work.Cancel = cancel
-	a.working("Orchestrator · " + a.activeTarget())
-	defer func() {
-		a.work = tui.Work{}
-		a.ui.SetWork(a.work)
-	}()
+	a.setWork(tui.Work{Agent: "Orchestrator · " + a.activeTarget(), Cancel: cancel})
+	defer func() { a.setWork(tui.Work{}) }()
 	work := func(_ context.Context, job session.Job, task string) (string, string, error) {
 		return a.worker(ctx, job, task)
 	}
@@ -724,14 +537,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 	if persistErr != nil {
 		return persistErr
 	}
-	if headErr == nil {
-		diff, diffErr := changes.DiffFrom(ctx, baseHead)
-		a.history.TurnDiff = describe(diff, diffErr)
-	} else if errors.Is(headErr, changes.ErrOutsideRepository) {
-		a.history.TurnDiff = "Not a Git repository: diff unavailable."
-	} else {
-		a.history.TurnDiff = describe("", headErr)
-	}
+	a.history.TurnDiff = recordDiff(ctx, baseHead, headErr)
 	a.updateStatus()
 	if a.cancelled() && ctx.Err() == nil {
 		a.systemMessage(turnCancelled)
@@ -759,6 +565,14 @@ func describe(diff string, err error) string {
 	return diff
 }
 
+func recordDiff(ctx context.Context, baseHead string, headErr error) string {
+	if headErr != nil {
+		return describe("", headErr)
+	}
+	diff, diffErr := changes.DiffFrom(ctx, baseHead)
+	return describe(diff, diffErr)
+}
+
 func (a *app) worker(ctx context.Context, job session.Job, task string) (string, string, error) {
 	baseHead, headErr := changes.Head(ctx)
 	defer func() {
@@ -766,15 +580,10 @@ func (a *app) worker(ctx context.Context, job session.Job, task string) (string,
 			if a.history.Diffs == nil {
 				a.history.Diffs = map[string]string{}
 			}
-			if headErr == nil {
-				diff, diffErr := changes.DiffFrom(ctx, baseHead)
-				a.history.Diffs[job.ID] = describe(diff, diffErr)
-			} else {
-				a.history.Diffs[job.ID] = describe("", headErr)
-			}
+			a.history.Diffs[job.ID] = recordDiff(ctx, baseHead, headErr)
 		}
 	}()
-	a.working(strings.TrimSuffix("Subagent · "+job.Harness+"/"+job.Model, "/"))
+	a.working("Subagent · " + formatTarget(job.Harness, job.Model, ""))
 	a.job = job.ID
 	defer func() { a.job = "" }()
 	open := a.subagent
@@ -823,106 +632,4 @@ func (a *app) record(j session.Job) {
 		}
 	}
 	a.history.Jobs = append(a.history.Jobs, j)
-}
-
-func (a *app) approve(p harness.Permission) bool {
-	if a.cancelled() {
-		return false
-	}
-	edit := len(p.Paths) != 0 && inProject(p.Paths)
-	summary := p.Action + ": " + p.Detail
-	if p.Grant != "" && a.grants[p.Grant] || edit && a.edits {
-		a.system("Allowed for this session · " + summary)
-		return true
-	}
-	a.system(a.work.Agent + " wants to " + p.Action + ":\n" + p.Detail)
-	prompt := tui.Prompt{Kind: tui.Permission, Text: "Allow? [y once/N] ", Session: p.Grant != "" || edit}
-	if prompt.Session {
-		prompt.Text = "Allow? [y once/s session/N] "
-	}
-	answer := strings.ToLower(strings.TrimSpace(a.ask(prompt)))
-	if a.cancelled() {
-		return false
-	}
-	switch {
-	case answer == "y":
-		return true
-	case answer == "s" && prompt.Session:
-		if edit {
-			a.edits = true
-		} else {
-			if a.grants == nil {
-				a.grants = map[string]bool{}
-			}
-			a.grants[p.Grant] = true
-		}
-		return true
-	}
-	if a.job != "" {
-		a.coord.Deny(a.job, summary)
-	}
-	return false
-}
-
-func inProject(paths []string) bool {
-	root, err := changes.Root(context.Background())
-	if err != nil || root == "" {
-		root, err = os.Getwd()
-	}
-	return err == nil && !slices.ContainsFunc(paths, func(path string) bool { return !changes.Contains(root, path) })
-}
-
-func (a *app) questions(questions []harness.Question) (map[string][]string, bool) {
-	if a.cancelled() {
-		return nil, false
-	}
-	answers := map[string][]string{}
-	for i, q := range questions {
-		a.system(strings.TrimSuffix(fmt.Sprintf("Question %d/%d · %s", i+1, len(questions), q.Header), " · "))
-		a.system(q.Text)
-		for n, c := range q.Choices {
-			a.system(strings.TrimSuffix(fmt.Sprintf("%d. %s: %s", n+1, c.Label, c.Description), ": "))
-		}
-		hint := "Answer"
-		if len(q.Choices) > 0 {
-			hint = "Option number"
-			if q.Multiple {
-				hint = "Comma-separated option numbers"
-			}
-			if q.Other {
-				hint += " or custom answer"
-			}
-		}
-		for {
-			text := strings.TrimSpace(a.ask(tui.Prompt{Kind: tui.Question, Text: hint + " (empty or Esc cancels): ", Secret: q.Secret}))
-			if text == "" {
-				return nil, false
-			}
-			if values, ok := choose(q, text); ok {
-				answers[q.ID] = values
-				break
-			}
-			a.fail("Invalid answer")
-		}
-	}
-	return answers, true
-}
-
-func choose(q harness.Question, text string) ([]string, bool) {
-	var picked []string
-	for _, part := range strings.Split(text, ",") {
-		n, err := strconv.Atoi(strings.TrimSpace(part))
-		if err != nil || n < 1 || n > len(q.Choices) {
-			picked = nil
-			break
-		}
-		picked = append(picked, q.Choices[n-1].Label)
-	}
-	if len(picked) == 1 || len(picked) > 1 && q.Multiple {
-		return picked, true
-	}
-	if q.Other || len(q.Choices) == 0 {
-		return []string{text}, true
-	}
-	return nil, false
 }

@@ -42,8 +42,15 @@ func TestDraftAndPermissionRemainSeparate(t *testing.T) {
 	}
 }
 
+func testPickerConfig() Config {
+	return Config{
+		PickTrigger: "/model",
+		FormatPick:  func(target string) string { return "/model " + target },
+	}
+}
+
 func TestModelPickerUsesStructuredModels(t *testing.T) {
-	m := &model{width: 80, height: 24}
+	m := &model{config: testPickerConfig(), width: 80, height: 24}
 	m.Update(statusMsg{Target: "codex/model-first", Repo: "relay"})
 	m.Update(modelsMsg{"codex/model-first", "claude/model-second"})
 	answer := make(chan string, 1)
@@ -73,7 +80,7 @@ func typeText(m *model, text string) {
 }
 
 func TestModelCommandOpensFilterablePicker(t *testing.T) {
-	m := &model{width: 80, height: 24}
+	m := &model{config: testPickerConfig(), width: 80, height: 24}
 	m.Update(modelsMsg{"claude/model-one", "codex/model-two", "codex/other"})
 	answer := make(chan string, 1)
 	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, answer})
