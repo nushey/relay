@@ -1,0 +1,471 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func fakeClaude(t *testing.T, scenario string) claudeCommand {
+	for _, key := range []string{
+		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+	} {
+		t.Setenv(key, "")
+	}
+	return func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestClaudeProcess$", "--", scenario}, args...)...)
+	}
+}
+
+func TestClaudeProcess(t *testing.T) {
+	if len(os.Args) < 5 || os.Args[2] != "--" {
+		return
+	}
+	scenario := os.Args[3]
+	args := os.Args[4:]
+	if reflect.DeepEqual(args, []string{"auth", "status"}) {
+		if scenario == "api-key" {
+			fmt.Println(`{"loggedIn":true,"authMethod":"api_key"}`)
+		} else {
+			fmt.Println(`{"loggedIn":true,"authMethod":"claude.ai"}`)
+		}
+		os.Exit(0)
+	}
+	switch scenario {
+	case "models":
+		if !strings.Contains(strings.Join(args, " "), "--no-session-persistence") {
+			os.Exit(11)
+		}
+	case "allow", "deny", "early-exit", "failed-exit", "quota":
+		if !reflect.DeepEqual(args, []string{
+			"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
+			"--permission-prompt-tool=stdio", "--model=detected-provider-model",
+		}) {
+			os.Exit(12)
+		}
+	}
+	decoder := json.NewDecoder(os.Stdin)
+	var request claudeFrame
+	if decoder.Decode(&request) != nil {
+		os.Exit(13)
+	}
+	if request.Type == "control_request" {
+		if request.RequestID != "relay-init" {
+			os.Exit(14)
+		}
+		if slices.Contains(args, "--resume=missing-id") {
+			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"missing-id","errors":["No conversation found with session ID: missing-id"],"startup_failure_reason":"resume_target_not_found"}`)
+			os.Exit(1)
+		}
+		fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model"},{"value":"detected-provider-model"}]}}}`)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
+	if request.Type != "user" {
+		os.Exit(15)
+	}
+	var session string
+	for _, arg := range args {
+		if id, ok := strings.CutPrefix(arg, "--session-id="); ok {
+			session = id
+		}
+		if id, ok := strings.CutPrefix(arg, "--resume="); ok {
+			session = id
+		}
+	}
+	switch scenario {
+	case "different-session":
+		fmt.Println(`{"type":"system","subtype":"init","session_id":"other-thread"}`)
+		fmt.Println(`{"type":"control_request","request_id":"unexpected","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{}}}`)
+		fmt.Println(`{"type":"result","subtype":"success","session_id":"original-thread","result":"finished"}`)
+		os.Exit(0)
+	case "orchestrator", "failed-turn":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"model":"configured-only"}`+"\n", session)
+		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model"}}`)
+		if scenario == "failed-turn" {
+			fmt.Printf(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"provider diagnostic","session_id":%q}`+"\n", session)
+		} else {
+			fmt.Printf(`{"type":"result","subtype":"success","result":"finished","session_id":%q}`+"\n", session)
+		}
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	case "question", "question-cancel":
+		claudeQuestionProcess(decoder, scenario)
+		os.Exit(0)
+	}
+	if scenario == "early-exit" {
+		os.Exit(0)
+	}
+	if scenario == "quota" {
+		fmt.Println(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}`)
+		fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true}`)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
+	fmt.Println(`{"type":"control_request","request_id":"edit-1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"file.txt"}}}`)
+	var reply struct {
+		Type     string `json:"type"`
+		Response struct {
+			ID       string `json:"request_id"`
+			Response struct {
+				Behavior string            `json:"behavior"`
+				Input    map[string]string `json:"updatedInput"`
+			} `json:"response"`
+		} `json:"response"`
+	}
+	if decoder.Decode(&reply) != nil || reply.Type != "control_response" || reply.Response.ID != "edit-1" {
+		os.Exit(16)
+	}
+	if scenario == "allow" {
+		if reply.Response.Response.Behavior != "allow" || reply.Response.Response.Input["file_path"] != "file.txt" {
+			os.Exit(17)
+		}
+	} else if reply.Response.Response.Behavior != "deny" {
+		os.Exit(18)
+	}
+	fmt.Println(`{"type":"system","subtype":"init","model":"configured-only"}`)
+	fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model"}}`)
+	fmt.Println(`{"type":"assistant","parent_tool_use_id":"child-use","message":{"model":"child-model"}}`)
+	fmt.Println(`{"type":"result","subtype":"success","result":"finished"}`)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	if scenario == "failed-exit" {
+		os.Exit(19)
+	}
+	os.Exit(0)
+}
+
+func claudeQuestionProcess(decoder *json.Decoder, scenario string) {
+	questions := `[{"question":"Which scope?","header":"Scope","options":[{"label":"Narrow","description":"One file"},{"label":"Wide","description":"All files"}],"multiSelect":false},` +
+		`{"question":"Which checks?","header":"Checks","options":[{"label":"Tests","description":"Run tests"},{"label":"Lint","description":"Run lint"}],"multiSelect":true}]`
+	fmt.Println(`{"type":"control_request","request_id":"ask-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"use-1","input":{"questions":` + questions + `,"metadata":{"source":"skill"}}}}`)
+	var reply struct {
+		Type     string `json:"type"`
+		Response struct {
+			ID       string `json:"request_id"`
+			Subtype  string `json:"subtype"`
+			Response struct {
+				Behavior string `json:"behavior"`
+				Message  string `json:"message"`
+				Action   string `json:"action"`
+				Input    struct {
+					Questions json.RawMessage   `json:"questions"`
+					Answers   map[string]string `json:"answers"`
+					Metadata  map[string]string `json:"metadata"`
+				} `json:"updatedInput"`
+			} `json:"response"`
+		} `json:"response"`
+	}
+	if decoder.Decode(&reply) != nil || reply.Type != "control_response" || reply.Response.ID != "ask-1" {
+		os.Exit(20)
+	}
+	answer := reply.Response.Response
+	if scenario == "question-cancel" {
+		if answer.Behavior != "deny" || answer.Message == "" {
+			os.Exit(21)
+		}
+	} else if answer.Behavior != "allow" || string(answer.Input.Questions) != questions || answer.Input.Metadata["source"] != "skill" ||
+		!reflect.DeepEqual(answer.Input.Answers, map[string]string{"Which scope?": "Narrow", "Which checks?": "Tests, Lint"}) {
+		os.Exit(22)
+	}
+	fmt.Println(`{"type":"control_cancel_request","request_id":"withdrawn"}`)
+	fmt.Println(`{"type":"control_request","request_id":"edit-1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"file.txt"}}}`)
+	if decoder.Decode(&reply) != nil || reply.Response.ID != "edit-1" || reply.Response.Response.Behavior != "deny" {
+		os.Exit(23)
+	}
+	fmt.Println(`{"type":"control_request","request_id":"elicit-1","request":{"subtype":"elicitation","mcp_server_name":"docs","message":"Sign in","mode":"form","requested_schema":{"type":"object"}}}`)
+	if decoder.Decode(&reply) != nil || reply.Response.ID != "elicit-1" || reply.Response.Subtype != "success" || reply.Response.Response.Action != "cancel" {
+		os.Exit(24)
+	}
+	fmt.Println(`{"type":"system","subtype":"init","session_id":"question-id"}`)
+	fmt.Println(`{"type":"result","subtype":"success","result":"finished","session_id":"question-id"}`)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+func TestClaudeQuestions(t *testing.T) {
+	for _, test := range []struct {
+		scenario string
+		answer   bool
+		nilAsk   bool
+	}{
+		{scenario: "question", answer: true},
+		{scenario: "question-cancel"},
+		{scenario: "question-cancel", nilAsk: true},
+	} {
+		t.Run(fmt.Sprintf("%s-%t", test.scenario, test.nilAsk), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			var asked [][]Question
+			var approvals, notices []string
+			options := Options{
+				Approve: func(prompt string) bool {
+					approvals = append(approvals, prompt)
+					return false
+				},
+				Ask: func(questions []Question) (map[string][]string, bool) {
+					asked = append(asked, questions)
+					return map[string][]string{"Which scope?": {"Narrow"}, "Which checks?": {"Tests", "Lint"}}, test.answer
+				},
+				Notify: func(message string) { notices = append(notices, message) },
+			}
+			if test.nilAsk {
+				options.Ask = nil
+			}
+			text, _, _, err := claudeTurn(ctx, fakeClaude(t, test.scenario), nil, "", "Ask me", options, "")
+			if err != nil || text != "finished" {
+				t.Fatalf("turn = %q, %v", text, err)
+			}
+			want := []Question{
+				{ID: "Which scope?", Header: "Scope", Text: "Which scope?", Choices: []Choice{{"Narrow", "One file"}, {"Wide", "All files"}}, Other: true},
+				{ID: "Which checks?", Header: "Checks", Text: "Which checks?", Choices: []Choice{{"Tests", "Run tests"}, {"Lint", "Run lint"}}, Multiple: true, Other: true},
+			}
+			if !test.nilAsk && (len(asked) != 1 || !reflect.DeepEqual(asked[0], want)) {
+				t.Fatalf("questions = %+v", asked)
+			}
+			if len(approvals) != 1 || !strings.Contains(approvals[0], "Edit") {
+				t.Fatalf("approvals = %q", approvals)
+			}
+			if len(notices) != 1 || !strings.Contains(notices[0], "docs") || !strings.Contains(notices[0], "Sign in") {
+				t.Fatalf("notices = %q", notices)
+			}
+		})
+	}
+}
+
+func TestClaudeRejectsMismatchedSessionBeforeApproval(t *testing.T) {
+	options := Options{Approve: func(string) bool {
+		t.Fatal("received an approval for a different session")
+		return false
+	}}
+	agent, err := startClaude(t.Context(), fakeClaude(t, "different-session"), options, "", "original-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	if _, err := agent.Turn(t.Context(), "continue"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatal(err)
+	}
+}
+
+func TestClaudeNativeID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := startClaude(ctx, fakeClaude(t, "orchestrator"), Options{}, "", "missing-id"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("missing session error = %v", err)
+	}
+	fake := fakeClaude(t, "failed-turn")
+	var flags []string
+	command := func(ctx context.Context, executable string, args ...string) *exec.Cmd {
+		if args[0] == "--print" {
+			flags = append(flags, args[len(args)-1])
+		}
+		return fake(ctx, executable, args...)
+	}
+	claude, err := startClaude(ctx, command, Options{}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer claude.Close()
+	id := claude.ID()
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(id) {
+		t.Fatalf("ID before the first turn = %q", id)
+	}
+	for range 2 {
+		if result, err := claude.Turn(ctx, "work"); err == nil || !strings.Contains(err.Error(), "provider diagnostic") || result != "" || claude.ID() != id {
+			t.Fatalf("failed turn = %q, %v, ID = %q", result, err, claude.ID())
+		}
+	}
+	if !reflect.DeepEqual(flags, []string{"--session-id=" + id, "--resume=" + id}) {
+		t.Fatalf("session flags = %v", flags)
+	}
+}
+
+func TestClaudeModels(t *testing.T) {
+	models, err := claudeModels(context.Background(), fakeClaude(t, "models"))
+	if err != nil || !reflect.DeepEqual(models, []string{"detected-alias", "detected-provider-model"}) {
+		t.Fatalf("models = %v, err = %v", models, err)
+	}
+}
+
+func TestClaudeSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	fake := fakeClaude(t, "orchestrator")
+	var turns [][]string
+	var paths []string
+	var toolNames []string
+	command := func(ctx context.Context, executable string, args ...string) *exec.Cmd {
+		if args[0] == "--print" && !slices.Contains(args, "--no-session-persistence") {
+			turns = append(turns, args)
+			for i, arg := range args {
+				if strings.Contains(arg, "test-secret") || arg == "--strict-mcp-config" {
+					t.Fatalf("unexpected Claude Code argument %q", arg)
+				}
+				if arg != "--mcp-config" {
+					continue
+				}
+				path := args[i+1]
+				paths = append(paths, path)
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var config struct {
+					Servers map[string]struct {
+						Command string            `json:"command"`
+						Args    []string          `json:"args"`
+						Env     map[string]string `json:"env"`
+					} `json:"mcpServers"`
+				}
+				if err := json.Unmarshal(data, &config); err != nil || len(config.Servers) != 1 {
+					t.Fatalf("invalid session MCP configuration: %v", err)
+				}
+				for name, server := range config.Servers {
+					toolNames = append(toolNames, name)
+					if !strings.HasPrefix(name, "relay_") || server.Command != "relay-executable" ||
+						!reflect.DeepEqual(server.Args, []string{"mcp"}) ||
+						!reflect.DeepEqual(server.Env, map[string]string{"RELAY_ENDPOINT": "test-endpoint", "RELAY_SECRET": "test-secret"}) {
+						t.Fatal("incorrect session MCP configuration")
+					}
+				}
+			}
+		}
+		return fake(ctx, executable, args...)
+	}
+	claude, err := startClaude(ctx, command, Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret"}, "requested-model", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer claude.Close()
+	id := claude.ID()
+	for _, input := range []string{"first", "second"} {
+		answer, err := claude.Turn(ctx, input)
+		if err != nil || answer != "finished" || claude.Model() != "observed-provider-model" || claude.ID() != id {
+			t.Fatalf("turn %q returned %q, %q, %q, %v", input, answer, claude.Model(), claude.ID(), err)
+		}
+	}
+	claude.Close()
+	if _, err := claude.Turn(ctx, "after close"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("closed session returned %v", err)
+	}
+	worker, err := startClaude(ctx, command, Options{}, "", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Close()
+	if _, err := worker.Turn(ctx, "resumed"); err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 2 || toolNames[0] != toolNames[1] {
+		t.Fatalf("expected two turns with one stable session server name, got %v", toolNames)
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("temporary MCP configuration still exists: %v", err)
+		}
+	}
+	allowed := "--allowedTools=" + strings.Join(claudeReadOnlyTools(toolNames[0]), ",")
+	for i, want := range [][]string{
+		{"--model=requested-model", "--session-id=" + id, "--mcp-config", paths[0], allowed},
+		{"--model=requested-model", "--resume=" + id, "--mcp-config", paths[1], allowed},
+		{"--resume=" + id},
+	} {
+		if got := turns[i][7:]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("turn %d flags = %v, want %v", i, got, want)
+		}
+	}
+}
+
+func TestClaudeReadOnlyMCPAutoAllow(t *testing.T) {
+	const server = "relay_session123"
+	cases := []struct {
+		tool       string
+		wantAllow  bool
+		wantPrompt bool
+	}{
+		{tool: "mcp__" + server + "__list_models", wantAllow: true},
+		{tool: "mcp__" + server + "__agent_status", wantAllow: true},
+		{tool: "mcp__" + server + "__agent_result", wantAllow: true},
+		{tool: "mcp__" + server + "__delegate", wantAllow: false, wantPrompt: true},
+		{tool: "mcp__relay_other__list_models", wantAllow: false, wantPrompt: true},
+		{tool: "Edit", wantAllow: false, wantPrompt: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.tool, func(t *testing.T) {
+			var out strings.Builder
+			prompted := false
+			req, err := json.Marshal(map[string]any{
+				"subtype":   "can_use_tool",
+				"tool_name": tc.tool,
+				"input":     map[string]any{"id": "j1"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame := claudeFrame{Type: "control_request", RequestID: "req-1", Request: req}
+			opts := Options{Approve: func(string) bool {
+				prompted = true
+				return false
+			}}
+			if err := claudePermission(json.NewEncoder(&out), frame, opts, server); err != nil {
+				t.Fatal(err)
+			}
+			if prompted != tc.wantPrompt {
+				t.Fatalf("prompted = %v, want %v", prompted, tc.wantPrompt)
+			}
+			wantBehavior := "deny"
+			if tc.wantAllow {
+				wantBehavior = "allow"
+			}
+			if !strings.Contains(out.String(), `"behavior":"`+wantBehavior+`"`) {
+				t.Fatalf("response = %s, want %s", out.String(), wantBehavior)
+			}
+		})
+	}
+}
+
+func TestRunClaude(t *testing.T) {
+	for _, test := range []struct {
+		scenario string
+		wantErr  string
+	}{
+		{scenario: "allow"},
+		{scenario: "deny"},
+		{scenario: "early-exit", wantErr: "exited before completing"},
+		{scenario: "failed-exit", wantErr: "exit status 19"},
+		{scenario: "quota", wantErr: "rate_limit"},
+		{scenario: "api-key", wantErr: "without a Claude subscription"},
+	} {
+		t.Run(test.scenario, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			var approve func(string) bool
+			if test.scenario == "allow" || test.scenario == "deny" {
+				approve = func(details string) bool {
+					if !strings.Contains(details, "Edit") || !strings.Contains(details, "file.txt") {
+						t.Errorf("permission details = %q", details)
+					}
+					return test.scenario == "allow"
+				}
+			}
+			result, model, err := runClaude(ctx, fakeClaude(t, test.scenario), "detected-provider-model", "Change the file", approve)
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("error = %v, want %q", err, test.wantErr)
+				}
+			} else if err != nil || result != "finished" || model != "observed-provider-model" {
+				t.Fatalf("result = %q, model = %q, err = %v", result, model, err)
+			}
+		})
+	}
+}

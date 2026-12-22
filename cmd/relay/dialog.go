@@ -1,0 +1,697 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"relay/internal/bridge"
+	"relay/internal/changes"
+	"relay/internal/harness"
+	"relay/internal/session"
+	"relay/internal/tui"
+)
+
+const instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. Set automatic=true and optional role (plan, implement, review) when you choose the model. Honor a user-specified destination exactly with automatic=false. Never launch background work. Queue at most one delegation per turn. When queued, end the turn immediately without editing, polling, or executing further tools. Relay runs it and returns its ID and state in this thread; read agent_result and report the outcome or ask the user when a decision or approval is needed.\n\n"
+
+const help = `/models · /model CLI/model · /default [plan|implement|review|*] CLI/model|-
+/jobs · /diff [id] · /retry [CLI/model] · /help · /exit`
+
+const principalPaused = "Orchestrator paused on quota. Use /retry to resend the pending input on the same thread, or /model CLI/model to continue on a new thread."
+const delegatePaused = "Delegation paused on quota. Choose a target with /retry CLI/model."
+
+type app struct {
+	ask       func(tui.Prompt) string
+	ui        tui.UI
+	repo      string
+	store     *session.Store
+	history   session.History
+	coord     *session.Coordinator
+	agent     harness.Agent
+	options   harness.Options
+	principal func(context.Context, string, string, string) (harness.Agent, error)
+	subagent  func(context.Context, string, string, string) (harness.Agent, error)
+}
+
+func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
+	store, err := session.OpenStore(ctx)
+	if err != nil {
+		return err
+	}
+	release, err := store.Lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	a := app{ask: ask, ui: ui, repo: repoName(ctx), store: store}
+	a.updateStatus()
+	if len(os.Args) > 2 {
+		return errors.New("usage: relay [resume | CLI/model]")
+	}
+	var requestedTarget string
+	if len(os.Args) == 2 && os.Args[1] == "resume" {
+		sessions, err := store.List()
+		if err != nil {
+			return err
+		}
+		if len(sessions) == 0 {
+			return errors.New("no saved sessions in this project")
+		}
+		for i, h := range sessions {
+			model := h.Model
+			if model == "" {
+				model = h.Observed
+			}
+			a.system(fmt.Sprintf("%d  %s · %s/%s · %d messages", i+1, h.Updated.Local().Format("2006-01-02 15:04"), h.Harness, model, len(h.Messages)))
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(ask(tui.Prompt{Kind: tui.Question, Text: "Session to resume: "})))
+		if err != nil || n < 1 || n > len(sessions) {
+			return errors.New("invalid session")
+		}
+		a.history = sessions[n-1]
+		for _, line := range a.history.Messages {
+			a.replay(line)
+		}
+		if count := markInterrupted(&a.history); count > 0 {
+			if err := store.Save(&a.history); err != nil {
+				return err
+			}
+			a.system(fmt.Sprintf("Warning: marked %d running job(s) as interrupted; check git status.", count))
+		}
+	} else if len(os.Args) == 2 {
+		requestedTarget = os.Args[1]
+	}
+	a.system("Discovering sessions and models…")
+	models, unavailable := harness.Discover(ctx)
+	for _, name := range slices.Sorted(maps.Keys(unavailable)) {
+		a.fail(name + " unavailable · " + unavailable[name])
+	}
+	if len(models) == 0 {
+		if a.history.ID != "" {
+			ask(tui.Prompt{Kind: tui.Question, Text: "No CLI available. Press Enter to close history."})
+			return nil
+		}
+		return errors.New("no authenticated CLI with available models")
+	}
+	if a.history.Diffs == nil {
+		a.history.Diffs = map[string]string{}
+	}
+	a.coord = session.New(models)
+	a.coord.Restore(&a.history)
+	a.publishModels()
+	a.coord.Defaults, err = store.Defaults()
+	if err != nil {
+		return err
+	}
+	if requestedTarget != "" {
+		if name, model, err := a.coord.Target(requestedTarget); err == nil {
+			a.history.Harness, a.history.Model = name, model
+		} else {
+			a.history.Harness, a.history.Model, _ = strings.Cut(requestedTarget, "/")
+		}
+	}
+	if a.history.Harness == "" {
+		for _, name := range []string{"codex", "claude", "agy"} {
+			if len(models[name]) > 0 {
+				a.history.Harness = name
+				break
+			}
+		}
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	channel, stop, err := bridge.Listen(a.coord)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	a.options = harness.Options{Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, Approve: a.approve, Ask: a.questions, Notify: a.system}
+	if a.history.ID != "" && a.history.NativeID == "" {
+		a.system("No recoverable native session ID. History is loaded; use /model to start another thread.")
+	} else if err := a.open(ctx, a.history.Harness, a.history.Model, a.history.NativeID); err != nil {
+		a.fail(err.Error() + " · Use /model to start another thread.")
+	}
+	defer func() {
+		if a.agent != nil {
+			a.agent.Close()
+		}
+	}()
+	a.updateStatus()
+	a.system(help)
+	if a.coord.Principal != nil {
+		a.system(principalPaused)
+	} else if a.coord.Paused != nil {
+		a.system(delegatePaused)
+	}
+	for ctx.Err() == nil {
+		text := strings.TrimSpace(ask(tui.Prompt{Kind: tui.Chat, Text: "> "}))
+		if text == "/exit" || ctx.Err() != nil {
+			return nil
+		}
+		if text == "" {
+			continue
+		}
+		if strings.HasPrefix(text, "/") {
+			handled, err := a.command(ctx, text)
+			if err != nil {
+				if !handled {
+					return err
+				}
+				a.fail(err.Error())
+				continue
+			}
+			if handled {
+				continue
+			}
+		}
+		if a.agent == nil && !(strings.HasPrefix(text, "/retry ") && a.coord.Paused != nil) {
+			a.system("Use /model CLI/model")
+			continue
+		}
+		if err := a.chat(ctx, text); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func repoName(ctx context.Context) string {
+	if root, err := changes.Root(ctx); err == nil && root != "" {
+		return filepath.Base(root)
+	}
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		return filepath.Base(cwd)
+	}
+	return ""
+}
+
+func (a *app) activeTarget() string {
+	model := a.history.Observed
+	if model == "" {
+		model = a.history.Model
+	}
+	if a.history.Harness == "" {
+		return ""
+	}
+	if model == "" {
+		return a.history.Harness
+	}
+	return a.history.Harness + "/" + model
+}
+
+func (a *app) updateStatus() {
+	state := ""
+	if a.coord != nil && (a.coord.Principal != nil || a.coord.Paused != nil) {
+		state = "Paused: quota"
+	}
+	a.ui.SetStatus(tui.Status{Target: a.activeTarget(), Repo: a.repo, State: state})
+}
+
+func (a *app) publishModels() {
+	if a.coord == nil {
+		return
+	}
+	var list []string
+	for _, name := range slices.Sorted(maps.Keys(a.coord.Models())) {
+		for _, model := range a.coord.Models()[name] {
+			list = append(list, name+"/"+model)
+		}
+	}
+	a.ui.SetModels(list)
+}
+
+func (a *app) system(text string) {
+	a.ui.Entry(tui.RoleSystem, "", text)
+}
+
+func (a *app) fail(text string) {
+	a.ui.Entry(tui.RoleError, "", text)
+}
+
+func (a *app) diff(title, text string) {
+	a.ui.Entry(tui.RoleDiff, title, text)
+}
+
+func (a *app) replay(line string) {
+	switch {
+	case strings.HasPrefix(line, "> "):
+		a.ui.Entry(tui.RoleUser, "", strings.TrimPrefix(line, "> "))
+	case strings.HasPrefix(line, "["):
+		a.ui.Entry(tui.RoleSubagent, "", line)
+	case strings.HasPrefix(line, "Orchestrator · "), strings.HasPrefix(line, "Switched to "):
+		a.system(line)
+	default:
+		a.ui.Entry(tui.RoleOrchestrator, a.activeTarget(), line)
+	}
+}
+
+func markInterrupted(h *session.History) int {
+	count := 0
+	for i := range h.Jobs {
+		if h.Jobs[i].State == "running" {
+			h.Jobs[i].State = "interrupted"
+			count++
+		}
+	}
+	return count
+}
+
+func (a *app) open(ctx context.Context, name, model, resume string) error {
+	if len(a.coord.Models()[name]) == 0 || model != "" && !slices.Contains(a.coord.Models()[name], model) {
+		return fmt.Errorf("target unavailable: %s/%s", name, model)
+	}
+	open := a.principal
+	if open == nil {
+		open = a.options.Open
+	}
+	agent, err := open(ctx, name, model, resume)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	if a.agent != nil {
+		a.agent.Close()
+	}
+	a.agent = agent
+	a.history.Harness, a.history.Model, a.history.NativeID, a.history.Observed = name, model, agent.ID(), agent.Model()
+	requested := "default"
+	if model != "" {
+		requested = "requested " + model
+	}
+	evidence := "unverified model"
+	if agent.Model() != "" {
+		evidence = "observed " + agent.Model()
+	}
+	a.system("Orchestrator · " + name + " · " + requested + " · " + evidence)
+	a.updateStatus()
+	return nil
+}
+
+func (a *app) observe() {
+	if model := a.agent.Model(); model != "" && model != a.history.Observed {
+		a.history.Observed = model
+		a.systemMessage("Orchestrator · " + a.history.Harness + " · observed " + model)
+		a.updateStatus()
+	}
+}
+
+func (a *app) command(ctx context.Context, text string) (bool, error) {
+	cmd, args, _ := strings.Cut(text, " ")
+	args = strings.TrimSpace(args)
+	c := a.coord
+	switch cmd {
+	case "/help":
+		a.system(help)
+	case "/models":
+		a.publishModels()
+		var lines []string
+		for _, name := range slices.Sorted(maps.Keys(c.Models())) {
+			for _, model := range c.Models()[name] {
+				lines = append(lines, name+"/"+model)
+			}
+		}
+		if len(lines) > 0 {
+			a.system(strings.Join(lines, "\n"))
+		}
+	case "/model":
+		if args == "" {
+			model := a.history.Model
+			if model == "" {
+				model = a.history.Observed
+			}
+			a.system("Orchestrator · " + a.history.Harness + "/" + model)
+			return true, nil
+		}
+		name, model, err := c.Target(args)
+		if err != nil {
+			return true, err
+		}
+		a.history.Paused, a.history.Principal = c.Paused, c.Principal
+		gitStatus, _ := changes.Status(ctx)
+		handoff := session.Handoff(&a.history, gitStatus)
+		if err = a.open(ctx, name, model, ""); err != nil {
+			return true, err
+		}
+		c.Handoff = handoff
+		a.systemMessage("Switched to " + name + "/" + model + ". Previous history remains available in Relay.")
+		if c.Principal != nil {
+			return false, nil
+		}
+		if a.history.ID != "" {
+			return true, a.save()
+		}
+	case "/default":
+		if args == "" {
+			if len(c.Defaults) == 0 {
+				a.system("No defaults configured.")
+			} else {
+				for _, key := range slices.Sorted(maps.Keys(c.Defaults)) {
+					a.system(key + " → " + c.Defaults[key])
+				}
+			}
+			return true, nil
+		}
+		key, value, _ := strings.Cut(args, " ")
+		value = strings.TrimSpace(value)
+		if !session.ValidDefaultKey(key) {
+			return true, errors.New("usage: /default [plan|implement|review|*] CLI/model|-")
+		}
+		if value == "" {
+			if v := c.Defaults[key]; v != "" {
+				a.system(key + " → " + v)
+			} else {
+				a.system("No default for " + key)
+			}
+			return true, nil
+		}
+		if value == "-" {
+			delete(c.Defaults, key)
+		} else {
+			name, model, err := c.Target(value)
+			if err != nil {
+				return true, err
+			}
+			value = name + "/" + model
+			c.Defaults[key] = value
+		}
+		if err := a.store.SaveDefaults(c.Defaults); err != nil {
+			return true, err
+		}
+		a.system("/default · " + key + " → " + value)
+	case "/jobs":
+		if len(a.history.Jobs) == 0 {
+			a.system("No delegations yet.")
+			return true, nil
+		}
+		for _, job := range a.history.Jobs {
+			body := strings.TrimRight(job.Result+"\n"+job.Error, "\n")
+			a.ui.Entry(tui.RoleSubagent, jobLabel(job), body)
+		}
+	case "/diff":
+		if args == "" {
+			head, err := changes.Head(ctx)
+			if errors.Is(err, changes.ErrOutsideRepository) {
+				a.system("Not a Git repository: diff unavailable.")
+				return true, nil
+			}
+			if err != nil {
+				return true, err
+			}
+			current, err := changes.DiffFrom(ctx, head)
+			if err != nil {
+				return true, err
+			}
+			a.diff("Current state", describe(current, nil))
+			if a.history.TurnDiff != "" {
+				a.diff("Changes during the last turn", a.history.TurnDiff)
+			}
+		} else if diff, ok := a.history.Diffs[args]; ok {
+			a.diff("Changes during delegation "+args, diff)
+		} else {
+			return true, errors.New("unknown delegation")
+		}
+	default:
+		return false, nil
+	}
+	return true, nil
+}
+
+func jobLabel(j session.Job) string {
+	label := fmt.Sprintf("[%s] %s/%s · %s", j.ID, j.Harness, j.Model, j.State)
+	if j.State != "running" {
+		if j.Observed == "" {
+			return label + " · unverified model"
+		}
+		label += " · observed " + j.Observed
+	}
+	return label
+}
+
+func (a *app) systemMessage(line string) {
+	a.history.Messages = append(a.history.Messages, line)
+	a.system(line)
+}
+
+func (a *app) errorMessage(line string) {
+	a.history.Messages = append(a.history.Messages, line)
+	a.fail(line)
+}
+
+func (a *app) replyMessage(line string) {
+	a.history.Messages = append(a.history.Messages, line)
+	a.ui.Entry(tui.RoleOrchestrator, a.activeTarget(), line)
+}
+
+func (a *app) save() error {
+	if a.agent != nil {
+		a.history.NativeID = a.agent.ID()
+	}
+	a.history.Paused, a.history.Principal, a.history.Handoff = a.coord.Paused, a.coord.Principal, a.coord.Handoff
+	return a.store.Save(&a.history)
+}
+
+func (a *app) chat(ctx context.Context, text string) error {
+	c := a.coord
+	cmd, arg, _ := strings.Cut(text, " ")
+	arg = strings.TrimSpace(arg)
+	resume := cmd == "/model" || (cmd == "/retry" && arg == "")
+	switch {
+	case resume && c.Principal == nil:
+		a.system("Orchestrator is not paused. For a paused delegation use /retry CLI/model.")
+		return nil
+	case cmd == "/retry" && !resume:
+		if _, _, err := c.Target(arg); err != nil {
+			a.fail(err.Error())
+			return nil
+		}
+		if c.Paused == nil {
+			a.system("No paused delegation.")
+			return nil
+		}
+	case c.Principal != nil && !resume:
+		a.system(principalPaused)
+		return nil
+	case c.Paused != nil && !resume:
+		a.system(delegatePaused)
+		return nil
+	}
+	if !resume && cmd != "/retry" {
+		a.history.Goals = append(a.history.Goals, text)
+	}
+	a.history.Messages = append(a.history.Messages, "> "+text)
+	baseHead, headErr := changes.Head(ctx)
+	if err := a.save(); err != nil {
+		return err
+	}
+	var persistErr error
+	show := func(j session.Job) {
+		if ctx.Err() != nil {
+			return
+		}
+		a.record(j)
+		if j.State != "running" {
+			if persistErr = a.save(); persistErr != nil {
+				return
+			}
+		}
+		label := jobLabel(j)
+		a.history.Messages = append(a.history.Messages, label)
+		if j.Result != "" {
+			a.history.Messages = append(a.history.Messages, j.Result)
+		}
+		a.ui.Entry(tui.RoleSubagent, label, j.Result)
+		if j.Error != "" {
+			a.errorMessage(j.Error)
+		}
+	}
+	turn := func(ctx context.Context, input string) (string, error) {
+		if persistErr != nil {
+			return "", persistErr
+		}
+		if err := a.save(); err != nil {
+			return "", err
+		}
+		if a.agent == nil {
+			return "", nil
+		}
+		text, err := a.agent.Turn(ctx, input)
+		a.observe()
+		if text != "" {
+			a.replyMessage(text)
+		}
+		if harness.Quota(err) {
+			err = fmt.Errorf("%w: %w", session.ErrPrincipal, err)
+		}
+		return text, err
+	}
+	var err error
+	switch {
+	case resume:
+		_, err = c.Resume(ctx, turn, a.worker, show)
+	case cmd == "/retry":
+		gitStatus, _ := changes.Status(ctx)
+		h := a.history
+		h.Paused = nil
+		_, err = c.Retry(ctx, arg, session.Handoff(&h, gitStatus), turn, a.worker, show)
+	default:
+		_, err = c.Chat(ctx, instructions+text, turn, a.worker, show)
+	}
+	if persistErr != nil {
+		return persistErr
+	}
+	if headErr == nil {
+		diff, diffErr := changes.DiffFrom(ctx, baseHead)
+		a.history.TurnDiff = describe(diff, diffErr)
+	} else if errors.Is(headErr, changes.ErrOutsideRepository) {
+		a.history.TurnDiff = "Not a Git repository: diff unavailable."
+	} else {
+		a.history.TurnDiff = describe("", headErr)
+	}
+	a.updateStatus()
+	if err != nil {
+		a.errorMessage(err.Error())
+		if errors.Is(err, session.ErrQuota) {
+			a.systemMessage(delegatePaused)
+		} else if !errors.Is(err, session.ErrPrincipal) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if saveErr := a.save(); saveErr != nil {
+				return saveErr
+			}
+			return fmt.Errorf("thread interrupted; run relay resume to inspect history: %w", err)
+		}
+	}
+	return a.save()
+}
+
+func describe(diff string, err error) string {
+	if errors.Is(err, changes.ErrOutsideRepository) {
+		return "Not a Git repository: diff unavailable."
+	}
+	if err != nil {
+		return "Diff unavailable: " + err.Error()
+	}
+	if diff == "" {
+		return "No changes."
+	}
+	return diff
+}
+
+func (a *app) worker(ctx context.Context, job session.Job, task string) (string, string, error) {
+	baseHead, headErr := changes.Head(ctx)
+	defer func() {
+		if ctx.Err() == nil {
+			if a.history.Diffs == nil {
+				a.history.Diffs = map[string]string{}
+			}
+			if headErr == nil {
+				diff, diffErr := changes.DiffFrom(ctx, baseHead)
+				a.history.Diffs[job.ID] = describe(diff, diffErr)
+			} else {
+				a.history.Diffs[job.ID] = describe("", headErr)
+			}
+		}
+	}()
+	open := a.subagent
+	if open == nil {
+		open = harness.Options{Approve: a.approve, Ask: a.questions, Notify: a.system}.Open
+	}
+	worker, err := open(ctx, job.Harness, job.Model, job.Native)
+	if err != nil {
+		if harness.Quota(err) {
+			return "", "", session.ErrQuota
+		}
+		return "", "", err
+	}
+	defer worker.Close()
+	if id := worker.ID(); id != job.Native {
+		if job, err = a.coord.Attach(job.ID, id); err == nil {
+			a.record(job)
+			err = a.save()
+		}
+		if err != nil {
+			return "", "", err
+		}
+	}
+	text, err := worker.Turn(ctx, task)
+	observed := worker.Model()
+	if harness.Quota(err) {
+		err = fmt.Errorf("%w: %w", session.ErrQuota, err)
+	}
+	return text, observed, err
+}
+
+func (a *app) record(j session.Job) {
+	for i := range a.history.Jobs {
+		if a.history.Jobs[i].ID == j.ID {
+			a.history.Jobs[i] = j
+			return
+		}
+	}
+	a.history.Jobs = append(a.history.Jobs, j)
+}
+
+func (a *app) approve(prompt string) bool {
+	a.system(prompt)
+	return strings.EqualFold(a.ask(tui.Prompt{Kind: tui.Permission, Text: "Allow? [y/N] "}), "y")
+}
+
+func (a *app) questions(questions []harness.Question) (map[string][]string, bool) {
+	answers := map[string][]string{}
+	for i, q := range questions {
+		a.system(strings.TrimSuffix(fmt.Sprintf("Question %d/%d · %s", i+1, len(questions), q.Header), " · "))
+		a.system(q.Text)
+		for n, c := range q.Choices {
+			a.system(strings.TrimSuffix(fmt.Sprintf("%d. %s: %s", n+1, c.Label, c.Description), ": "))
+		}
+		hint := "Answer"
+		if len(q.Choices) > 0 {
+			hint = "Option number"
+			if q.Multiple {
+				hint = "Comma-separated option numbers"
+			}
+			if q.Other {
+				hint += " or custom answer"
+			}
+		}
+		for {
+			text := strings.TrimSpace(a.ask(tui.Prompt{Kind: tui.Question, Text: hint + " (empty or Esc cancels): ", Secret: q.Secret}))
+			if text == "" {
+				return nil, false
+			}
+			if values, ok := choose(q, text); ok {
+				answers[q.ID] = values
+				break
+			}
+			a.fail("Invalid answer")
+		}
+	}
+	return answers, true
+}
+
+func choose(q harness.Question, text string) ([]string, bool) {
+	var picked []string
+	for _, part := range strings.Split(text, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || n < 1 || n > len(q.Choices) {
+			picked = nil
+			break
+		}
+		picked = append(picked, q.Choices[n-1].Label)
+	}
+	if len(picked) == 1 || len(picked) > 1 && q.Multiple {
+		return picked, true
+	}
+	if q.Other || len(q.Choices) == 0 {
+		return []string{text}, true
+	}
+	return nil, false
+}

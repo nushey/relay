@@ -1,0 +1,189 @@
+package tui
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+func TestDraftAndPermissionRemainSeparate(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.Update(tea.PasteMsg{Content: "draft during turn"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	permission := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Edit file?\nAllow? [y/N] "}, permission})
+	m.Update(tea.PasteMsg{Content: "y"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-permission; got != "n" {
+		t.Fatalf("paste became permission: %q", got)
+	}
+	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow? [y/N]"}, permission})
+	m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	select {
+	case answer := <-permission:
+		t.Fatalf("permission accepted before confirmation: %q", answer)
+	default:
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-permission; got != "y" {
+		t.Fatalf("explicit approval returned %q", got)
+	}
+
+	chat := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, chat})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-chat; got != "draft during turn" {
+		t.Fatalf("chat draft = %q", got)
+	}
+}
+
+func TestModelPickerUsesStructuredModels(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.Update(statusMsg{Target: "codex/model-first", Repo: "relay"})
+	m.Update(modelsMsg{"codex/model-first", "claude/model-second"})
+	answer := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, answer})
+	m.Update(tea.PasteMsg{Content: "preserved draft"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
+	if !m.picking || !reflect.DeepEqual(m.models, []string{"codex/model-first", "claude/model-second"}) {
+		t.Fatalf("picker state = %v, choices = %v", m.picking, m.models)
+	}
+	if !strings.Contains(m.View().Content, "Switch model") {
+		t.Fatal("picker frame not rendered")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-answer; got != "/model claude/model-second" {
+		t.Fatalf("chosen command = %q", got)
+	}
+	if got := string(m.draft.text); got != "preserved draft" {
+		t.Fatalf("draft = %q", got)
+	}
+}
+
+func TestOutputIsSanitizedAndScrolls(t *testing.T) {
+	m := &model{width: 50, height: 8}
+	m.Update(entryMsg{Role: RoleSystem, Text: "older\n\x1b]52;c;payload\x07\x1b[2J\nmiddle\nlater\nnewest"})
+	if strings.ContainsAny(m.entries[0].Text, "\x1b\x07") {
+		t.Fatalf("stored terminal controls: %q", m.entries[0].Text)
+	}
+	if strings.Contains(m.View().Content, "older") {
+		t.Fatal("initial viewport did not follow recent output")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	if !strings.Contains(m.View().Content, "older") {
+		t.Fatal("scroll did not reveal earlier output")
+	}
+}
+
+func TestTypedPrompts(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.Update(tea.PasteMsg{Content: "unsent draft"})
+
+	reply := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Question, Text: "Continue? [y/N] "}, reply})
+	if m.permission() || !strings.Contains(m.View().Content, "Answer pending") {
+		t.Fatal("question ending in [y/N] treated as permission")
+	}
+	m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
+	m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-reply; got != "yes" {
+		t.Fatalf("question answer = %q", got)
+	}
+
+	m.Update(questionMsg{Prompt{Kind: Question, Text: "Token", Secret: true}, reply})
+	m.Update(tea.PasteMsg{Content: "s3cr3t"})
+	if strings.Contains(m.View().Content, "s3cr3t") {
+		t.Fatal("secret shown while typing")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-reply; got != "s3cr3t" {
+		t.Fatalf("secret answer = %q", got)
+	}
+	foundHidden := false
+	for _, e := range m.entries {
+		if strings.Contains(e.Text, "s3cr3t") {
+			t.Fatal("secret stored in history")
+		}
+		if e.Text == "Hidden answer" {
+			foundHidden = true
+		}
+	}
+	if !foundHidden {
+		t.Fatal("expected English hidden answer placeholder")
+	}
+
+	m.Update(questionMsg{Prompt{Kind: Question, Text: "Pick 1, 2"}, reply})
+	m.Update(tea.PasteMsg{Content: "1, 2"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if got := <-reply; got != "" {
+		t.Fatalf("cancelled answer = %q", got)
+	}
+
+	m.Update(questionMsg{Prompt{Kind: Confirm, Text: "Reviewed? [y/N] "}, reply})
+	if !strings.Contains(m.View().Content, "Confirmation") {
+		t.Fatal("confirmation not labelled")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-reply; got != "n" {
+		t.Fatalf("confirmation default = %q", got)
+	}
+
+	chat := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, chat})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-chat; got != "unsent draft" {
+		t.Fatalf("draft = %q", got)
+	}
+}
+
+func TestWordWrapping(t *testing.T) {
+	got := wrapWords("Relay delegates tasks across harnesses", 16)
+	want := []string{"Relay delegates", "tasks across", "harnesses"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("wrapWords = %q, want %q", got, want)
+	}
+	broken := wrapWords("abcdefghij", 4)
+	wantBroken := []string{"abcd", "efgh", "ij"}
+	if !reflect.DeepEqual(broken, wantBroken) {
+		t.Fatalf("long token wrap = %q, want %q", broken, wantBroken)
+	}
+}
+
+func TestHeaderMarksAndRoles(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", State: "Paused: quota"})
+	chat := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, chat})
+
+	emptyView := m.View().Content
+	for _, want := range []string{"⇄ Relay", "claude/sonnet", "relay", "Paused: quota"} {
+		if !strings.Contains(emptyView, want) {
+			t.Fatalf("missing %q in wide view:\n%s", want, emptyView)
+		}
+	}
+
+	m.width = 40
+	narrowView := m.View().Content
+	if !strings.Contains(narrowView, "⇄ R") {
+		t.Fatalf("missing compact mark in narrow view:\n%s", narrowView)
+	}
+
+	m.width = 80
+	m.Update(entryMsg{Role: RoleUser, Text: "Run checks"})
+	m.Update(entryMsg{Role: RoleOrchestrator, Title: "claude/sonnet", Text: "Delegating now."})
+	m.Update(entryMsg{Role: RoleSubagent, Title: "[j1] codex/gpt", Text: "Tests pass."})
+	m.Update(entryMsg{Role: RoleError, Text: "Target unavailable"})
+	m.Update(entryMsg{Role: RoleDiff, Title: "Current state", Text: "@@ -1 +1 @@\n-old\n+new"})
+
+	full := m.View().Content
+	for _, want := range []string{"You", "Orchestrator", "Subagent", "Error", "Diff", "+new", "-old"} {
+		if !strings.Contains(full, want) {
+			t.Fatalf("missing %q in rendered entries:\n%s", want, full)
+		}
+	}
+}

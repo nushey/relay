@@ -1,0 +1,460 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"reflect"
+	"strings"
+	"testing"
+
+	"relay/internal/harness"
+	"relay/internal/session"
+	"relay/internal/tui"
+)
+
+func TestEndOfInputCancelsPrompts(t *testing.T) {
+	input := bufio.NewScanner(strings.NewReader("choice\n"))
+	if got := readInput(input, tui.Question); got != "choice" {
+		t.Fatal(got)
+	}
+	for _, kind := range []tui.Kind{tui.Question, tui.Permission, tui.Confirm} {
+		if got := readInput(input, kind); got != "" {
+			t.Fatalf("EOF for %v returned %q", kind, got)
+		}
+	}
+	if got := readInput(input, tui.Chat); got != "/exit" {
+		t.Fatal(got)
+	}
+}
+
+func TestMarkInterrupted(t *testing.T) {
+	h := session.History{
+		Jobs: []session.Job{
+			{ID: "a", State: "running"},
+			{ID: "b", State: "completed"},
+			{ID: "c", State: "running"},
+		},
+	}
+	if n := markInterrupted(&h); n != 2 {
+		t.Fatalf("markInterrupted = %d, want 2", n)
+	}
+	if h.Jobs[0].State != "interrupted" || h.Jobs[1].State != "completed" || h.Jobs[2].State != "interrupted" {
+		t.Fatalf("jobs = %+v", h.Jobs)
+	}
+}
+
+type fakeAgent struct {
+	id, model string
+	turn      func(string) (string, error)
+}
+
+func (f *fakeAgent) Turn(_ context.Context, input string) (string, error) { return f.turn(input) }
+func (f *fakeAgent) Model() string                                        { return f.model }
+func (f *fakeAgent) ID() string                                           { return f.id }
+func (f *fakeAgent) Close()                                               {}
+
+func captureUI(out *strings.Builder) tui.UI {
+	return tui.UI{Emit: func(e tui.Entry) {
+		if e.Title != "" && (e.Role == tui.RoleDiff || e.Role == tui.RoleSubagent) {
+			out.WriteString(e.Title + "\n")
+		}
+		if e.Text != "" {
+			out.WriteString(e.Text + "\n")
+		}
+	}}
+}
+
+func fakeApp(t *testing.T, store *session.Store, history session.History, principal func(*app, string) (string, error), sub func(resume, task string) (string, error)) *app {
+	t.Helper()
+	a := &app{store: store, history: history, ask: func(tui.Prompt) string { return "" }}
+	if a.history.Diffs == nil {
+		a.history.Diffs = map[string]string{}
+	}
+	a.history.Harness, a.history.Model = "fake", "m"
+	a.coord = session.New(map[string][]string{"fake": {"m", "n"}, "alt": {"x"}})
+	a.coord.Restore(&a.history)
+	a.agent = &fakeAgent{id: "principal", model: "m", turn: func(input string) (string, error) { return principal(a, input) }}
+	a.subagent = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
+		id := resume
+		if id == "" {
+			id = "native-9"
+		}
+		return &fakeAgent{id: id, model: "m", turn: func(task string) (string, error) { return sub(resume, task) }}, nil
+	}
+	return a
+}
+
+func count(lines []string, text string) int {
+	n := 0
+	for _, line := range lines {
+		if line == text {
+			n++
+		}
+	}
+	return n
+}
+
+func TestNativeQuestionsAndPermissions(t *testing.T) {
+	var prompts []tui.Prompt
+	var output strings.Builder
+	replies := []string{"9", "1, 3", "s3cr3t", "custom, text", "y"}
+	a := &app{ui: captureUI(&output), ask: func(p tui.Prompt) string {
+		prompts = append(prompts, p)
+		reply := replies[0]
+		replies = replies[1:]
+		return reply
+	}}
+	choices := []harness.Choice{{Label: "A"}, {Label: "B", Description: "second"}, {Label: "C"}}
+	answers, ok := a.questions([]harness.Question{
+		{ID: "pick", Header: "Files", Text: "Which files?", Choices: choices, Multiple: true},
+		{ID: "token", Text: "Token", Secret: true},
+		{ID: "free", Text: "Continue? [y/N]", Choices: choices[:1], Other: true},
+		{ID: "confirm", Text: "Proceed? [y/N]"},
+	})
+	want := map[string][]string{"pick": {"A", "C"}, "token": {"s3cr3t"}, "free": {"custom, text"}, "confirm": {"y"}}
+	if !ok || !reflect.DeepEqual(answers, want) {
+		t.Fatal(answers, ok)
+	}
+	for _, p := range prompts {
+		if p.Kind != tui.Question {
+			t.Fatal("native question shown as", p.Kind)
+		}
+	}
+	if !prompts[2].Secret || prompts[1].Secret || strings.Contains(output.String(), "s3cr3t") || !strings.Contains(output.String(), "2. B: second") || !strings.Contains(output.String(), "Invalid answer") {
+		t.Fatal(prompts, output.String())
+	}
+	replies = []string{"1", ""}
+	if answers, ok := a.questions([]harness.Question{{ID: "a", Text: "one", Choices: choices}, {ID: "b", Text: "two"}}); ok || answers != nil {
+		t.Fatal("cancelled questions answered", answers)
+	}
+	replies = []string{"", "y"}
+	if a.approve("Edit file") || !a.approve("Edit file") || prompts[len(prompts)-1].Kind != tui.Permission {
+		t.Fatal("permission not denied by default")
+	}
+}
+
+func gitRun(t *testing.T, args ...string) {
+	t.Helper()
+	opts := []string{"-c", "user.name=Relay Test", "-c", "user.email=relay@example.invalid", "-c", "commit.gpgsign=false"}
+	if out, err := exec.Command("git", append(opts, args...)...).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+}
+
+func tempStore(t *testing.T, repository bool) *session.Store {
+	t.Helper()
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	if repository {
+		gitRun(t, "init")
+		if err := os.WriteFile("base.txt", []byte("base\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, "add", ".")
+		gitRun(t, "commit", "-m", "baseline")
+	}
+	store, err := session.OpenStore(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func TestDefaultCommandFlatKeysOnly(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	var output strings.Builder
+	a.ui = captureUI(&output)
+	for _, bad := range []string{"/default role:review fake/m", "/default level:high fake/m", "/default role:review+high fake/m"} {
+		if handled, err := a.command(t.Context(), bad); !handled || err == nil {
+			t.Fatalf("%q should be rejected, got handled=%v err=%v", bad, handled, err)
+		}
+	}
+	if handled, err := a.command(t.Context(), "/default review x"); !handled || err != nil {
+		t.Fatalf("/default review x failed: %v %v", handled, err)
+	}
+	if a.coord.Defaults["review"] != "alt/x" {
+		t.Fatalf("Defaults = %v", a.coord.Defaults)
+	}
+	if handled, err := a.command(t.Context(), "/default review -"); !handled || err != nil {
+		t.Fatalf("clear default failed: %v %v", handled, err)
+	}
+	if _, ok := a.coord.Defaults["review"]; ok {
+		t.Fatalf("default not cleared: %v", a.coord.Defaults)
+	}
+	for _, removed := range []string{"/resources", "/prefer * fake/m", "/once fake/m", "/recover abc", "/agent fake/m"} {
+		if handled, _ := a.command(t.Context(), removed); handled {
+			t.Fatalf("removed command %q was still handled", removed)
+		}
+	}
+}
+
+func TestDiffInsideAndOutsideRepository(t *testing.T) {
+	store := tempStore(t, true)
+	a := fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
+		if err := os.WriteFile("base.txt", []byte("changed in turn\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, "commit", "-am", "turn commit")
+		return "done", nil
+	}, nil)
+	if err := a.chat(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	a.ui = captureUI(&output)
+	if _, err := a.command(t.Context(), "/diff"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Current state", "Changes during the last turn", "turn commit", "+changed in turn"} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("missing %q:\n%s", want, output.String())
+		}
+	}
+
+	outside := tempStore(t, false)
+	b := fakeApp(t, outside, session.History{}, nil, nil)
+	output.Reset()
+	b.ui = captureUI(&output)
+	if handled, err := b.command(t.Context(), "/diff"); !handled || err != nil || !strings.Contains(output.String(), "Not a Git repository") {
+		t.Fatalf("outside /diff = %v, %v, %q", handled, err, output.String())
+	}
+}
+
+func TestRetryPausedSubagentWithPlainHandoff(t *testing.T) {
+	store := tempStore(t, true)
+	turns := 0
+	var tasks []string
+	a := fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
+		turns++
+		if turns == 1 {
+			_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "original task"})
+			return "queued", err
+		}
+		return "done", nil
+	}, func(resume, task string) (string, error) {
+		tasks = append(tasks, task)
+		if len(tasks) == 1 {
+			if err := os.WriteFile("work.txt", []byte("half\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			return "partial", errors.New("quota exhausted")
+		}
+		return "finished", nil
+	})
+	if err := a.chat(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if a.coord.Paused == nil || a.history.Jobs[0].State != "paused" {
+		t.Fatal("delegation not paused", a.history.Jobs)
+	}
+	id := a.history.Jobs[0].ID
+	if err := a.chat(t.Context(), "/retry fake/n"); err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 2 || turns != 2 || a.coord.Paused != nil {
+		t.Fatal(tasks, turns)
+	}
+	for _, want := range []string{"Relay handoff", "go", "work.txt", "original task"} {
+		if !strings.Contains(tasks[1], want) {
+			t.Fatalf("retry missing %q:\n%s", want, tasks[1])
+		}
+	}
+	if len(a.history.Jobs) != 1 || a.history.Jobs[0].ID != id || a.history.Jobs[0].State != "completed" {
+		t.Fatal(a.history.Jobs)
+	}
+}
+
+type recorder struct {
+	agents []*fakeAgent
+	inputs map[string][]string
+	model  string
+	fail   bool
+}
+
+func (r *recorder) open(_ context.Context, name, model, resume string) (harness.Agent, error) {
+	if r.fail {
+		return nil, errors.New("cannot start")
+	}
+	id := fmt.Sprintf("thread-%d", len(r.agents)+1)
+	agent := &fakeAgent{id: id, model: r.model}
+	agent.turn = func(input string) (string, error) {
+		r.inputs[id] = append(r.inputs[id], input)
+		agent.model = "observed-" + name
+		return "reply from " + id, nil
+	}
+	r.agents = append(r.agents, agent)
+	return agent, nil
+}
+
+func pausedPrincipal(t *testing.T, store *session.Store) (*app, *[]string) {
+	t.Helper()
+	var inputs []string
+	a := fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
+		inputs = append(inputs, input)
+		return "", errors.New("Claude Code turn failed (rate_limit)")
+	}, nil)
+	if err := a.chat(t.Context(), "build the parser"); err != nil {
+		t.Fatal(err)
+	}
+	if a.coord.Principal == nil || a.history.Principal == nil {
+		t.Fatal("orchestrator not paused", a.history.Messages)
+	}
+	return a, &inputs
+}
+
+func TestPrincipalPauseSurvivesRestartAndRetriesSameThread(t *testing.T) {
+	store := tempStore(t, false)
+	runs := 0
+	var inputs []string
+	a := fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
+		inputs = append(inputs, input)
+		if len(inputs) == 1 {
+			_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "step"})
+			return "", err
+		}
+		return "", errors.New("Claude Code turn failed (rate_limit)")
+	}, func(resume, task string) (string, error) {
+		runs++
+		return "step done", nil
+	})
+	if err := a.chat(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	id := a.history.Jobs[0].ID
+	if runs != 1 || a.history.Principal == nil || a.history.Principal.Job != id {
+		t.Fatal(runs, a.history.Principal)
+	}
+	if err := a.chat(t.Context(), "hello"); err != nil || len(inputs) != 2 {
+		t.Fatal("paused orchestrator received a message", err, inputs)
+	}
+	if err := a.chat(t.Context(), "/retry fake/n"); err != nil || len(inputs) != 2 || runs != 1 {
+		t.Fatal("delegation retry ran for a paused orchestrator", err, inputs, runs)
+	}
+	entries, err := store.List()
+	if err != nil || len(entries) != 1 || entries[0].Principal == nil || entries[0].Principal.Job != id {
+		t.Fatal(entries, err)
+	}
+	var resumed []string
+	b := fakeApp(t, store, entries[0], func(b *app, input string) (string, error) {
+		resumed = append(resumed, input)
+		return "reported", nil
+	}, func(resume, task string) (string, error) {
+		runs++
+		return "", nil
+	})
+	if err := b.chat(t.Context(), "/retry"); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 1 || len(resumed) != 1 || resumed[0] != inputs[1] || !strings.Contains(resumed[0], id) || b.coord.Principal != nil || b.history.Principal != nil {
+		t.Fatal(runs, resumed, b.coord.Principal)
+	}
+	if b.history.NativeID != "principal" || count(b.history.Messages, "reported") != 1 {
+		t.Fatal(b.history.NativeID, b.history.Messages)
+	}
+}
+
+func TestModelSwitchDeliversHandoffOnce(t *testing.T) {
+	for _, target := range []string{"fake/n", "x"} {
+		t.Run(target, func(t *testing.T) {
+			store := tempStore(t, false)
+			a, old := pausedPrincipal(t, store)
+			r := &recorder{inputs: map[string][]string{}}
+			a.principal = r.open
+			var output strings.Builder
+			a.ui = captureUI(&output)
+			if handled, err := a.command(t.Context(), "/model "+target); err != nil || handled {
+				t.Fatal(handled, err)
+			}
+			handoff := a.coord.Handoff
+			if !strings.Contains(handoff, "build the parser") || !strings.Contains(handoff, "previous orchestrator turn paused on quota") {
+				t.Fatal(handoff)
+			}
+			if err := a.chat(t.Context(), "/model "+target); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.chat(t.Context(), "next"); err != nil {
+				t.Fatal(err)
+			}
+			got := r.inputs["thread-1"]
+			pending := instructions + "build the parser"
+			if len(*old) != 1 || len(got) != 2 || got[0] != handoff+"\n\n"+pending || strings.Contains(got[1], "Relay handoff") {
+				t.Fatal(*old, got)
+			}
+			name, model, err := a.coord.Target(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a.coord.Principal != nil || a.coord.Handoff != "" || a.history.Model != model || a.history.Observed != "observed-"+name || a.history.NativeID != "thread-1" {
+				t.Fatal(a.coord.Principal, a.history)
+			}
+			for _, want := range []string{"Orchestrator · " + name + " · requested " + model + " · unverified model", "Orchestrator · " + name + " · observed observed-" + name} {
+				if !strings.Contains(output.String(), want) {
+					t.Fatalf("missing %q:\n%s", want, output.String())
+				}
+			}
+		})
+	}
+}
+
+func TestModelOpenFailureKeepsPause(t *testing.T) {
+	store := tempStore(t, false)
+	a, old := pausedPrincipal(t, store)
+	a.principal = (&recorder{fail: true}).open
+	if _, err := a.command(t.Context(), "/model alt/x"); err == nil {
+		t.Fatal("open failure not reported")
+	}
+	if a.coord.Principal == nil || a.coord.Handoff != "" || a.agent.ID() != "principal" || len(*old) != 1 {
+		t.Fatal(a.coord.Principal, a.coord.Handoff, a.agent.ID())
+	}
+	if err := a.chat(t.Context(), "/retry"); err != nil || len(*old) != 2 || (*old)[1] != (*old)[0] {
+		t.Fatal(err, *old)
+	}
+}
+
+func TestPrincipalModelEvidence(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	r := &recorder{inputs: map[string][]string{}}
+	a.principal = r.open
+	var output strings.Builder
+	a.ui = captureUI(&output)
+	if err := a.open(t.Context(), "alt", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Orchestrator · alt · default · unverified model") || a.history.Observed != "" || a.history.Model != "" {
+		t.Fatal(output.String(), a.history)
+	}
+	r.model = "reported-x"
+	if err := a.open(t.Context(), "alt", "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Orchestrator · alt · requested x · observed reported-x") || a.history.Observed != "reported-x" || a.history.Model != "x" {
+		t.Fatal(output.String(), a.history)
+	}
+}
+
+func TestStructuredStatusAndModelsCallback(t *testing.T) {
+	store := tempStore(t, false)
+	a, _ := pausedPrincipal(t, store)
+	var statuses []tui.Status
+	var models []string
+	a.repo = "demo-repo"
+	a.ui = tui.UI{
+		Status: func(s tui.Status) { statuses = append(statuses, s) },
+		Models: func(list []string) { models = list },
+	}
+	a.publishModels()
+	if !reflect.DeepEqual(models, []string{"alt/x", "fake/m", "fake/n"}) {
+		t.Fatalf("published models = %v", models)
+	}
+	a.updateStatus()
+	if len(statuses) != 1 || statuses[0] != (tui.Status{Target: "fake/m", Repo: "demo-repo", State: "Paused: quota"}) {
+		t.Fatalf("status = %+v", statuses)
+	}
+}

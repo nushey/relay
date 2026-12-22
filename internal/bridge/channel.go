@@ -1,0 +1,130 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"relay/internal/session"
+)
+
+type Channel struct {
+	Endpoint string
+	Secret   string
+}
+
+type query struct {
+	ID string `json:"id"`
+}
+
+type catalog struct {
+	Models map[string][]string `json:"models"`
+}
+
+type delegation struct {
+	ID       string `json:"id"`
+	Harness  string `json:"harness"`
+	Model    string `json:"model"`
+	Observed string `json:"observed_model,omitempty"`
+	State    string `json:"state"`
+	Result   string `json:"result,omitempty"`
+}
+
+func public(j session.Job, secret string) delegation {
+	result := j.Result
+	for _, s := range []string{j.Native, secret} {
+		if s != "" {
+			result = strings.ReplaceAll(result, s, "[redacted]")
+		}
+	}
+	result = strings.TrimSpace(result)
+	if j.Error != "" {
+		result = ""
+	}
+	return delegation{j.ID, j.Harness, j.Model, j.Observed, j.State, result}
+}
+
+func Listen(c *session.Coordinator) (Channel, func() error, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return Channel{}, nil, err
+	}
+	channel := Channel{"http://" + ln.Addr().String(), rand.Text()}
+	server := &http.Server{ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
+	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+channel.Secret)) != 1 {
+			http.Error(w, "invalid session", http.StatusForbidden)
+			return
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		var response any
+		var err error
+		switch r.URL.Path {
+		case "/list_models":
+			response = catalog{Models: c.Models()}
+		case "/delegate":
+			var req session.Request
+			if err = decoder.Decode(&req); err == nil {
+				var job session.Job
+				job, err = c.Delegate(req)
+				response = public(job, channel.Secret)
+			}
+		case "/agent_status", "/agent_result":
+			var q query
+			if err = decoder.Decode(&q); err == nil {
+				var job session.Job
+				job, err = c.Lookup(q.ID)
+				if r.URL.Path == "/agent_status" {
+					job.Result, job.Error = "", ""
+				}
+				response = public(job, channel.Secret)
+			}
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(response)
+	})
+	go server.Serve(ln)
+	return channel, server.Close, nil
+}
+
+func (ch Channel) call(ctx context.Context, name string, input, output any) error {
+	payload, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ch.Endpoint+"/"+name, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	if req.URL.Scheme != "http" || req.URL.Hostname() != "127.0.0.1" || ch.Secret == "" {
+		return errors.New("invalid Relay endpoint")
+	}
+	req.Header.Set("Authorization", "Bearer "+ch.Secret)
+	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		message, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("%s: %s", name, strings.TrimSpace(string(message)))
+	}
+	return json.NewDecoder(resp.Body).Decode(output)
+}

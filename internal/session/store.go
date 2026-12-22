@@ -1,0 +1,177 @@
+package session
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"relay/internal/changes"
+)
+
+type History struct {
+	ID                       string
+	Updated                  time.Time
+	Harness, Model, NativeID string
+	Observed                 string
+	Messages                 []string
+	Goals                    []string
+	Jobs                     []Job
+	Diffs                    map[string]string
+	TurnDiff                 string
+	Paused                   *Pause
+	Principal                *Pause
+	Handoff                  string
+}
+
+type Store struct {
+	root, dir, project string
+}
+
+func OpenStore(ctx context.Context) (*Store, error) {
+	root, err := os.UserConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	path, err := canonical(cwd)
+	if err != nil {
+		return nil, err
+	}
+	project := path
+	if repo, err := changes.Root(ctx); err == nil {
+		if project, err = canonical(repo); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, changes.ErrOutsideRepository) {
+		return nil, err
+	}
+	return openStore(filepath.Join(root, "relay"), path, project)
+}
+
+func canonical(path string) (string, error) {
+	path, err := filepath.EvalSymlinks(path)
+	if runtime.GOOS == "windows" {
+		path = strings.ToLower(path)
+	}
+	return path, err
+}
+
+func openStore(root, path, project string) (*Store, error) {
+	key := func(path string) string {
+		return filepath.Join(root, "projects", fmt.Sprintf("%x", sha256.Sum256([]byte(path))))
+	}
+	s := &Store{root, key(path), key(project)}
+	for _, dir := range []string{s.dir, s.project} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func (s *Store) Lock() (func(), error) {
+	f, err := os.OpenFile(filepath.Join(s.project, "active.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lock(f); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("could not acquire project write lock; check if another Relay session is running: %w", err)
+	}
+	return func() { f.Close() }, nil
+}
+
+func writeJSON(path string, value any) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "save-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err := json.NewEncoder(f).Encode(value); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func (s *Store) Defaults() (Preferences, error) {
+	rules := Preferences{}
+	raw, err := os.ReadFile(filepath.Join(s.root, "defaults.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return rules, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(raw, &rules); err != nil {
+		return nil, err
+	}
+	if rules == nil {
+		rules = Preferences{}
+	}
+	return rules, nil
+}
+
+func (s *Store) SaveDefaults(rules Preferences) error {
+	return writeJSON(filepath.Join(s.root, "defaults.json"), rules)
+}
+
+func (s *Store) Save(h *History) error {
+	if h.ID == "" {
+		h.ID = rand.Text()
+	}
+	if filepath.Base(h.ID) != h.ID {
+		return errors.New("invalid session ID")
+	}
+	h.Updated = time.Now()
+	return writeJSON(filepath.Join(s.dir, h.ID+".json"), h)
+}
+
+func (s *Store) List() ([]History, error) {
+	files, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	var list []History
+	for _, entry := range files {
+		if !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		var h History
+		if err := json.Unmarshal(data, &h); err != nil {
+			return nil, err
+		}
+		if entry.Name() != h.ID+".json" || h.ID == "" {
+			return nil, errors.New("invalid session ID")
+		}
+		list = append(list, h)
+	}
+	slices.SortFunc(list, func(a, b History) int { return b.Updated.Compare(a.Updated) })
+	return list, nil
+}
+
+func (c *Coordinator) Restore(h *History) {
+	c.Paused, c.Principal, c.Handoff = h.Paused, h.Principal, h.Handoff
+	for _, j := range h.Jobs {
+		c.jobs[j.ID] = j
+	}
+}

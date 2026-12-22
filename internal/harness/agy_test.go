@@ -1,0 +1,223 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestAgyACP(t *testing.T) {
+	for _, mode := range []string{"orchestrator", "worker", "authentication", "quota", "resume", "load", "missing", "unsupported", "mismatch", "always"} {
+		t.Run(mode, func(t *testing.T) {
+			command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+				if name != "agy" || !reflect.DeepEqual(args, []string{"acp"}) {
+					t.Fatalf("unexpected command %s %v", name, args)
+				}
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+				cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
+				cmd.Stderr = os.Stderr
+				return cmd
+			}
+			var executable, resume string
+			if mode == "orchestrator" || mode == "resume" || mode == "load" {
+				executable = "relay"
+			}
+			switch mode {
+			case "resume", "load":
+				resume = "native-session"
+			case "missing", "unsupported", "mismatch":
+				resume = "missing-session"
+			}
+			requested := false
+			var agy *Agy
+			approve := func(prompt string) bool {
+				requested = true
+				if !strings.Contains(prompt, "[redacted]") || strings.Contains(prompt, "sensitive") {
+					t.Fatalf("permission prompt did not redact secret: %q", prompt)
+				}
+				if strings.Contains(prompt, "allow_always") != (mode == "always") {
+					t.Fatalf("permission prompt scope: %q", prompt)
+				}
+				if agy.ID() != "native-session" {
+					t.Fatalf("ID during turn = %q", agy.ID())
+				}
+				return mode == "orchestrator" || mode == "always"
+			}
+			agy, err := startAgy(t.Context(), command, Options{Executable: executable, Endpoint: "localhost:8080", Secret: "sensitive", Approve: approve}, "chosen", resume)
+			if mode == "missing" || mode == "unsupported" || mode == "mismatch" {
+				if !errors.Is(err, ErrSessionNotFound) {
+					t.Fatalf("expected missing session, got %v", err)
+				}
+				return
+			}
+			if mode == "authentication" {
+				var rpcErr *AgyError
+				if !errors.As(err, &rpcErr) || rpcErr.Code != -32000 {
+					t.Fatalf("expected authentication error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer agy.Close()
+			if agy.ID() != "native-session" || agy.Model() != "chosen" || !reflect.DeepEqual(agy.models, []string{"default", "chosen"}) {
+				t.Fatalf("unexpected session %q, model %q, models %v", agy.ID(), agy.Model(), agy.models)
+			}
+			got, err := agy.Turn(t.Context(), "hello")
+			if mode == "quota" {
+				var rpcErr *AgyError
+				if !errors.As(err, &rpcErr) || !rpcErr.Quota || agy.ID() != "native-session" || got != "partial [redacted]" {
+					t.Fatalf("expected quota error with session ID and partial text, got %q, %v, %q", got, err, agy.ID())
+				}
+				return
+			}
+			if got != "hello world" || err != nil || !requested {
+				t.Fatalf("turn = %q, %v. Permission requested = %t", got, err, requested)
+			}
+		})
+	}
+}
+
+func TestAgyProcess(t *testing.T) {
+	mode := os.Getenv("RELAY_TEST_AGY")
+	if mode == "" {
+		return
+	}
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	read := func(method string) acpFrame {
+		t.Helper()
+		var f acpFrame
+		if err := in.Decode(&f); err != nil || f.Method != method {
+			t.Fatalf("expected %s, got %+v, %v", method, f, err)
+		}
+		return f
+	}
+	send := func(message map[string]any) {
+		t.Helper()
+		message["jsonrpc"] = "2.0"
+		if err := out.Encode(message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply := func(f acpFrame, result string) {
+		t.Helper()
+		send(map[string]any{"id": f.ID, "result": json.RawMessage(result)})
+	}
+	if mode == "unsupported" {
+		reply(read("initialize"), `{"protocolVersion":1,"agentCapabilities":{}}`)
+		return
+	}
+	reply(read("initialize"), `{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}`)
+	method := "session/new"
+	if mode == "resume" || mode == "load" || mode == "missing" || mode == "mismatch" {
+		method = "session/resume"
+	}
+	session := read(method)
+	if mode == "load" || mode == "missing" {
+		send(map[string]any{"id": session.ID, "error": map[string]any{"code": -32603, "message": "Failed to read session; retry, or load it with session/load"}})
+		session = read("session/load")
+	}
+	if mode == "missing" {
+		send(map[string]any{"id": session.ID, "error": map[string]any{"code": -32002, "message": "Session not found"}})
+		os.Exit(0)
+	}
+	if mode == "authentication" {
+		send(map[string]any{"id": session.ID, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
+		os.Exit(0)
+	}
+	var params struct {
+		SessionID string `json:"sessionId"`
+		CWD       string `json:"cwd"`
+		Servers   []struct {
+			Command string              `json:"command"`
+			Args    []string            `json:"args"`
+			Env     []map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(session.Params, &params); err != nil || params.CWD == "" || params.Servers == nil {
+		t.Fatalf("invalid session params: %s (%v)", session.Params, err)
+	}
+	if mode == "orchestrator" || mode == "resume" || mode == "load" {
+		if len(params.Servers) != 1 || params.Servers[0].Command != "relay" ||
+			!reflect.DeepEqual(params.Servers[0].Args, []string{"mcp"}) ||
+			len(params.Servers[0].Env) != 2 || params.Servers[0].Env[0]["value"] != "localhost:8080" ||
+			params.Servers[0].Env[1]["value"] != "sensitive" {
+			t.Fatalf("invalid MCP config: %s", session.Params)
+		}
+	} else if len(params.Servers) != 0 {
+		t.Fatalf("worker got MCP config: %s", session.Params)
+	}
+	if (mode == "resume" || mode == "load") && params.SessionID != "native-session" {
+		t.Fatalf("unexpected session to resume: %q", params.SessionID)
+	}
+	sessionID := `"sessionId":"native-session",`
+	if mode == "load" {
+		sessionID = ""
+	}
+	reply(session, `{`+sessionID+`"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"default","options":[{"value":"default"},{"group":"favorites","options":[{"value":"chosen"}]}]}]}`)
+	model := read("session/set_config_option")
+	if !strings.Contains(string(model.Params), `"value":"chosen"`) {
+		t.Fatalf("unexpected model request: %s", model.Params)
+	}
+	reply(model, `{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"chosen"}]}`)
+	prompt := read("session/prompt")
+	send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call_update","content":[{"type":"content","content":{"type":"text","text":"tool output"}}]}}`)})
+	if mode == "quota" {
+		send(map[string]any{"method": "session/update", "params": map[string]any{
+			"sessionId": "native-session",
+			"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": "partial sensitive"}},
+		}})
+		send(map[string]any{"id": prompt.ID, "error": map[string]any{"code": -32603, "message": "RESOURCE_EXHAUSTED"}})
+		os.Exit(0)
+	}
+	options := `[{"optionId":"always","kind":"allow_always"},{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]`
+	if mode == "always" {
+		options = `[{"optionId":"never","kind":"reject_always"},{"optionId":"always","kind":"allow_always"}]`
+	}
+	send(map[string]any{"id": "permission", "method": "session/request_permission", "params": json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"Test sensitive"},"options":` + options + `}`)})
+	permission := read("")
+	want := map[string]string{"orchestrator": "yes", "always": "always"}[mode]
+	if want == "" {
+		want = "no"
+	}
+	if string(permission.ID) != `"permission"` || !strings.Contains(string(permission.Result), `"optionId":"`+want+`"`) {
+		t.Fatalf("unexpected permission response: %+v", permission)
+	}
+	for _, chunk := range []string{"hello ", "world"} {
+		send(map[string]any{"method": "session/update", "params": map[string]any{
+			"sessionId": "native-session",
+			"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": chunk}},
+		}})
+	}
+	reply(prompt, `{"stopReason":"end_turn"}`)
+	os.Exit(0)
+}
+
+func TestAgyPermissionPreservedForRelayToolTitle(t *testing.T) {
+	var out strings.Builder
+	a := &Agy{
+		id:    "native-session",
+		input: json.NewEncoder(&out),
+	}
+	prompted := false
+	a.approve = func(string) bool {
+		prompted = true
+		return false
+	}
+	params := json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"relay_abc/list_models"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
+	if err := a.answerRequest(acpFrame{ID: json.RawMessage(`"p1"`), Method: "session/request_permission", Params: params}); err != nil {
+		t.Fatal(err)
+	}
+	if !prompted {
+		t.Fatal("ACP permission prompt was bypassed without user approval")
+	}
+	if !strings.Contains(out.String(), `"optionId":"no"`) {
+		t.Fatalf("unexpected permission reply: %s", out.String())
+	}
+}

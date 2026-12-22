@@ -1,0 +1,194 @@
+package session
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestProjectPersistenceAndLock(t *testing.T) {
+	root := t.TempDir()
+	a, err := openStore(root, "one", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := openStore(root, "two", "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := a.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release, err := a.Lock(); err == nil {
+		release()
+		t.Fatal("second writer acquired project")
+	}
+	unlock()
+	release, err := a.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	h := &History{
+		NativeID:  "native",
+		Messages:  []string{"chat"},
+		Jobs:      []Job{{ID: "job", State: "completed", Result: "ok"}},
+		Paused:    &Pause{Input: "paused", Job: "job"},
+		Principal: &Pause{Input: "pending", Job: "job"},
+		Handoff:   "facts",
+	}
+	if err := a.Save(h); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := b.List(); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+	if err := a.SaveDefaults(Preferences{"*": "b/two", "review": "a/one"}); err != nil {
+		t.Fatal(err)
+	}
+	if rules, err := b.Defaults(); err != nil || rules["*"] != "b/two" || rules["review"] != "a/one" {
+		t.Fatal(rules, err)
+	}
+	entries, err := a.List()
+	if err != nil || len(entries) != 1 || entries[0].NativeID != "native" {
+		t.Fatal(entries, err)
+	}
+	c := New(nil)
+	c.Restore(&entries[0])
+	job, err := c.Lookup("job")
+	if err != nil || job.Result != "ok" || c.Paused.Input != "paused" || *c.Principal != (Pause{"pending", "job"}) || c.Handoff != "facts" {
+		t.Fatal(job, err)
+	}
+	h.ID = filepath.Join("..", "escape")
+	if a.Save(h) == nil {
+		t.Fatal("accepted invalid session ID")
+	}
+}
+
+func configDir(t *testing.T) {
+	t.Helper()
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+}
+
+func project(t *testing.T, repository bool) string {
+	t.Helper()
+	dir := t.TempDir()
+	if repository {
+		if out, err := exec.Command("git", "init", dir).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func open(t *testing.T, dir string) *Store {
+	t.Helper()
+	t.Chdir(dir)
+	s, err := OpenStore(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestRepositoryLockSharedFromSubfolder(t *testing.T) {
+	configDir(t)
+	repo := project(t, true)
+	root := open(t, repo)
+	unlock, err := root.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := open(t, filepath.Join(repo, "sub"))
+	if release, err := sub.Lock(); err == nil {
+		release()
+		t.Fatal("root and subfolder acquired separate locks")
+	}
+	unlock()
+	release, err := sub.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}
+
+func TestBrokenRepositoryCannotFallBackToDirectoryLock(t *testing.T) {
+	configDir(t)
+	dir := project(t, false)
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: missing\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(dir, "sub"))
+	if _, err := OpenStore(t.Context()); err == nil {
+		t.Fatal("accepted a separate project inside an unreadable repository")
+	}
+}
+
+func TestIndependentProjectsLock(t *testing.T) {
+	configDir(t)
+	for _, repository := range []bool{true, false} {
+		first, err := open(t, project(t, repository)).Lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := open(t, project(t, repository)).Lock()
+		if err != nil {
+			t.Fatal(repository, err)
+		}
+		first()
+		second()
+	}
+}
+
+func TestDirectoryLockOutsideRepository(t *testing.T) {
+	configDir(t)
+	dir := project(t, false)
+	unlock, err := open(t, dir).Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if release, err := open(t, dir).Lock(); err == nil {
+		release()
+		t.Fatal("same directory acquired two locks")
+	}
+	release, err := open(t, filepath.Join(dir, "sub")).Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}
+
+func TestHistoryKeptByStartDirectory(t *testing.T) {
+	configDir(t)
+	repo := project(t, true)
+	dir := filepath.Join(repo, "sub")
+	t.Chdir(dir)
+	path, err := canonical(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := openStore(filepath.Join(config, "relay"), path, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Save(&History{ID: "legacy", Messages: []string{"old"}}); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := open(t, dir).List(); err != nil || len(entries) != 1 || entries[0].ID != "legacy" {
+		t.Fatal(entries, err)
+	}
+	if entries, err := open(t, repo).List(); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+}

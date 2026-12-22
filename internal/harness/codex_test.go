@@ -1,0 +1,412 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCodexAppServer(t *testing.T) {
+	t.Run("identifies SQLite startup failure without leaking stderr", func(t *testing.T) {
+		c, err := startCodexTest(t, "sqlite", Options{})
+		if c != nil {
+			c.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "SQLite") || strings.Contains(err.Error(), "private-path") {
+			t.Fatalf("startup error = %v", err)
+		}
+	})
+	t.Run("preserves events received before start acknowledgement", func(t *testing.T) {
+		c, err := startCodexTest(t, "early", Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		answer, err := c.Turn(t.Context(), "delegate")
+		if err != nil || answer != "immediate" {
+			t.Fatalf("early answer = %q, %v", answer, err)
+		}
+	})
+	t.Run("continues the same thread after approval", func(t *testing.T) {
+		var approval string
+		c, err := startCodexTest(t, "chatgpt", Options{Approve: func(prompt string) bool {
+			approval = prompt
+			return false
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if c.Model() != "requested-model" {
+			t.Fatalf("model = %q", c.Model())
+		}
+		for _, input := range []string{"delegate", "read result"} {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			answer, err := c.Turn(ctx, input)
+			cancel()
+			if err != nil || answer != "answer to "+input {
+				t.Fatalf("Turn(%q) = %q, %v", input, answer, err)
+			}
+		}
+		if !strings.Contains(approval, "check the project") || strings.Contains(approval, "bridge-secret") {
+			t.Fatalf("approval = %q", approval)
+		}
+		if c.Model() != "reported-model" {
+			t.Fatalf("rerouted model = %q", c.Model())
+		}
+	})
+	t.Run("rejects API key authentication", func(t *testing.T) {
+		c, err := startCodexTest(t, "apiKey", Options{})
+		if c != nil {
+			c.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "ChatGPT sign-in") {
+			t.Fatalf("start error = %v", err)
+		}
+	})
+	t.Run("returns an error on process exit during a turn", func(t *testing.T) {
+		c, err := startCodexTest(t, "exit", Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := c.Turn(ctx, "delegate"); err == nil || !strings.Contains(err.Error(), "without confirmation") {
+			t.Fatalf("turn error = %v", err)
+		}
+	})
+	t.Run("discovers visible text models without opening a thread", func(t *testing.T) {
+		command, _ := codexTestCommand(t, "models")
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		models, err := codexModels(ctx, command)
+		if err != nil || !reflect.DeepEqual(models, []string{"model-one", "model-two"}) {
+			t.Fatalf("models = %v, %v", models, err)
+		}
+	})
+	t.Run("resumes a native thread with the session MCP", func(t *testing.T) {
+		c, err := startCodexTest(t, "resume", Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if c.ID() != "thread-1" {
+			t.Fatalf("resumed ID = %q", c.ID())
+		}
+		answer, err := c.Turn(t.Context(), "delegate")
+		if err != nil || answer != "immediate" {
+			t.Fatalf("resumed answer = %q, %v", answer, err)
+		}
+	})
+	for _, mode := range []string{"quota", "spend"} {
+		t.Run("opens a worker without Relay MCP and distinguishes "+mode+" exhaustion keeping partial text", func(t *testing.T) {
+			c, err := startCodexTest(t, mode, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if c.Model() != "requested-model" {
+				t.Fatalf("native default model = %q", c.Model())
+			}
+			text, err := c.Turn(t.Context(), "delegate")
+			if !errors.Is(err, ErrCodexQuota) || !Quota(err) || !strings.Contains(err.Error(), "usage exhausted") || text != "partial work" {
+				t.Fatalf("quota turn = %q, %v", text, err)
+			}
+			if c.ID() != "thread-1" {
+				t.Fatalf("ID after failed turn = %q", c.ID())
+			}
+		})
+	}
+	for _, mode := range []string{"missing", "mismatch"} {
+		t.Run("resume "+mode, func(t *testing.T) {
+			c, err := startCodexTest(t, mode, Options{})
+			if c != nil {
+				c.Close()
+			}
+			if !errors.Is(err, ErrSessionNotFound) {
+				t.Fatalf("resume error = %v", err)
+			}
+		})
+	}
+	t.Run("answers native questions apart from approvals and elicitations", func(t *testing.T) {
+		var c *Codex
+		var asked [][]Question
+		var notices, approvals []string
+		options := Options{
+			Approve: func(prompt string) bool {
+				approvals = append(approvals, prompt)
+				return false
+			},
+			Ask: func(questions []Question) (map[string][]string, bool) {
+				if c.ID() != "thread-1" {
+					t.Errorf("ID during turn = %q", c.ID())
+				}
+				asked = append(asked, questions)
+				if len(asked) == 2 {
+					return nil, false
+				}
+				return map[string][]string{"scope": {"Narrow"}, "token": {"typed [redacted]"}}, true
+			},
+			Notify: func(message string) { notices = append(notices, message) },
+		}
+		var err error
+		c, err = startCodexTest(t, "question", options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		answer, err := c.Turn(t.Context(), "delegate")
+		if err != nil || answer != "answer to delegate" {
+			t.Fatalf("turn = %q, %v", answer, err)
+		}
+		want := []Question{
+			{ID: "scope", Header: "Scope", Text: "Which scope?", Choices: []Choice{{"Narrow", "Only this file"}, {"Wide", "Whole project"}}, Other: true},
+			{ID: "token", Header: "Token", Text: "Paste [redacted]", Secret: true},
+		}
+		if len(asked) != 2 || !reflect.DeepEqual(asked[0], want) || len(asked[1]) != 1 || asked[1][0].ID != "retry" {
+			t.Fatalf("questions = %+v", asked)
+		}
+		if len(approvals) != 1 || !strings.Contains(approvals[0], "check the project") {
+			t.Fatalf("approvals = %q", approvals)
+		}
+		if len(notices) != 1 || !strings.Contains(notices[0], "docs") || !strings.Contains(notices[0], "Sign in") || strings.Contains(notices[0], "bridge-secret") {
+			t.Fatalf("notices = %q", notices)
+		}
+	})
+	t.Run("cancels questions without a callback", func(t *testing.T) {
+		var out strings.Builder
+		c := &Codex{input: json.NewEncoder(&out)}
+		err := c.answerRequest(codexMessage{ID: json.RawMessage(`"q"`), Method: "item/tool/requestUserInput", Params: json.RawMessage(`{"questions":[{"id":"a","question":"?"}]}`)})
+		if err != nil || out.String() != `{"error":{"code":-32800,"message":"The user cancelled the request"},"id":"q"}`+"\n" {
+			t.Fatalf("reply = %s, %v", out.String(), err)
+		}
+	})
+}
+
+func startCodexTest(t *testing.T, mode string, options Options) (*Codex, error) {
+	t.Helper()
+	command, program := codexTestCommand(t, mode)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	t.Cleanup(cancel)
+	if mode == "quota" || mode == "spend" {
+		return openCodex(ctx, command, options, "", "")
+	}
+	resume := ""
+	switch mode {
+	case "resume":
+		resume = "thread-1"
+	case "missing", "mismatch":
+		resume = "missing-thread"
+	}
+	options.Executable, options.Endpoint, options.Secret = program, "bridge-endpoint", "bridge-secret"
+	return openCodex(ctx, command, options, "requested-model", resume)
+}
+
+func codexTestCommand(t *testing.T, mode string) (func(context.Context, string, ...string) *exec.Cmd, string) {
+	t.Helper()
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if name != "codex" || !reflect.DeepEqual(args, []string{"app-server", "--stdio"}) {
+			t.Fatalf("command = %q %v", name, args)
+		}
+		return exec.CommandContext(ctx, program, "-test.run=^TestCodexProcess$", "--", mode)
+	}
+	return command, program
+}
+
+func TestCodexProcess(t *testing.T) {
+	if len(os.Args) < 4 || os.Args[2] != "--" {
+		return
+	}
+	mode := os.Args[3]
+	if mode == "sqlite" {
+		fmt.Fprintln(os.Stderr, "Error: failed to initialize sqlite state runtime under private-path")
+		os.Exit(1)
+	}
+	in := json.NewDecoder(os.Stdin)
+	out := json.NewEncoder(os.Stdout)
+	read := func(method string) codexMessage {
+		var message codexMessage
+		if err := in.Decode(&message); err != nil || message.Method != method {
+			fmt.Fprintf(os.Stderr, "expected %s, got %s (%v)\n", method, message.Method, err)
+			os.Exit(2)
+		}
+		return message
+	}
+	write := func(message map[string]any) {
+		if err := out.Encode(message); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
+	reply := func(request codexMessage, result any) {
+		write(map[string]any{"id": request.ID, "result": result})
+	}
+	notify := func(method string, params any) {
+		write(map[string]any{"method": method, "params": params})
+	}
+
+	reply(read("initialize"), map[string]any{})
+	read("initialized")
+	auth := read("account/read")
+	if string(auth.Params) != `{"refreshToken":false}` {
+		os.Exit(2)
+	}
+	if mode == "apiKey" {
+		reply(auth, map[string]any{"account": map[string]string{"type": "apiKey"}})
+		os.Exit(0)
+	}
+	reply(auth, map[string]any{"account": map[string]string{"type": "chatgpt"}})
+	if mode == "models" {
+		first := read("model/list")
+		if string(first.Params) != `{"includeHidden":false}` {
+			os.Exit(2)
+		}
+		reply(first, map[string]any{"nextCursor": "second-page", "data": []any{
+			map[string]any{"id": "preset-one", "model": "model-one", "inputModalities": []string{"text"}},
+			map[string]any{"id": "hidden", "hidden": true},
+			map[string]any{"id": "image-only", "inputModalities": []string{"image"}},
+		}})
+		second := read("model/list")
+		if string(second.Params) != `{"cursor":"second-page","includeHidden":false}` {
+			os.Exit(2)
+		}
+		reply(second, map[string]any{"nextCursor": nil, "data": []any{
+			map[string]any{"id": "preset-one", "model": "model-one"},
+			map[string]any{"id": "model-two"},
+			map[string]any{},
+		}})
+		os.Exit(0)
+	}
+	method := "thread/start"
+	if mode == "resume" || mode == "missing" || mode == "mismatch" {
+		method = "thread/resume"
+	}
+	thread := read(method)
+	if mode == "missing" {
+		write(map[string]any{"id": thread.ID, "error": map[string]any{"code": -32600, "message": "no rollout found for thread id missing-thread"}})
+		os.Exit(0)
+	}
+	var config struct {
+		Model        string `json:"model"`
+		ThreadID     string `json:"threadId"`
+		ExcludeTurns bool   `json:"excludeTurns"`
+		Config       map[string]struct {
+			Command  string            `json:"command"`
+			Args     []string          `json:"args"`
+			Env      map[string]string `json:"env"`
+			Required bool              `json:"required"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(thread.Params, &config); err != nil {
+		os.Exit(2)
+	}
+	if mode == "quota" || mode == "spend" {
+		if string(thread.Params) != `{}` {
+			os.Exit(2)
+		}
+	} else if config.Model != "requested-model" || len(config.Config) != 1 {
+		os.Exit(2)
+	}
+	if mode == "resume" && (config.ThreadID != "thread-1" || !config.ExcludeTurns) {
+		os.Exit(2)
+	}
+	for name, server := range config.Config {
+		if !strings.HasPrefix(name, "mcp_servers.relay_") || server.Command != os.Args[0] || !server.Required ||
+			!reflect.DeepEqual(server.Args, []string{"mcp"}) || !reflect.DeepEqual(server.Env, map[string]string{"RELAY_ENDPOINT": "bridge-endpoint", "RELAY_SECRET": "bridge-secret"}) {
+			os.Exit(2)
+		}
+	}
+	reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model"})
+
+	for i, text := range []string{"delegate", "read result"} {
+		start := read("turn/start")
+		var params struct {
+			ThreadID string `json:"threadId"`
+			Input    []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"input"`
+		}
+		if err := json.Unmarshal(start.Params, &params); err != nil || params.ThreadID != "thread-1" || len(params.Input) != 1 || params.Input[0].Type != "text" || params.Input[0].Text != text {
+			os.Exit(2)
+		}
+		turnID := fmt.Sprintf("turn-%d", i)
+		if mode == "early" || mode == "resume" {
+			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "immediate"}})
+			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
+			reply(start, map[string]any{"turn": map[string]string{"id": turnID}})
+			os.Exit(0)
+		}
+		reply(start, map[string]any{"turn": map[string]string{"id": turnID, "status": "inProgress"}})
+		if mode == "exit" {
+			os.Exit(7)
+		}
+		if mode == "quota" || mode == "spend" {
+			info := map[string]string{"quota": "usageLimitExceeded", "spend": "projectSpendLimitExceeded"}[mode]
+			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "partial work"}})
+			turn := map[string]any{"id": turnID, "status": "failed", "error": map[string]string{
+				"message": "usage exhausted", "codexErrorInfo": info,
+			}}
+			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": turn})
+			os.Exit(0)
+		}
+		if mode == "question" {
+			write(map[string]any{"id": "ask-1", "method": "item/tool/requestUserInput", "params": map[string]any{
+				"threadId": "thread-1", "turnId": turnID, "itemId": "item-1", "isBlocking": true, "autoResolutionMs": nil,
+				"questions": []any{
+					map[string]any{"id": "scope", "header": "Scope", "question": "Which scope?", "isOther": true, "isSecret": false,
+						"options": []map[string]string{{"label": "Narrow", "description": "Only this file"}, {"label": "Wide", "description": "Whole project"}}},
+					map[string]any{"id": "token", "header": "Token", "question": "Paste bridge-secret", "isOther": false, "isSecret": true, "options": nil},
+				},
+			}})
+			if answer := read(""); string(answer.ID) != `"ask-1"` || answer.Error != nil ||
+				string(answer.Result) != `{"answers":{"scope":{"answers":["Narrow"]},"token":{"answers":["typed [redacted]"]}}}` {
+				os.Exit(3)
+			}
+			write(map[string]any{"id": "ask-2", "method": "item/tool/requestUserInput", "params": map[string]any{
+				"threadId": "thread-1", "turnId": turnID, "itemId": "item-2", "isBlocking": true,
+				"questions": []any{map[string]any{"id": "retry", "header": "Retry", "question": "Retry?", "options": nil}},
+			}})
+			if answer := read(""); string(answer.ID) != `"ask-2"` || answer.Error == nil || answer.Error.Code != -32800 || answer.Result != nil {
+				os.Exit(4)
+			}
+			write(map[string]any{"id": 9, "method": "mcpServer/elicitation/request", "params": map[string]any{
+				"threadId": "thread-1", "turnId": turnID, "serverName": "docs", "mode": "form", "message": "Sign in bridge-secret", "requestedSchema": map[string]any{"type": "object"},
+			}})
+			if answer := read(""); string(answer.ID) != `9` || string(answer.Result) != `{"_meta":null,"action":"cancel","content":null}` {
+				os.Exit(5)
+			}
+		}
+		if i == 0 {
+			write(map[string]any{"id": "permission", "method": "item/commandExecution/requestApproval", "params": map[string]string{
+				"command": "check the project", "threadId": "thread-1", "turnId": turnID, "reason": "bridge-secret",
+			}})
+			decision := read("")
+			if string(decision.ID) != `"permission"` || string(decision.Result) != `{"decision":"decline"}` {
+				os.Exit(2)
+			}
+			notify("model/rerouted", map[string]string{"threadId": "thread-1", "turnId": turnID, "toModel": "reported-model"})
+		}
+		if mode == "question" {
+			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "answer to " + text}})
+			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
+			os.Exit(0)
+		}
+		notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "answer to " + text}})
+		notify("turn/completed", map[string]any{"threadId": "other-thread", "turn": map[string]string{"id": turnID, "status": "failed"}})
+		notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
+	}
+	os.Exit(0)
+}
