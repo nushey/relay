@@ -16,10 +16,11 @@ import (
 	"github.com/nushey/relay/internal/tui"
 )
 
-const help = `/models · /model [CLI/model] · /default [CLI/model|-] · /new · /clear · /resume
+const help = `/models · /model [CLI/model] · /default [CLI/model|-] · /new · /clear · /resume · /clean
 /mode [ask|auto|yolo] · /skill [filter] · /jobs · /diff [id] · /retry [[job-id] CLI/model] · /usage · /help · /exit`
 
 var commandHints = []tui.CommandHint{
+	{Name: "/clean", Description: "Remove preserved conflict worktrees"},
 	{Name: "/clear", Description: "Start a new conversation on the current model"},
 	{Name: "/default", Description: "View, set, or clear the default startup model"},
 	{Name: "/diff", Description: "Show Git diff for current state or a job"},
@@ -121,6 +122,17 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		return true, a.resetSession(ctx)
 	case "/resume":
 		return true, a.resumeSession(ctx)
+	case "/clean":
+		removed := a.removeWorktrees(ctx, a.preservedWorktrees())
+		if removed == 0 {
+			a.system("No preserved worktrees to clean.")
+			return true, nil
+		}
+		a.system(fmt.Sprintf("Removed %d preserved worktree(s).", removed))
+		a.publishJobs()
+		if a.history.ID != "" {
+			return true, a.save()
+		}
 	case "/skill":
 		skills := a.activeSkills()
 		if len(skills) > 0 {

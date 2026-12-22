@@ -20,7 +20,7 @@ import (
 	"github.com/nushey/relay/internal/tui"
 )
 
-const instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. Choose harness and model from list_models, or honor a user-specified target exactly. Never launch background work. To run work in parallel, queue up to 8 delegations in one turn. Set access to \"read\" for tasks that must not modify files (reviews, research, investigation) and \"write\" otherwise: read delegations run in parallel, and a write delegation must be queued alone. After queueing, end the turn immediately without editing, polling, or executing further tools. Relay runs the batch and returns every ID and state in this thread; read agent_result for each and report the outcomes or ask the user when a decision or approval is needed.\n\n"
+const instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. Choose harness and model from list_models, or honor a user-specified target exactly. Never launch background work. To run work in parallel, queue up to 8 delegations in one turn. Set access to \"read\" for tasks that must not modify files (reviews, research, investigation) and \"write\" otherwise: read delegations run in parallel in the shared tree. Several write delegations, alone or mixed with reads, also run in parallel, each in an isolated Git worktree that Relay merges back after the batch; give them independent tasks. A conflicting or unmergeable job keeps its worktree, reported by agent_result as worktree_path and conflict_files. Outside Git or on Git older than 2.38, a write delegation must be queued alone. After queueing, end the turn immediately without editing, polling, or executing further tools. Relay runs the batch and returns every ID and state in this thread; read agent_result for each and report the outcomes or ask the user when a decision or approval is needed.\n\n"
 
 const principalPaused = "Orchestrator paused on quota. Use /retry to resend the pending input on the same thread, or /model CLI/model to continue on a new thread."
 const turnCancelled = "Turn cancelled."
@@ -107,6 +107,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 			return errors.New("invalid session")
 		}
 		selected := sessions[idx]
+		a.recoverWorktrees(&selected)
 		interrupted := markInterrupted(&selected)
 		if interrupted > 0 {
 			if err := store.Save(&selected); err != nil {
@@ -139,6 +140,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 	a.coord = session.New(models)
 	a.coord.Aliases = aliases
 	a.coord.Restore(&a.history)
+	a.prepareWorktrees(ctx)
 	a.publishModels()
 	a.resolveStartupTarget(requestedTarget)
 	path, err := os.Executable()
@@ -355,6 +357,15 @@ func (a *app) resetSession(ctx context.Context) error {
 			return err
 		}
 	}
+	cleaned := 0
+	if a.coord != nil {
+		cleaned = a.removeWorktrees(ctx, a.sessionWorktrees())
+	}
+	if cleaned > 0 && a.history.ID != "" {
+		if err := a.store.Save(&a.history); err != nil {
+			return err
+		}
+	}
 	a.closeAgent()
 	a.stateMu.Lock()
 	curHarness, curModel := a.history.Harness, a.history.Model
@@ -363,6 +374,10 @@ func (a *app) resetSession(ctx context.Context) error {
 	a.resetSessionState()
 	a.ui.Clear()
 	a.publishJobs()
+	a.prepareWorktrees(ctx)
+	if cleaned > 0 {
+		a.system(fmt.Sprintf("Removed %d preserved worktree(s).", cleaned))
+	}
 	if err := a.open(ctx, curHarness, curModel, ""); err != nil {
 		a.fail(err.Error() + " · Use /model to start another thread.")
 	}
@@ -404,6 +419,7 @@ func (a *app) resumeSession(ctx context.Context) error {
 	if selected.Diffs == nil {
 		selected.Diffs = map[string]string{}
 	}
+	a.recoverWorktrees(&selected)
 	interrupted := markInterrupted(&selected)
 	if interrupted > 0 {
 		if err := a.store.Save(&selected); err != nil {
@@ -425,6 +441,7 @@ func (a *app) resumeSession(ctx context.Context) error {
 	if a.coord != nil {
 		a.coord.Restore(&a.history)
 	}
+	a.prepareWorktrees(ctx)
 	a.publishJobs()
 	a.openSession(ctx)
 	a.refreshBranch(ctx)
@@ -1085,54 +1102,6 @@ func (a *app) save() error {
 	return a.store.Save(&saved)
 }
 
-type batchHooks struct {
-	a   *app
-	ctx context.Context
-}
-
-type baseline struct {
-	tree string
-	err  error
-}
-
-func (h batchHooks) Prepare(ctx context.Context, jobs []session.Job) (session.BatchPlan, error) {
-	if slices.ContainsFunc(jobs, func(j session.Job) bool { return j.Access != session.AccessRead }) {
-		return session.BatchPlan{}, nil
-	}
-	tree, err := changes.TreeSHA(ctx)
-	return session.BatchPlan{Data: baseline{tree, err}}, nil
-}
-
-func (h batchHooks) Run(_ context.Context, _ session.BatchPlan, job session.Job, task string) (string, string, error) {
-	return h.a.worker(h.ctx, job, task)
-}
-
-func (h batchHooks) Integrate(ctx context.Context, plan session.BatchPlan, _ []session.Job) (session.BatchOutcome, error) {
-	before, ok := plan.Data.(baseline)
-	if !ok {
-		return session.BatchOutcome{}, nil
-	}
-	if errors.Is(before.err, changes.ErrOutsideRepository) {
-		h.a.systemMessage("Not a Git repository: read-only drift check skipped.")
-		return session.BatchOutcome{}, nil
-	}
-	tree, err := "", before.err
-	if err == nil {
-		tree, err = changes.TreeSHA(ctx)
-	}
-	warning := ""
-	switch {
-	case err != nil:
-		warning = "Warning: read-only drift check failed: " + err.Error()
-	case tree != before.tree:
-		warning = "Warning: the working tree changed while read-only jobs ran; check git status and /diff."
-	default:
-		return session.BatchOutcome{}, nil
-	}
-	h.a.systemMessage(warning)
-	return session.BatchOutcome{Warning: warning}, nil
-}
-
 func (a *app) chat(ctx context.Context, text string) error {
 	c := a.coord
 	cmd, arg, _ := strings.Cut(text, " ")
@@ -1204,6 +1173,9 @@ func (a *app) chat(ctx context.Context, text string) error {
 				persistErr = err
 				return
 			}
+		}
+		if j.State == session.StateIntegrating {
+			return
 		}
 		label := jobLabel(j)
 		a.appendEntry(session.Entry{Role: session.RoleSubagent, Title: label, Text: j.Result})
@@ -1299,15 +1271,15 @@ func recordDiff(ctx context.Context, baseHead string, headErr error) string {
 	return describe(diff, diffErr)
 }
 
-func (a *app) worker(ctx context.Context, job session.Job, task string) (string, string, error) {
+func (a *app) worker(ctx context.Context, job session.Job, task string, tree *writerTree) (string, string, error) {
 	readOnly := job.Access == session.AccessRead
 	var baseHead string
 	var headErr error
-	if !readOnly {
+	if !readOnly && tree == nil {
 		baseHead, headErr = changes.Head(ctx)
 	}
 	defer func() {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || tree != nil {
 			return
 		}
 		diff := "Read-only job."
@@ -1321,7 +1293,10 @@ func (a *app) worker(ctx context.Context, job session.Job, task string) (string,
 		}
 		a.history.Diffs[job.ID] = diff
 	}()
-	root := projectRoot(ctx)
+	root, workDir := projectRoot(ctx), ""
+	if tree != nil {
+		root, workDir = tree.wt.Dir, tree.workDir
+	}
 	title := a.jobTitle(job)
 	mode := a.startWorker(ctx, job.ID, title)
 	var worker harness.Agent
@@ -1335,7 +1310,11 @@ func (a *app) worker(ctx context.Context, job session.Job, task string) (string,
 	if open == nil {
 		open = harness.Options.Open
 	}
-	options := harness.Options{Mode: mode, GrantRoot: root, ReadOnly: readOnly, Approve: a.approveFor(job.ID, title, root, readOnly), Ask: a.questionsFor(job.ID, title), Notify: a.system, Progress: a.progressFor(job.ID), Activity: a.activityFor(job.ID)}
+	approve := a.approveFor(job.ID, title, root, readOnly)
+	if tree != nil {
+		approve = resolvePaths(workDir, approve)
+	}
+	options := harness.Options{Mode: mode, WorkDir: workDir, GrantRoot: root, ReadOnly: readOnly, Approve: approve, Ask: a.questionsFor(job.ID, title), Notify: a.system, Progress: a.progressFor(job.ID), Activity: a.activityFor(job.ID)}
 	err := a.opening(ctx, func(ctx context.Context) error {
 		agent, err := open(options, ctx, job.Harness, job.Model, job.Native)
 		if err == nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -86,6 +87,18 @@ func (a *app) approveFor(jobID, title, root string, readOnly bool) func(harness.
 			return true
 		}
 		return deny()
+	}
+}
+
+func resolvePaths(dir string, approve func(harness.Permission) bool) func(harness.Permission) bool {
+	return func(p harness.Permission) bool {
+		p.Paths = slices.Clone(p.Paths)
+		for i, path := range p.Paths {
+			if path != "" && !filepath.IsAbs(path) {
+				p.Paths[i] = filepath.Join(dir, path)
+			}
+		}
+		return approve(p)
 	}
 }
 

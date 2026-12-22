@@ -30,6 +30,7 @@ var (
 const (
 	gitlinkMode = "160000"
 	linksSuffix = ".links.json"
+	keepSuffix  = ".keep"
 )
 
 type Commit struct {
@@ -490,7 +491,7 @@ func caseCollision(from, to []string) error {
 	return nil
 }
 
-func checkCase(ctx context.Context, root, fromCommit, toCommit string) error {
+func CheckCaseCollision(ctx context.Context, root, fromCommit, toCommit string) error {
 	insensitive, err := git(ctx, root, "config", "--bool", "core.ignorecase")
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
@@ -511,7 +512,7 @@ func checkCase(ctx context.Context, root, fromCommit, toCommit string) error {
 }
 
 func ApplyTreeDelta(ctx context.Context, root, fromCommit, toCommit string) error {
-	if err := checkCase(ctx, root, fromCommit, toCommit); err != nil {
+	if err := CheckCaseCollision(ctx, root, fromCommit, toCommit); err != nil {
 		return err
 	}
 	current, err := writeTree(ctx, root)
@@ -662,7 +663,7 @@ func RemoveWorktree(ctx context.Context, root, dir string) error {
 			return err
 		}
 	}
-	for _, name := range []string{dir + linksSuffix, dir + linksSuffix + ".tmp"} {
+	for _, name := range []string{dir + linksSuffix, dir + linksSuffix + ".tmp", dir + keepSuffix} {
 		if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -702,6 +703,10 @@ func unlinkShared(dir string) error {
 	return nil
 }
 
+func KeepWorktree(dir string) error {
+	return os.WriteFile(dir+keepSuffix, nil, 0600)
+}
+
 func PruneWorktrees(ctx context.Context, root, worktreesDir string, keepIDs []string) error {
 	entries, err := os.ReadDir(worktreesDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -711,6 +716,9 @@ func PruneWorktrees(ctx context.Context, root, worktreesDir string, keepIDs []st
 	for _, entry := range entries {
 		id, manifest := strings.CutSuffix(strings.TrimSuffix(entry.Name(), ".tmp"), linksSuffix)
 		if !manifest && !entry.IsDir() || slices.Contains(keepIDs, id) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(worktreesDir, id+keepSuffix)); !errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err := RemoveWorktree(ctx, root, filepath.Join(worktreesDir, id)); err != nil {

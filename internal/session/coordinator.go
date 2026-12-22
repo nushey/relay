@@ -214,6 +214,15 @@ func (c *Coordinator) Attach(id, native string) (Job, error) {
 	return job, nil
 }
 
+func (c *Coordinator) ClearWorktree(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if job, ok := c.jobs[id]; ok {
+		job.WorktreePath = ""
+		c.jobs[id] = job
+	}
+}
+
 func (c *Coordinator) Deny(id, action string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -570,7 +579,7 @@ func (c *Coordinator) report() Pause {
 			line += " · conflicts: " + strings.Join(job.ConflictFiles, ", ")
 		}
 		lines = append(lines, line)
-		allowed = allowed && job.State == StateCompleted && len(job.ConflictFiles) == 0
+		allowed = allowed && job.State == StateCompleted && len(job.ConflictFiles) == 0 && job.WorktreePath == ""
 	}
 	lines = append(lines, c.warnings...)
 	if allowed {

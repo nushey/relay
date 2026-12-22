@@ -1547,7 +1547,7 @@ func TestCycleModePendingAndAutoApply(t *testing.T) {
 	a.history.Jobs = nil
 	a.coord.Restore(&session.History{Jobs: []session.Job{{ID: "j1", Harness: "fake", Model: "m", State: session.StateRunning}}})
 	a.turn = t.Context()
-	if _, _, err := a.worker(t.Context(), session.Job{ID: "j1", Harness: "fake", Model: "m", State: session.StateRunning}, "task"); err != nil {
+	if _, _, err := a.worker(t.Context(), session.Job{ID: "j1", Harness: "fake", Model: "m", State: session.StateRunning}, "task", nil); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(workerModes, []harness.Mode{harness.ModeYolo}) || a.pendingMode != "" {
