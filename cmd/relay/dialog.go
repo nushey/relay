@@ -40,6 +40,9 @@ type app struct {
 	fresh     bool
 	turn      context.Context
 	work      tui.Work
+	job       string
+	grants    map[string]bool
+	edits     bool
 	options   harness.Options
 	principal func(context.Context, string, string, string) (harness.Agent, error)
 	subagent  func(context.Context, string, string, string) (harness.Agent, error)
@@ -715,6 +718,8 @@ func (a *app) worker(ctx context.Context, job session.Job, task string) (string,
 		}
 	}()
 	a.working(strings.TrimSuffix("Subagent · "+job.Harness+"/"+job.Model, "/"))
+	a.job = job.ID
+	defer func() { a.job = "" }()
 	open := a.subagent
 	if open == nil {
 		open = harness.Options{Approve: a.approve, Ask: a.questions, Notify: a.system, Progress: a.progress}.Open
@@ -763,12 +768,83 @@ func (a *app) record(j session.Job) {
 	a.history.Jobs = append(a.history.Jobs, j)
 }
 
-func (a *app) approve(prompt string) bool {
+func (a *app) approve(p harness.Permission) bool {
 	if a.cancelled() {
 		return false
 	}
-	a.system(prompt)
-	return strings.EqualFold(a.ask(tui.Prompt{Kind: tui.Permission, Text: "Allow? [y/N] "}), "y") && !a.cancelled()
+	edit := len(p.Paths) != 0 && inProject(p.Paths)
+	summary := p.Action + ": " + p.Detail
+	if p.Grant != "" && a.grants[p.Grant] || edit && a.edits {
+		a.system("Allowed for this session · " + summary)
+		return true
+	}
+	a.system(a.work.Agent + " wants to " + p.Action + ":\n" + p.Detail)
+	prompt := tui.Prompt{Kind: tui.Permission, Text: "Allow? [y once/N] ", Session: p.Grant != "" || edit}
+	if prompt.Session {
+		prompt.Text = "Allow? [y once/s session/N] "
+	}
+	answer := strings.ToLower(strings.TrimSpace(a.ask(prompt)))
+	if a.cancelled() {
+		return false
+	}
+	switch {
+	case answer == "y":
+		return true
+	case answer == "s" && prompt.Session:
+		if edit {
+			a.edits = true
+		} else {
+			if a.grants == nil {
+				a.grants = map[string]bool{}
+			}
+			a.grants[p.Grant] = true
+		}
+		return true
+	}
+	if a.job != "" {
+		a.coord.Deny(a.job, summary)
+	}
+	return false
+}
+
+func inProject(paths []string) bool {
+	root, err := changes.Root(context.Background())
+	if err != nil || root == "" {
+		root, err = os.Getwd()
+	}
+	if err == nil {
+		root, err = filepath.EvalSymlinks(root)
+	}
+	return err == nil && !slices.ContainsFunc(paths, func(path string) bool { return !inside(root, path) })
+}
+
+func inside(root, path string) bool {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	missing := ""
+	for {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			path = filepath.Join(resolved, missing)
+			break
+		}
+		if _, linkErr := os.Lstat(path); linkErr == nil || !errors.Is(err, os.ErrNotExist) || filepath.Dir(path) == path {
+			return false
+		}
+		path, missing = filepath.Dir(path), filepath.Join(filepath.Base(path), missing)
+	}
+	relative, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(relative) {
+		return false
+	}
+	for ; relative != "."; relative = filepath.Dir(relative) {
+		if info, err := os.Lstat(filepath.Join(root, relative)); err == nil && info.Mode()&os.ModeIrregular != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *app) questions(questions []harness.Question) (map[string][]string, bool) {

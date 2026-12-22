@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -19,15 +20,16 @@ type Request struct {
 }
 
 type Job struct {
-	ID       string `json:"id"`
-	Harness  string `json:"harness"`
-	Model    string `json:"model,omitempty"`
-	Observed string `json:"observed_model,omitempty"`
-	State    string `json:"state"`
-	Result   string `json:"result,omitempty"`
-	Error    string `json:"error,omitempty"`
-	Task     string `json:"task,omitempty"`
-	Native   string `json:"native_id,omitempty"`
+	ID       string   `json:"id"`
+	Harness  string   `json:"harness"`
+	Model    string   `json:"model,omitempty"`
+	Observed string   `json:"observed_model,omitempty"`
+	State    string   `json:"state"`
+	Result   string   `json:"result,omitempty"`
+	Error    string   `json:"error,omitempty"`
+	Task     string   `json:"task,omitempty"`
+	Native   string   `json:"native_id,omitempty"`
+	Denied   []string `json:"denied_actions,omitempty"`
 }
 
 type Pause struct {
@@ -95,6 +97,15 @@ func (c *Coordinator) Attach(id, native string) (Job, error) {
 	return job, nil
 }
 
+func (c *Coordinator) Deny(id, action string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if job, ok := c.jobs[id]; ok {
+		job.Denied = append(slices.Clip(job.Denied), action)
+		c.jobs[id] = job
+	}
+}
+
 func (c *Coordinator) Lookup(id string) (Job, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -148,7 +159,7 @@ func (c *Coordinator) Retry(ctx context.Context, target, handoff string, turn Tu
 		if !ok || job.State != "paused" {
 			return "", "", errors.New("no paused delegation")
 		}
-		job.Harness, job.Model, job.Native, job.Observed = name, model, "", ""
+		job.Harness, job.Model, job.Native, job.Observed, job.Denied = name, model, "", "", nil
 		c.jobs[job.ID] = job
 		c.current = job.ID
 		c.pending = &Request{Harness: name, Model: model, Task: job.Task}

@@ -22,6 +22,7 @@ type Codex struct {
 	nextID   int
 	early    []codexMessage
 	progress tracker
+	edits    map[string][]string
 }
 
 type codexMessage struct {
@@ -46,7 +47,7 @@ type codexTurn struct {
 	} `json:"error"`
 }
 
-func StartCodex(ctx context.Context, executable, endpoint, secret, model string, approve func(string) bool) (*Codex, error) {
+func StartCodex(ctx context.Context, executable, endpoint, secret, model string, approve func(Permission) bool) (*Codex, error) {
 	return OpenCodex(ctx, Options{Executable: executable, Endpoint: endpoint, Secret: secret, Approve: approve}, model, "")
 }
 
@@ -373,6 +374,9 @@ type codexItem struct {
 	} `json:"commandActions"`
 	Changes []struct {
 		Path string `json:"path"`
+		Kind struct {
+			Move string `json:"move_path"`
+		} `json:"kind"`
 	} `json:"changes"`
 	Server string `json:"server"`
 	Tool   string `json:"tool"`
@@ -387,9 +391,12 @@ func (i codexItem) command() string {
 }
 
 func (i codexItem) paths() []string {
-	paths := make([]string, len(i.Changes))
-	for n, change := range i.Changes {
-		paths[n] = change.Path
+	var paths []string
+	for _, change := range i.Changes {
+		paths = append(paths, change.Path)
+		if change.Kind.Move != "" {
+			paths = append(paths, change.Kind.Move)
+		}
 	}
 	return paths
 }
@@ -408,12 +415,17 @@ func (c *Codex) track(message codexMessage) {
 	item := event.Item
 	if message.Method == "item/completed" {
 		c.progress.finish(item.ID)
+		delete(c.edits, item.ID)
 		return
 	}
 	switch item.Type {
 	case "commandExecution":
 		c.progress.start(item.ID, "Command: "+item.command())
 	case "fileChange":
+		if c.edits == nil {
+			c.edits = map[string][]string{}
+		}
+		c.edits[item.ID] = item.paths()
 		c.progress.start(item.ID, "Edit: "+strings.Join(item.paths(), ", "))
 	case "mcpToolCall":
 		c.progress.start(item.ID, "MCP: "+item.Server+"/"+item.Tool)
@@ -426,20 +438,28 @@ func (c *Codex) answerRequest(message codexMessage) error {
 	reply := map[string]any{"id": message.ID}
 	switch message.Method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		request, err := c.permission(message)
+		if err != nil {
+			return err
+		}
 		decision := "decline"
-		if c.options.Approve != nil && c.options.Approve(c.redact(message.Method+" "+string(message.Params))) {
+		if c.options.approve(request) {
 			decision = "accept"
 		}
 		reply["result"] = map[string]string{"decision": decision}
 	case "item/permissions/requestApproval":
 		var request struct {
 			Permissions json.RawMessage `json:"permissions"`
+			Reason      string          `json:"reason"`
 		}
 		if err := json.Unmarshal(message.Params, &request); err != nil {
 			return fmt.Errorf("decode Codex permissions request: %w", err)
 		}
 		granted := json.RawMessage(`{}`)
-		if len(request.Permissions) > 0 && c.options.Approve != nil && c.options.Approve(c.redact(message.Method+" "+string(message.Params))) {
+		if len(request.Permissions) > 0 && c.options.approve(Permission{
+			Action: "get additional permissions for this turn",
+			Detail: withReason(toolPermission("", request.Permissions).Detail, request.Reason),
+		}) {
 			granted = request.Permissions
 		}
 		reply["result"] = map[string]any{"permissions": granted, "scope": "turn"}
@@ -479,9 +499,23 @@ func (c *Codex) answerRequest(message codexMessage) error {
 		var request struct {
 			ServerName string `json:"serverName"`
 			Message    string `json:"message"`
+			Meta       struct {
+				Kind  string          `json:"codex_approval_kind"`
+				Tool  string          `json:"tool_name"`
+				Input json.RawMessage `json:"tool_params"`
+			} `json:"_meta"`
 		}
 		if err := json.Unmarshal(message.Params, &request); err != nil {
 			return fmt.Errorf("decode Codex elicitation request: %w", err)
+		}
+		if request.Meta.Kind == "mcp_tool_call" {
+			tool := strings.Trim(request.ServerName+"/"+request.Meta.Tool, "/")
+			result := map[string]any{"action": "decline", "content": nil, "_meta": nil}
+			if c.options.approve(toolPermission(tool, request.Meta.Input)) {
+				result["action"], result["content"] = "accept", map[string]any{}
+			}
+			reply["result"] = result
+			break
 		}
 		if c.options.Notify != nil {
 			c.options.Notify(c.redact(fmt.Sprintf("Codex MCP server %s requested input that Relay cannot collect: %s", request.ServerName, request.Message)))
@@ -491,4 +525,52 @@ func (c *Codex) answerRequest(message codexMessage) error {
 		reply["error"] = codexRPCError{Code: -32601, Message: "Unsupported Codex server request"}
 	}
 	return c.send(reply)
+}
+
+func (c *Codex) permission(message codexMessage) (Permission, error) {
+	var request struct {
+		codexItem
+		ItemID     string `json:"itemId"`
+		Kind       string `json:"kind"`
+		ApprovalID string `json:"approvalId"`
+		Directory  string `json:"cwd"`
+		Reason     string `json:"reason"`
+		GrantRoot  string `json:"grantRoot"`
+		Network    *struct {
+			Host string `json:"host"`
+		} `json:"networkApprovalContext"`
+	}
+	if err := json.Unmarshal(message.Params, &request); err != nil {
+		return Permission{}, fmt.Errorf("decode Codex approval request: %w", err)
+	}
+	var p Permission
+	switch paths := c.edits[request.ItemID]; {
+	case message.Method == "item/fileChange/requestApproval" && len(paths) != 0:
+		p = editPermission(paths)
+		if request.GrantRoot != "" {
+			p.Detail += "\nAlso allows later writes under " + request.GrantRoot
+			p.Paths = nil
+		}
+	case request.Network != nil:
+		p = Permission{Action: "access the network", Detail: strings.TrimSpace(request.Network.Host + "\n" + request.Command)}
+	case request.Command != "" && (request.Kind == "" || request.Kind == "command"):
+		p = commandPermission(request.Command, "Codex", request.Directory)
+		if inner := request.command(); strings.Contains(request.Command, inner) {
+			p.Detail = inner
+		}
+		if request.ApprovalID != "" {
+			p.Grant = ""
+		}
+	default:
+		p = toolPermission(message.Method, message.Params)
+	}
+	p.Detail = withReason(p.Detail, request.Reason)
+	return p, nil
+}
+
+func withReason(detail, reason string) string {
+	if reason == "" {
+		return detail
+	}
+	return detail + "\nReason: " + reason
 }

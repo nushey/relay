@@ -37,7 +37,8 @@ func TestAgyACP(t *testing.T) {
 			requested := false
 			var progress []string
 			var agy *Agy
-			approve := func(prompt string) bool {
+			approve := func(request Permission) bool {
+				prompt := request.Action + request.Detail
 				requested = true
 				if !strings.Contains(prompt, "[redacted]") || strings.Contains(prompt, "sensitive") {
 					t.Fatalf("permission prompt did not redact secret: %q", prompt)
@@ -270,7 +271,7 @@ func TestAgyPermissionPreservedForRelayToolTitle(t *testing.T) {
 		process: &process[acpFrame]{input: json.NewEncoder(&out)},
 	}
 	prompted := false
-	a.approve = func(string) bool {
+	a.options.Approve = func(Permission) bool {
 		prompted = true
 		return false
 	}
@@ -283,5 +284,17 @@ func TestAgyPermissionPreservedForRelayToolTitle(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"optionId":"no"`) {
 		t.Fatalf("unexpected permission reply: %s", out.String())
+	}
+}
+
+func TestAgyRequestIsReadable(t *testing.T) {
+	for call, want := range map[string]Permission{
+		`{"name":"run_command","kind":"execute","title":"go test","rawInput":{"CommandLine":"go test ./...","WaitMsBeforeAsync":500,"toolSummary":"tests"}}`: {Action: "run a command", Detail: "go test ./...", Grant: "Antigravity\x00\x00go test ./..."},
+		`{"kind":"edit","title":"Edit","locations":[{"path":"/C:/p/a.go"}],"rawInput":{"Path":"C:/p/a.go","Content":"x"}}`:                                   {Action: "edit files", Detail: "C:/p/a.go", Paths: []string{"C:/p/a.go"}},
+		`{"kind":"other","title":"publish"}`: {Action: "use the tool publish", Detail: "{\n  \"kind\": \"other\",\n  \"title\": \"publish\"\n}"},
+	} {
+		if got := agyRequest(json.RawMessage(call)); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %+v", call, got)
+		}
 	}
 }

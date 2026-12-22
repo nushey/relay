@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -143,7 +145,8 @@ func TestNativeQuestionsAndPermissions(t *testing.T) {
 		t.Fatal("cancelled questions answered", answers)
 	}
 	replies = []string{"", "y"}
-	if a.approve("Edit file") || !a.approve("Edit file") || prompts[len(prompts)-1].Kind != tui.Permission {
+	request := harness.Permission{Action: "edit files", Detail: "file.txt"}
+	if a.approve(request) || !a.approve(request) || prompts[len(prompts)-1].Kind != tui.Permission {
 		t.Fatal("permission not denied by default")
 	}
 }
@@ -599,5 +602,71 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	}
 	if err := a.chat(t.Context(), "cancel while opening"); err != nil || a.history.Jobs[1].State != "cancelled" {
 		t.Fatal(err, a.history.Jobs)
+	}
+}
+
+func TestSessionGrantsAndDenials(t *testing.T) {
+	outside := t.TempDir()
+	a := fakeApp(t, tempStore(t, true), session.History{}, func(a *app, input string) (string, error) {
+		if strings.HasPrefix(input, "Relay delegation ") {
+			return "reported", nil
+		}
+		_, err := a.coord.Delegate(session.Request{Task: "step", Model: "m"})
+		return "", err
+	}, nil)
+	var output strings.Builder
+	a.ui = captureUI(&output)
+	var prompts []tui.Prompt
+	reply := ""
+	a.ask = func(p tui.Prompt) string {
+		prompts = append(prompts, p)
+		return reply
+	}
+	check := func(p harness.Permission, answer string, allowed, asked, session bool) {
+		t.Helper()
+		prompts, reply = nil, answer
+		if got := a.approve(p); got != allowed || (len(prompts) == 1) != asked || asked && prompts[0].Session != session {
+			t.Fatalf("approve(%+v) = %t, prompts = %+v", p, got, prompts)
+		}
+	}
+	edit := func(paths ...string) harness.Permission {
+		return harness.Permission{Action: "edit files", Detail: strings.Join(paths, "\n"), Paths: paths}
+	}
+	test := harness.Permission{Action: "run a command", Detail: "go test", Grant: "go test"}
+	check(test, "y", true, true, true)
+	check(test, "s", true, true, true)
+	check(test, "", true, false, false)
+	check(harness.Permission{Action: "run a command", Detail: "go test -v", Grant: "go test -v"}, "", false, true, true)
+	check(harness.Permission{Action: "use the tool x", Detail: "{}"}, "s", false, true, false)
+	check(edit("new/dir/file.txt"), "", false, true, true)
+	check(edit("base.txt"), "s", true, true, true)
+	check(edit("new/dir/file.txt"), "", true, false, false)
+	check(edit("base.txt", filepath.Join(outside, "x")), "", false, true, false)
+	check(edit("../x"), "", false, true, false)
+	if os.Symlink(outside, "link") == nil {
+		check(edit("link/x"), "", false, true, false)
+	}
+	if runtime.GOOS == "windows" {
+		if err := exec.Command("cmd", "/c", "mklink", "/J", "junction", outside).Run(); err != nil {
+			t.Fatal(err)
+		}
+		check(edit("junction/x"), "", false, true, false)
+	}
+
+	reply = "n"
+	a.subagent = func(context.Context, string, string, string) (harness.Agent, error) {
+		return &fakeAgent{id: "worker", model: "m", turn: func(string) (string, error) {
+			a.approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
+			return "done", nil
+		}}, nil
+	}
+	if err := a.chat(t.Context(), "delegate"); err != nil {
+		t.Fatal(err)
+	}
+	if job := a.history.Jobs[0]; job.State != "completed" || !reflect.DeepEqual(job.Denied, []string{"run a command: git push"}) {
+		t.Fatalf("job = %+v", job)
+	}
+	if !strings.Contains(output.String(), "Subagent · fake/m wants to run a command:\ngit push") {
+		t.Fatal(output.String())
 	}
 }

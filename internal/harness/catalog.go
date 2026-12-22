@@ -1,7 +1,9 @@
 package harness
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -29,9 +31,38 @@ type Choice struct {
 	Label, Description string
 }
 
+// Permission describes one request to the user. Grant identifies an exact command and Paths lists
+// every file of an edit; a request without either can only be approved once.
+type Permission struct {
+	Action, Detail, Grant string
+	Paths                 []string
+}
+
+func toolPermission(name string, input json.RawMessage) Permission {
+	var text bytes.Buffer
+	if json.Indent(&text, input, "", "  ") != nil {
+		text.Reset()
+		text.Write(input)
+	}
+	return Permission{Action: "use the tool " + name, Detail: text.String()}
+}
+
+func commandPermission(command string, scope ...string) Permission {
+	return Permission{Action: "run a command", Detail: command, Grant: strings.Join(append(scope, command), "\x00")}
+}
+
+func editPermission(paths []string) Permission {
+	return Permission{Action: "edit files", Detail: strings.Join(paths, "\n"), Paths: paths}
+}
+
+func (o Options) approve(p Permission) bool {
+	p.Action, p.Detail = redact(p.Action, o.Secret), redact(p.Detail, o.Secret)
+	return o.Approve != nil && o.Approve(p)
+}
+
 type Options struct {
 	Executable, Endpoint, Secret string
-	Approve                      func(string) bool
+	Approve                      func(Permission) bool
 	Ask                          func([]Question) (map[string][]string, bool)
 	Notify                       func(string)
 	Progress                     func(string)

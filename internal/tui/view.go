@@ -183,30 +183,38 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 	switch {
 	case m.permission():
 		title := "Permission"
-		allowLabel, denyLabel := "Allow", "Deny"
-		hints := "y Allow · n Deny · Enter Confirm · Esc Deny"
+		choices := [][2]string{{"y", "Allow once"}, {"n", "Deny"}}
+		if m.questions[0].prompt.Session {
+			choices = [][2]string{{"y", "Allow once"}, {"s", "Allow for this session"}, {"n", "Deny"}}
+		}
 		if m.kind() == Confirm {
 			title = "Confirmation"
-			allowLabel, denyLabel = "Yes", "No"
-			hints = "y Yes · n No · Enter Confirm · Esc No"
+			choices = [][2]string{{"y", "Yes"}, {"n", "No"}}
 		}
-		allowPill := styleMuted.Render("[y] " + allowLabel)
-		denyPill := styleMuted.Render("[n] " + denyLabel)
-		state := styleDim.Render("Default: " + denyLabel)
-		switch m.consent {
-		case "y":
-			allowPill = styleBrand.Render("[y] " + allowLabel)
-			state = styleBrand.Render("Selected: " + allowLabel)
-		case "n":
-			denyPill = styleErrorLabel.Render("[n] " + denyLabel)
-			state = styleErrorLabel.Render("Selected: " + denyLabel)
+		denied := choices[len(choices)-1][1]
+		var pills, keys []string
+		state, plain := styleDim.Render("Default: "+denied), denied+" by default"
+		for _, choice := range choices {
+			style := styleMuted
+			if m.consent == choice[0] {
+				style, plain = styleBrand, choice[1]
+				if choice[0] == "n" {
+					style = styleErrorLabel
+				}
+				state = style.Render("Selected")
+			}
+			pills = append(pills, style.Render("["+choice[0]+"] "+choice[1]))
+			keys = append(keys, choice[0]+" "+choice[1])
 		}
-		body := allowPill + "   " + denyPill + "   " + state
+		hints := strings.Join(keys, " · ") + " · Enter Confirm · Esc " + denied
 		if !framed {
-			plain := title + " · " + map[string]string{"y": allowLabel, "n": denyLabel, "": denyLabel + " by default"}[m.consent]
-			return []string{styleAmberBold.Render(clip(plain, width))}, hints, 0, -1
+			return []string{styleAmberBold.Render(clip(title+" · "+plain, width))}, hints, 0, -1
 		}
-		return frameBox(title, []string{body}, width, styleBorderAmber, styleAmberBold), hints, 0, -1
+		rows := []string{strings.Join(append(pills, state), "   ")}
+		if lipgloss.Width(rows[0]) > innerWidth {
+			rows = append(pills, state)
+		}
+		return frameBox(title, rows, width, styleBorderAmber, styleAmberBold), hints, 0, -1
 
 	case m.picking:
 		hints := "Type to filter · ↑/↓ Navigate · Enter Select · Esc Cancel"

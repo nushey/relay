@@ -344,11 +344,11 @@ func claudeModels(ctx context.Context, command claudeCommand) (models, aliases [
 	return models, aliases, nil
 }
 
-func RunClaude(ctx context.Context, model, task string, approve func(string) bool) (string, string, error) {
+func RunClaude(ctx context.Context, model, task string, approve func(Permission) bool) (string, string, error) {
 	return runClaude(ctx, exec.CommandContext, model, task, approve)
 }
 
-func runClaude(ctx context.Context, command claudeCommand, model, task string, approve func(string) bool) (string, string, error) {
+func runClaude(ctx context.Context, command claudeCommand, model, task string, approve func(Permission) bool) (string, string, error) {
 	if err := claudeSubscription(ctx, command); err != nil {
 		return "", "", err
 	}
@@ -505,13 +505,38 @@ func claudePermission(in *json.Encoder, event claudeFrame, options Options, serv
 		response["response"] = claudeQuestions(request.Input, options.Ask)
 	case server != "" && len(request.Input) != 0 && slices.Contains(claudeReadOnlyTools(server), request.ToolName):
 		response["response"] = map[string]any{"behavior": "allow", "updatedInput": request.Input}
-	case request.ToolName != "" && len(request.Input) != 0 && options.Approve != nil &&
-		options.Approve(fmt.Sprintf("Claude Code requests %s with %s", request.ToolName, request.Input)):
+	case request.ToolName != "" && len(request.Input) != 0 && options.approve(claudeRequest(request.ToolName, request.Input)):
 		response["response"] = map[string]any{"behavior": "allow", "updatedInput": request.Input}
 	default:
 		response["response"] = map[string]any{"behavior": "deny", "message": "The user did not approve this tool use."}
 	}
 	return in.Encode(map[string]any{"type": "control_response", "response": response})
+}
+
+func claudeRequest(tool string, input json.RawMessage) Permission {
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(input, &fields)
+	text := func(name string) (value string) {
+		_ = json.Unmarshal(fields[name], &value)
+		return value
+	}
+	switch tool {
+	case "Bash", "PowerShell":
+		command := text("command")
+		for name := range fields {
+			if !slices.Contains([]string{"command", "description", "timeout", "run_in_background"}, name) {
+				command = ""
+			}
+		}
+		if command != "" {
+			return commandPermission(command, tool)
+		}
+	case "Edit", "MultiEdit", "Write", "NotebookEdit":
+		if path := cmp.Or(text("file_path"), text("notebook_path")); path != "" {
+			return editPermission([]string{path})
+		}
+	}
+	return toolPermission(tool, input)
 }
 
 func claudeQuestions(input json.RawMessage, ask func([]Question) (map[string][]string, bool)) map[string]any {

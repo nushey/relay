@@ -71,7 +71,7 @@ func TestDelegationAcrossProcesses(t *testing.T) {
 		if codex.Model() != "reported-model" {
 			t.Fatal("worker started before Codex finished")
 		}
-		return runClaude(ctx, worker, job.Model, task, func(string) bool { return true })
+		return runClaude(ctx, worker, job.Model, task, func(Permission) bool { return true })
 	}
 	answer, err := c.Chat(ctx, "delegate", turn, run, func(session.Job) {})
 	if err != nil || answer != "answer to read result" {

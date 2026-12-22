@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -31,9 +32,10 @@ const (
 )
 
 type Prompt struct {
-	Kind   Kind
-	Text   string
-	Secret bool
+	Kind    Kind
+	Text    string
+	Secret  bool
+	Session bool
 }
 
 type Role int
@@ -316,10 +318,14 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		switch strings.ToLower(key.String()) {
 		case "y", "n":
 			m.consent = strings.ToLower(key.String())
+		case "s":
+			if m.questions[0].prompt.Session {
+				m.consent = "s"
+			}
 		case "enter":
-			m.decide(m.consent == "y")
+			m.decide(cmp.Or(m.consent, "n"))
 		case "esc":
-			m.decide(false)
+			m.decide("n")
 		}
 		return nil
 	}
@@ -435,12 +441,12 @@ func (m *model) question() bool { return m.kind() == Question }
 
 func (m *model) permission() bool { return m.kind() == Permission || m.kind() == Confirm }
 
-func (m *model) decide(allow bool) {
-	label := map[bool]string{true: "Allowed", false: "Denied"}[allow]
+func (m *model) decide(choice string) {
+	label := map[string]string{"y": "Allowed once", "s": "Allowed for this session", "n": "Denied"}[choice]
 	if m.kind() == Confirm {
-		label = map[bool]string{true: "Yes", false: "No"}[allow]
+		label = map[string]string{"y": "Yes", "n": "No"}[choice]
 	}
-	m.answer(map[bool]string{true: "y", false: "n"}[allow], RoleSystem, label)
+	m.answer(choice, RoleSystem, label)
 }
 
 func (m *model) answer(value string, role Role, label string) {

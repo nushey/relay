@@ -18,7 +18,7 @@ import (
 
 type Agy struct {
 	*process[acpFrame]
-	approve  func(string) bool
+	options  Options
 	id       string
 	model    atomic.Value
 	nextID   int
@@ -116,7 +116,7 @@ func startAgy(ctx context.Context, command func(context.Context, string, ...stri
 	if err != nil {
 		return nil, err
 	}
-	a := &Agy{process: p, approve: options.Approve, progress: tracker{report: options.Progress, secret: options.Secret}}
+	a := &Agy{process: p, options: options, progress: tracker{report: options.Progress, secret: options.Secret}}
 	a.model.Store("")
 	setupCtx, done := context.WithTimeout(ctx, time.Minute)
 	defer done()
@@ -366,12 +366,13 @@ func (a *Agy) answerRequest(frame acpFrame) error {
 		}
 	}
 	allow, reject := cmp.Or(kinds["allow_once"], kinds["allow_always"]), cmp.Or(kinds["reject_once"], kinds["reject_always"])
-	prompt := "Antigravity requests permission for " + a.redact(string(request.ToolCall))
+	permission := agyRequest(request.ToolCall)
 	if kinds["allow_once"] == "" {
-		prompt += ". Approving allows it permanently (allow_always)"
+		permission.Detail += "\nApproving allows it permanently (allow_always)"
+		permission.Grant, permission.Paths = "", nil
 	}
 	selected := reject
-	if request.SessionID == a.id && allow != "" && a.approve != nil && a.approve(prompt) {
+	if request.SessionID == a.id && allow != "" && a.options.approve(permission) {
 		selected = allow
 	}
 	outcome := map[string]string{"outcome": "cancelled"}
@@ -380,4 +381,52 @@ func (a *Agy) answerRequest(frame acpFrame) error {
 	}
 	reply["result"] = map[string]any{"outcome": outcome}
 	return a.send(reply)
+}
+
+func agyRequest(data json.RawMessage) Permission {
+	var call struct {
+		Kind      string                     `json:"kind"`
+		Name      string                     `json:"name"`
+		Title     string                     `json:"title"`
+		Input     map[string]json.RawMessage `json:"rawInput"`
+		Locations []struct {
+			Path string `json:"path"`
+		} `json:"locations"`
+	}
+	_ = json.Unmarshal(data, &call)
+	text := func(name string) (value string) {
+		_ = json.Unmarshal(call.Input[name], &value)
+		return value
+	}
+	switch call.Kind {
+	case "execute":
+		command := text("CommandLine")
+		for name := range call.Input {
+			if !slices.Contains([]string{"CommandLine", "Cwd", "WaitMsBeforeAsync", "toolAction", "toolSummary"}, name) {
+				command = ""
+			}
+		}
+		if command != "" {
+			return commandPermission(command, "Antigravity", text("Cwd"))
+		}
+	case "edit":
+		var paths []string
+		for _, location := range call.Locations {
+			paths = append(paths, agyPath(location.Path))
+		}
+		if path := agyPath(text("Path")); path != "" && !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+		if len(paths) != 0 && !slices.Contains(paths, "") {
+			return editPermission(paths)
+		}
+	}
+	return toolPermission(cmp.Or(call.Name, call.Title, "without a name"), data)
+}
+
+func agyPath(path string) string {
+	if len(path) > 2 && path[0] == '/' && path[2] == ':' {
+		return path[1:]
+	}
+	return path
 }

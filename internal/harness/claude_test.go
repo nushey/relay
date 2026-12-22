@@ -214,8 +214,8 @@ func TestClaudeQuestions(t *testing.T) {
 			var asked [][]Question
 			var approvals, notices []string
 			options := Options{
-				Approve: func(prompt string) bool {
-					approvals = append(approvals, prompt)
+				Approve: func(request Permission) bool {
+					approvals = append(approvals, request.Action)
 					return false
 				},
 				Ask: func(questions []Question) (map[string][]string, bool) {
@@ -238,7 +238,7 @@ func TestClaudeQuestions(t *testing.T) {
 			if !test.nilAsk && (len(asked) != 1 || !reflect.DeepEqual(asked[0], want)) {
 				t.Fatalf("questions = %+v", asked)
 			}
-			if len(approvals) != 1 || !strings.Contains(approvals[0], "Edit") {
+			if len(approvals) != 1 || !strings.Contains(approvals[0], "edit files") {
 				t.Fatalf("approvals = %q", approvals)
 			}
 			if len(notices) != 1 || !strings.Contains(notices[0], "docs") || !strings.Contains(notices[0], "Sign in") {
@@ -249,7 +249,7 @@ func TestClaudeQuestions(t *testing.T) {
 }
 
 func TestClaudeRejectsMismatchedSessionBeforeApproval(t *testing.T) {
-	options := Options{Approve: func(string) bool {
+	options := Options{Approve: func(Permission) bool {
 		t.Fatal("received an approval for a different session")
 		return false
 	}}
@@ -466,7 +466,7 @@ func TestClaudeReadOnlyMCPAutoAllow(t *testing.T) {
 				t.Fatal(err)
 			}
 			frame := claudeFrame{Type: "control_request", RequestID: "req-1", Request: req}
-			opts := Options{Approve: func(string) bool {
+			opts := Options{Approve: func(Permission) bool {
 				prompted = true
 				return false
 			}}
@@ -503,11 +503,11 @@ func TestRunClaude(t *testing.T) {
 		t.Run(test.scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			var approve func(string) bool
+			var approve func(Permission) bool
 			if test.scenario == "allow" || test.scenario == "deny" {
-				approve = func(details string) bool {
-					if !strings.Contains(details, "Edit") || !strings.Contains(details, "file.txt") {
-						t.Errorf("permission details = %q", details)
+				approve = func(request Permission) bool {
+					if !reflect.DeepEqual(request, Permission{Action: "edit files", Detail: "file.txt", Paths: []string{"file.txt"}}) {
+						t.Errorf("permission = %+v", request)
 					}
 					return test.scenario == "allow"
 				}
@@ -521,5 +521,30 @@ func TestRunClaude(t *testing.T) {
 				t.Fatalf("result = %q, model = %q, err = %v", result, model, err)
 			}
 		})
+	}
+}
+
+func TestClaudeRequestIsReadable(t *testing.T) {
+	for _, test := range []struct {
+		tool, input string
+		want        Permission
+	}{
+		{"Bash", `{"command":"go test ./...","description":"Run tests","timeout":1000}`,
+			Permission{Action: "run a command", Detail: "go test ./...", Grant: "Bash\x00go test ./..."}},
+		{"Bash", `{"command":"go test","dangerouslyDisableSandbox":true}`,
+			Permission{Action: "use the tool Bash", Detail: "{\n  \"command\": \"go test\",\n  \"dangerouslyDisableSandbox\": true\n}"}},
+		{"NotebookEdit", `{"notebook_path":"a.ipynb","new_source":"x"}`,
+			Permission{Action: "edit files", Detail: "a.ipynb", Paths: []string{"a.ipynb"}}},
+		{"mcp__docs__publish", `{"page":"home"}`,
+			Permission{Action: "use the tool mcp__docs__publish", Detail: "{\n  \"page\": \"home\"\n}"}},
+	} {
+		if got := claudeRequest(test.tool, json.RawMessage(test.input)); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s %s = %+v", test.tool, test.input, got)
+		}
+	}
+	var seen Permission
+	options := Options{Secret: "hidden", Approve: func(p Permission) bool { seen = p; return true }}
+	if !options.approve(commandPermission("echo hidden")) || seen.Detail != "echo [redacted]" {
+		t.Fatalf("permission = %+v", seen)
 	}
 }
