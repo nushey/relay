@@ -40,6 +40,7 @@ type Coordinator struct {
 	Paused    *Pause
 	Principal *Pause
 	Handoff   string
+	Aliases   map[string][]string
 	models    map[string][]string
 	mu        sync.Mutex
 	jobs      map[string]Job

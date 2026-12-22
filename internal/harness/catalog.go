@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,27 +48,41 @@ func (o Options) Open(ctx context.Context, name, model, resume string) (Agent, e
 	return nil, fmt.Errorf("unknown CLI: %s", name)
 }
 
-type discovery func(context.Context) ([]string, error)
+type discovery func(context.Context) (models, aliases []string, err error)
 
-func Discover(ctx context.Context) (map[string][]string, map[string]string) {
-	return discover(ctx, map[string]discovery{"agy": AgyModels, "claude": ClaudeModels, "codex": CodexModels})
+func Discover(ctx context.Context) (models, aliases map[string][]string, unavailable map[string]string) {
+	return discover(ctx, map[string]discovery{"agy": withoutAliases(AgyModels), "claude": ClaudeModels, "codex": withoutAliases(CodexModels)})
 }
 
-func discover(ctx context.Context, providers map[string]discovery) (map[string][]string, map[string]string) {
-	models, unavailable := map[string][]string{}, map[string]string{}
-	for name, probe := range providers {
-		probeCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		ids, err := probe(probeCtx)
-		cancel()
-		if err != nil {
-			unavailable[name] = err.Error()
-		} else if len(ids) == 0 {
-			unavailable[name] = "no models available"
-		} else {
-			models[name] = ids
-		}
+func withoutAliases(probe func(context.Context) ([]string, error)) discovery {
+	return func(ctx context.Context) ([]string, []string, error) {
+		models, err := probe(ctx)
+		return models, nil, err
 	}
-	return models, unavailable
+}
+
+func discover(ctx context.Context, providers map[string]discovery) (models, aliases map[string][]string, unavailable map[string]string) {
+	models, aliases, unavailable = map[string][]string{}, map[string][]string{}, map[string]string{}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var probes sync.WaitGroup
+	for name, probe := range providers {
+		probes.Go(func() {
+			ids, short, err := probe(ctx)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				unavailable[name] = err.Error()
+			} else if len(ids) == 0 {
+				unavailable[name] = "no models available"
+			} else {
+				models[name], aliases[name] = ids, short
+			}
+		})
+	}
+	probes.Wait()
+	return models, aliases, unavailable
 }
 
 func Quota(err error) bool {

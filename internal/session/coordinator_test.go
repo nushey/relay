@@ -45,6 +45,23 @@ func TestPreferencesAndTargets(t *testing.T) {
 	}
 }
 
+func TestAliasesStayValidWithoutBeingListed(t *testing.T) {
+	c := New(map[string][]string{"a": {"model-one"}, "b": {"two"}})
+	c.Aliases = map[string][]string{"a": {"one"}}
+	c.Defaults["review"] = "a/one"
+	for _, value := range []string{"one", "a/one"} {
+		if name, model, err := c.Target(value); err != nil || name != "a" || model != "one" {
+			t.Fatal(value, name, model, err)
+		}
+	}
+	if name, model, err := c.resolve(Request{Automatic: true, Role: "review"}); err != nil || name != "a" || model != "one" {
+		t.Fatal(name, model, err)
+	}
+	if len(c.Models()["a"]) != 1 || c.Available("b", "one") {
+		t.Fatal(c.Models())
+	}
+}
+
 func TestQuotaRequiresExplicitResume(t *testing.T) {
 	c := New(map[string][]string{"a": {"one"}, "b": {"two"}})
 	turns, runs := 0, 0

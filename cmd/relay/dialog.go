@@ -97,7 +97,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 		requestedTarget = os.Args[1]
 	}
 	a.system("Discovering sessions and models…")
-	models, unavailable := harness.Discover(ctx)
+	models, aliases, unavailable := harness.Discover(ctx)
 	for _, name := range slices.Sorted(maps.Keys(unavailable)) {
 		a.fail(name + " unavailable · " + unavailable[name])
 	}
@@ -112,6 +112,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 		a.history.Diffs = map[string]string{}
 	}
 	a.coord = session.New(models)
+	a.coord.Aliases = aliases
 	a.coord.Restore(&a.history)
 	a.publishModels()
 	a.coord.Defaults, err = store.Defaults()
@@ -274,7 +275,7 @@ func markInterrupted(h *session.History) int {
 }
 
 func (a *app) open(ctx context.Context, name, model, resume string) error {
-	if len(a.coord.Models()[name]) == 0 || model != "" && !slices.Contains(a.coord.Models()[name], model) {
+	if len(a.coord.Models()[name]) == 0 || model != "" && !a.coord.Available(name, model) {
 		return fmt.Errorf("target unavailable: %s/%s", name, model)
 	}
 	open := a.principal

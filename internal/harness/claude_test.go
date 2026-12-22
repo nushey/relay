@@ -292,9 +292,9 @@ func TestClaudeNativeID(t *testing.T) {
 }
 
 func TestClaudeModels(t *testing.T) {
-	models, err := claudeModels(context.Background(), fakeClaude(t, "models"))
-	if err != nil || !reflect.DeepEqual(models, []string{"detected-alias", "detected-provider-model"}) {
-		t.Fatalf("models = %v, err = %v", models, err)
+	models, aliases, err := claudeModels(context.Background(), fakeClaude(t, "models"))
+	if err != nil || !reflect.DeepEqual(models, []string{"detected-provider-model"}) || !reflect.DeepEqual(aliases, []string{"detected-alias"}) {
+		t.Fatalf("models = %v, aliases = %v, err = %v", models, aliases, err)
 	}
 }
 

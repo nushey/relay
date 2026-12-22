@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -216,18 +217,17 @@ func (c *Claude) Turn(ctx context.Context, input string) (string, error) {
 	return text, err
 }
 
-func ClaudeModels(ctx context.Context) ([]string, error) {
+func ClaudeModels(ctx context.Context) (models, aliases []string, err error) {
 	return claudeModels(ctx, exec.CommandContext)
 }
 
-func claudeModels(ctx context.Context, command claudeCommand) ([]string, error) {
+func claudeModels(ctx context.Context, command claudeCommand) (models, aliases []string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	if err := claudeSubscription(ctx, command); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var models []string
-	err := claudeStream(ctx, command, []string{"--no-session-persistence"}, "", func(in *json.Encoder, out *json.Decoder) error {
+	err = claudeStream(ctx, command, []string{"--no-session-persistence"}, "", func(in *json.Encoder, out *json.Decoder) error {
 		err := in.Encode(map[string]any{
 			"type": "control_request", "request_id": "relay-init",
 			"request": map[string]string{"subtype": "initialize"},
@@ -266,11 +266,13 @@ func claudeModels(ctx context.Context, command claudeCommand) ([]string, error) 
 			}
 			seen := map[string]bool{}
 			for _, model := range response.Response.Models {
-				for _, id := range []string{model.Value, model.Resolved} {
-					if id != "" && !seen[id] {
-						models = append(models, id)
-						seen[id] = true
-					}
+				id := cmp.Or(model.Resolved, model.Value)
+				if id != "" && !seen[id] {
+					models = append(models, id)
+					seen[id] = true
+				}
+				if model.Value != "" && model.Value != id {
+					aliases = append(aliases, model.Value)
 				}
 			}
 			if len(models) == 0 {
@@ -280,9 +282,9 @@ func claudeModels(ctx context.Context, command claudeCommand) ([]string, error) 
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return models, nil
+	return models, aliases, nil
 }
 
 func RunClaude(ctx context.Context, model, task string, approve func(string) bool) (string, string, error) {
