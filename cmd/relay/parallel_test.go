@@ -1,16 +1,21 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
@@ -379,5 +384,514 @@ func TestMarkInterruptedParallelStates(t *testing.T) {
 	h := session.History{Jobs: []session.Job{{State: session.StateQueued}, {State: session.StateIntegrating}, {State: session.StatePaused}}}
 	if markInterrupted(&h) != 2 || h.Jobs[2].State != session.StatePaused {
 		t.Fatalf("jobs = %+v", h.Jobs)
+	}
+}
+
+func writerApp(t *testing.T, work func(ctx context.Context, options harness.Options, task string) (string, error), batches ...[]string) *parallelRun {
+	t.Helper()
+	r := &parallelRun{}
+	turns := 0
+	r.app = fakeApp(t, tempStore(t, true), session.History{}, func(a *app, input string) (string, error) {
+		if !strings.HasPrefix(input, instructions) {
+			r.returns = append(r.returns, input)
+			return "reported", nil
+		}
+		tasks := batches[turns]
+		turns++
+		for _, task := range tasks {
+			access := session.AccessWrite
+			if strings.HasPrefix(task, "read") {
+				access = session.AccessRead
+			}
+			if _, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: task, Access: access}); err != nil {
+				return "", err
+			}
+		}
+		return "queued", nil
+	}, nil)
+	capture := captureUI(&r.output)
+	r.ui = tui.UI{
+		Emit: func(e tui.Entry) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			capture.Emit(e)
+		},
+		Work: func(w tui.Work) {
+			r.mu.Lock()
+			if w.Cancel != nil {
+				r.cancel = w.Cancel
+			}
+			r.mu.Unlock()
+		},
+	}
+	r.subagent = func(options harness.Options, _ context.Context, _, model, _ string) (harness.Agent, error) {
+		return &ctxAgent{fakeAgent{id: "w", model: model}, options, work}, nil
+	}
+	r.prepareWorktrees(t.Context())
+	if !r.coord.WorktreesSupported {
+		t.Skip("Git 2.38 or newer required")
+	}
+	return r
+}
+
+func taskName(task string) string { return task[strings.LastIndex(task, "\n")+1:] }
+
+func put(dir, name, content string) error {
+	return os.WriteFile(filepath.Join(dir, name), []byte(content), 0600)
+}
+
+func expectFile(t *testing.T, name, want string) {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	if err != nil || string(data) != want {
+		t.Fatalf("%s = %q, %v; want %q", name, data, err, want)
+	}
+}
+
+func commitFiles(t *testing.T, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := put(".", name, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitRun(t, "add", ".")
+	gitRun(t, "commit", "-m", "fixture")
+}
+
+func (r *parallelRun) expectWorktrees(t *testing.T, want int) {
+	t.Helper()
+	if got := r.preservedWorktrees(); len(got) != want {
+		t.Fatalf("worktrees = %q, want %d\n%s", got, want, r.log())
+	}
+}
+
+func (r *parallelRun) expectPatch(t *testing.T, job session.Job, contains string) {
+	t.Helper()
+	data, err := os.ReadFile(job.PatchPath)
+	if err != nil || !strings.Contains(string(data), contains) {
+		t.Fatalf("patch of %+v = %q, %v", job, data, err)
+	}
+}
+
+func TestWorktreeParallelWritersMerge(t *testing.T) {
+	arrive := barrier(2)
+	var workDirs sync.Map
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		workDirs.Store(task, options.WorkDir)
+		if options.ReadOnly || filepath.Base(options.WorkDir) != "sub" || options.GrantRoot != filepath.Dir(options.WorkDir) {
+			return "", fmt.Errorf("bad options %+v", options)
+		}
+		if err := arrive(); err != nil {
+			return "", err
+		}
+		root := options.GrantRoot
+		if task == "a" {
+			return "done", errors.Join(put(root, "base.txt", "a\n"), os.Remove(filepath.Join(root, "gone.txt")))
+		}
+		return "done", errors.Join(put(root, "new.txt", "new\n"), put(root, "bin.dat", "\x00\x01"))
+	}, []string{"a", "b"})
+	commitFiles(t, map[string]string{"gone.txt": "gone\n", "sub/keep.txt": "keep\n"})
+	head, err := changes.Head(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir("sub")
+	r.run(t, "write")
+	t.Chdir(root)
+	expectFile(t, "base.txt", "a\n")
+	expectFile(t, "new.txt", "new\n")
+	expectFile(t, "bin.dat", "\x00\x01")
+	if _, err := os.Lstat("gone.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("deleted file survived", err)
+	}
+	a, b := r.job(t, "a"), r.job(t, "b")
+	for _, job := range []session.Job{a, b} {
+		if job.State != session.StateCompleted || job.WorktreePath != "" {
+			t.Fatalf("job = %+v\n%s", job, r.log())
+		}
+	}
+	r.expectPatch(t, a, "gone.txt")
+	r.expectPatch(t, b, "GIT binary patch")
+	r.expectWorktrees(t, 0)
+	if diff := r.history.Diffs[a.ID]; !strings.Contains(diff, "base.txt") || strings.Contains(diff, "new.txt") {
+		t.Fatalf("diff is not isolated: %q", diff)
+	}
+	if _, err := r.command(t.Context(), "/diff "+b.ID); err != nil || !strings.Contains(r.log(), "new.txt") {
+		t.Fatal(err, r.log())
+	}
+	if after, err := changes.Head(t.Context()); err != nil || after != head {
+		t.Fatal("HEAD moved", after, err)
+	}
+	if len(r.returns) != 1 || strings.Contains(r.returns[0], "Delegation is disabled") {
+		t.Fatalf("returns = %q", r.returns)
+	}
+}
+
+func TestWorktreeConflictIsPreservedAcrossBatches(t *testing.T) {
+	var preserved string
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		switch name := taskName(task); name {
+		case "a", "b":
+			return "done", put(options.WorkDir, "base.txt", name+"\n")
+		case "fix":
+			data, err := os.ReadFile(filepath.Join(preserved, "base.txt"))
+			return string(data), err
+		default:
+			return "done", put(options.WorkDir, name+".txt", name+"\n")
+		}
+	}, []string{"a", "b"}, []string{"fix"}, []string{"c", "d"})
+	r.run(t, "write")
+	expectFile(t, "base.txt", "a\n")
+	b := r.job(t, "b")
+	preserved = b.WorktreePath
+	if r.job(t, "a").WorktreePath != "" || b.State != session.StateCompleted || !slices.Equal(b.ConflictFiles, []string{"base.txt"}) || preserved == "" {
+		t.Fatalf("jobs = %+v\n%s", r.history.Jobs, r.log())
+	}
+	if len(r.returns) != 1 || !strings.Contains(r.returns[0], "Delegation is disabled") || !strings.Contains(r.returns[0], preserved) {
+		t.Fatalf("returns = %q", r.returns)
+	}
+	r.run(t, "fix it")
+	if job := r.job(t, "fix"); job.State != session.StateCompleted || job.Result != "b\n" {
+		t.Fatalf("fix = %+v", job)
+	}
+	r.run(t, "more")
+	r.prepareWorktrees(t.Context())
+	expectFile(t, filepath.Join(preserved, "base.txt"), "b\n")
+	expectFile(t, "c.txt", "c\n")
+	r.expectWorktrees(t, 1)
+	if _, err := r.command(t.Context(), "/clean"); err != nil {
+		t.Fatal(err)
+	}
+	r.expectWorktrees(t, 0)
+	if job, err := r.coord.Lookup(b.ID); err != nil || job.WorktreePath != "" || r.job(t, "b").WorktreePath != "" {
+		t.Fatalf("job = %+v %v", job, err)
+	}
+	if _, err := r.command(t.Context(), "/clean"); err != nil || !strings.Contains(r.log(), "No preserved worktrees to clean.") {
+		t.Fatal(err, r.log())
+	}
+	r.expectPatch(t, b, "+b")
+}
+
+func TestWorktreeNewSessionRemovesPreserved(t *testing.T) {
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		return "done", put(options.WorkDir, "base.txt", task+"\n")
+	}, []string{"a", "b"})
+	r.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+		return &fakeAgent{id: "next", model: "m"}, nil
+	}
+	r.run(t, "write")
+	r.expectWorktrees(t, 1)
+	old := r.history.ID
+	if _, err := r.command(t.Context(), "/new"); err != nil {
+		t.Fatal(err)
+	}
+	r.expectWorktrees(t, 0)
+	saved, _, err := r.store.List()
+	if err != nil || !strings.Contains(r.log(), "Removed 1 preserved worktree(s).") {
+		t.Fatal(err, r.log())
+	}
+	i := slices.IndexFunc(saved, func(h session.History) bool { return h.ID == old })
+	if i < 0 || slices.ContainsFunc(saved[i].Jobs, func(j session.Job) bool { return j.WorktreePath != "" }) {
+		t.Fatalf("saved = %+v", saved)
+	}
+}
+
+func TestWorktreeNestedRepositoryIsNotIntegrated(t *testing.T) {
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		if task == "a" {
+			return "done", exec.Command("git", "init", filepath.Join(options.WorkDir, "nested")).Run()
+		}
+		return "done", put(options.WorkDir, "b.txt", "b\n")
+	}, []string{"a", "b"})
+	r.run(t, "write")
+	expectFile(t, "b.txt", "b\n")
+	a := r.job(t, "a")
+	if a.State != session.StateCompleted || a.WorktreePath == "" || !strings.Contains(a.Error, "not integrated") {
+		t.Fatalf("job = %+v\n%s", a, r.log())
+	}
+	if !strings.Contains(r.returns[0], "Delegation is disabled") {
+		t.Fatal(r.returns)
+	}
+	r.expectWorktrees(t, 1)
+}
+
+func TestWorktreeMixedBatch(t *testing.T) {
+	var root string
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		if options.ReadOnly {
+			if options.WorkDir != "" {
+				return "", errors.New("reader isolated")
+			}
+			return "reviewed", nil
+		}
+		if options.WorkDir == "" || options.WorkDir == root {
+			return "", errors.New("writer not isolated")
+		}
+		return "done", put(options.WorkDir, "base.txt", "written\n")
+	}, []string{"read", "write"})
+	root, _ = os.Getwd()
+	r.run(t, "both")
+	expectFile(t, "base.txt", "written\n")
+	if r.job(t, "read").State != session.StateCompleted || r.job(t, "write").State != session.StateCompleted || strings.Contains(r.log(), "working tree changed") {
+		t.Fatalf("jobs = %+v\n%s", r.history.Jobs, r.log())
+	}
+	r.expectWorktrees(t, 0)
+}
+
+func TestWorktreeExternalEdits(t *testing.T) {
+	for _, overlap := range []bool{false, true} {
+		t.Run(fmt.Sprint(overlap), func(t *testing.T) {
+			var root string
+			external := "user.txt"
+			if overlap {
+				external = "base.txt"
+			}
+			arrive := barrier(2)
+			r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+				if err := arrive(); err != nil {
+					return "", err
+				}
+				if task == "b" {
+					return "done", put(options.WorkDir, "b.txt", "b\n")
+				}
+				return "done", errors.Join(put(options.WorkDir, "base.txt", "a\n"), put(root, external, "user\n"))
+			}, []string{"a", "b"})
+			root, _ = os.Getwd()
+			r.run(t, "write")
+			expectFile(t, external, "user\n")
+			expectFile(t, "b.txt", "b\n")
+			a := r.job(t, "a")
+			if overlap {
+				if !slices.Equal(a.ConflictFiles, []string{"base.txt"}) || a.WorktreePath == "" {
+					t.Fatalf("job = %+v\n%s", a, r.log())
+				}
+				r.expectWorktrees(t, 1)
+				return
+			}
+			expectFile(t, "base.txt", "a\n")
+			if a.WorktreePath != "" || len(a.ConflictFiles) != 0 {
+				t.Fatalf("job = %+v\n%s", a, r.log())
+			}
+			r.expectWorktrees(t, 0)
+		})
+	}
+}
+
+func TestWorktreePartialFailure(t *testing.T) {
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		err := put(options.WorkDir, task+".txt", task+"\n")
+		if task == "a" {
+			return "", errors.Join(errors.New("boom"), err)
+		}
+		return "done", err
+	}, []string{"a", "b"})
+	r.run(t, "write")
+	expectFile(t, "b.txt", "b\n")
+	if _, err := os.Lstat("a.txt"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("failed writer was merged", err)
+	}
+	a := r.job(t, "a")
+	if a.State != session.StateFailed || !strings.Contains(r.returns[0], "Delegation is disabled") {
+		t.Fatalf("job = %+v returns = %q", a, r.returns)
+	}
+	r.expectPatch(t, a, "a.txt")
+	r.expectWorktrees(t, 0)
+	saved, _, err := r.store.List()
+	if err != nil || len(saved) != 1 || saved[0].Jobs[0].PatchPath != a.PatchPath {
+		t.Fatalf("saved = %+v %v", saved, err)
+	}
+}
+
+func TestWorktreeCancelWithQueuedPrompt(t *testing.T) {
+	arrive := barrier(2)
+	r := writerApp(t, func(ctx context.Context, options harness.Options, task string) (string, error) {
+		if err := errors.Join(put(options.WorkDir, task+".txt", task+"\n"), arrive()); err != nil {
+			return "", err
+		}
+		options.Approve(harness.Permission{Action: "run a command", Detail: task, Grant: task})
+		return "", ctx.Err()
+	}, []string{"a", "b"})
+	prompts := 0
+	r.ask = func(p tui.Prompt) string {
+		prompts++
+		r.mu.Lock()
+		cancel := r.cancel
+		r.mu.Unlock()
+		cancel()
+		<-p.Ctx.Done()
+		return ""
+	}
+	r.run(t, "write")
+	for _, task := range []string{"a", "b"} {
+		job := r.job(t, task)
+		if _, err := os.Lstat(task + ".txt"); !errors.Is(err, os.ErrNotExist) || job.State != session.StateCancelled {
+			t.Fatalf("partial edit merged: %+v %v", job, err)
+		}
+		r.expectPatch(t, job, task+".txt")
+	}
+	if prompts != 1 || len(r.returns) != 0 {
+		t.Fatal(prompts, r.returns)
+	}
+	r.expectWorktrees(t, 0)
+}
+
+func TestWorktreeQuotaAndRetry(t *testing.T) {
+	var mu sync.Mutex
+	exhausted := map[string]bool{"b": true, "c": true, "d": true}
+	dirs := map[string]string{}
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		name := taskName(task)
+		mu.Lock()
+		defer mu.Unlock()
+		dirs[name] = options.WorkDir
+		if exhausted[name] {
+			exhausted[name] = false
+			return "", errors.Join(&harness.Error{Kind: harness.KindQuota}, put(cmp.Or(options.WorkDir, "."), name+".partial", "half\n"))
+		}
+		return "done", put(cmp.Or(options.WorkDir, "."), name+".txt", name+"\n")
+	}, []string{"a", "b", "c", "d"})
+	r.run(t, "write")
+	expectFile(t, "a.txt", "a\n")
+	b := r.job(t, "b")
+	if b.State != session.StatePaused || len(r.coord.Snapshot().PausedJobs) != 3 || len(r.returns) != 0 {
+		t.Fatalf("jobs = %+v", r.history.Jobs)
+	}
+	r.expectPatch(t, b, "b.partial")
+	r.expectWorktrees(t, 0)
+	r.run(t, "/retry "+b.ID+" alt/x")
+	expectFile(t, "b.txt", "b\n")
+	if dirs["b"] != "" || r.job(t, "b").State != session.StateCompleted || len(r.coord.Snapshot().PausedJobs) != 2 {
+		t.Fatalf("single retry: dir = %q jobs = %+v", dirs["b"], r.history.Jobs)
+	}
+	r.run(t, "/retry alt/x")
+	expectFile(t, "c.txt", "c\n")
+	expectFile(t, "d.txt", "d\n")
+	if dirs["c"] == "" || dirs["d"] == "" || len(r.returns) != 1 || strings.Contains(r.returns[0], "Delegation is disabled") {
+		t.Fatalf("dirs = %v returns = %q", dirs, r.returns)
+	}
+	r.expectWorktrees(t, 0)
+}
+
+func TestWorktreeSetupApproval(t *testing.T) {
+	for _, mode := range []harness.Mode{harness.ModeAsk, harness.ModeAuto} {
+		t.Run(string(mode), func(t *testing.T) {
+			var mu sync.Mutex
+			launched := 0
+			batch := []string{"a", "b"}
+			r := writerApp(t, func(context.Context, harness.Options, string) (string, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				launched++
+				return "done", nil
+			}, batch, batch, batch, batch, batch)
+			r.options.Mode = mode
+			log := filepath.Join(t.TempDir(), "setup.log")
+			configure := func(word string) {
+				if err := os.MkdirAll(".relay", 0700); err != nil {
+					t.Fatal(err)
+				}
+				config, err := json.Marshal(map[string]string{"setup": "echo " + word + `>> "` + log + `"`})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := put(".relay", "worktree.json", string(config)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runs := func() int {
+				data, _ := os.ReadFile(log)
+				return len(strings.Fields(string(data)))
+			}
+			var replies []string
+			prompts := 0
+			r.ask = func(p tui.Prompt) string {
+				if p.Action != "run worktree setup" || !p.Session {
+					t.Errorf("prompt = %+v", p)
+				}
+				prompts++
+				reply := replies[0]
+				replies = replies[1:]
+				return reply
+			}
+			configure("one")
+			replies = []string{"n"}
+			r.run(t, "denied")
+			if prompts != 1 || launched != 0 || runs() != 0 || r.job(t, "a").State != session.StateFailed {
+				t.Fatalf("prompts=%d launched=%d jobs=%+v", prompts, launched, r.history.Jobs)
+			}
+			r.expectWorktrees(t, 0)
+			replies = []string{"s"}
+			r.run(t, "granted")
+			r.run(t, "remembered")
+			if prompts != 2 || launched != 4 || runs() != 4 {
+				t.Fatalf("prompts=%d launched=%d runs=%d\n%s", prompts, launched, runs(), r.log())
+			}
+			configure("two")
+			replies = []string{"n"}
+			r.run(t, "changed")
+			if prompts != 3 || launched != 4 {
+				t.Fatalf("changed config kept the grant: prompts=%d launched=%d", prompts, launched)
+			}
+			r.options.Mode = harness.ModeYolo
+			r.run(t, "yolo")
+			if prompts != 3 || launched != 6 || runs() != 6 {
+				t.Fatalf("prompts=%d launched=%d runs=%d", prompts, launched, runs())
+			}
+			r.expectWorktrees(t, 0)
+		})
+	}
+}
+
+func TestWorktreeResumeKeepsIntegratingAndPrunesOrphans(t *testing.T) {
+	r := writerApp(t, nil)
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := changes.Head(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(id string) string {
+		if err := os.MkdirAll(r.store.WorktreesDir(), 0700); err != nil {
+			t.Fatal(err)
+		}
+		wt, _, err := changes.PrepareWorktree(t.Context(), root, head, r.newWorktreeDir(id), changes.WorktreeConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wt.Dir
+	}
+	integrating, conflicted, marked, orphan := add("integrating-job"), add("conflicted-job"), add("marked-job"), add("orphan-job")
+	if err := changes.KeepWorktree(marked); err != nil {
+		t.Fatal(err)
+	}
+	h := session.History{Jobs: []session.Job{
+		{ID: "integrating-job", State: session.StateIntegrating},
+		{ID: "conflicted-job", State: session.StateCompleted, WorktreePath: conflicted},
+	}}
+	r.recoverWorktrees(&h)
+	if markInterrupted(&h) != 1 || h.Jobs[0].WorktreePath != integrating {
+		t.Fatalf("jobs = %+v", h.Jobs)
+	}
+	if err := r.store.Save(&h); err != nil {
+		t.Fatal(err)
+	}
+	r.prepareWorktrees(t.Context())
+	for _, dir := range []string{integrating, conflicted, marked} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatal("pruned a preserved worktree", err)
+		}
+	}
+	if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("orphan survived", err)
 	}
 }
