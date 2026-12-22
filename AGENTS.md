@@ -1,23 +1,22 @@
 # Relay
 
-## Antes de editar
+## Before editing
 
-- Si están disponibles, leé `brief.md`, `design.md` y `plan.md` en `.spec/relay/`. Identificá el punto, sus dependencias y los criterios de aceptación que vas a comprobar.
-- Para ejecutar el plan aprobado, usá `sdd-implement`. Respetá el orden de los puntos y la política de commits del flujo que te invoca.
-- Revisá el estado de Git y preservá los cambios ajenos. Limitá cada cambio al punto en curso.
-- Escribí los mensajes de commit en inglés. Mantené `.spec/` fuera de Git.
+- If present, read `brief.md`, `design.md`, and `plan.md` under `.spec/relay/` and check the current point, dependencies, and acceptance criteria.
+- Use `sdd-implement` to execute an approved plan. Respect task order and the caller's commit policy.
+- Check Git status and preserve unrelated changes. Keep edits strictly scoped to the task.
+- Keep all user-facing text, docs, and commit messages in English. Keep `.spec/` out of Git.
 
-## Arquitectura
+## Architecture
 
-- Mantené un único ejecutable en Go para Windows y Linux. Usá Bubble Tea v2 para la terminal y el mismo binario en modo servidor para el MCP interno.
-- Centralizá las decisiones de sesión, selección y escritura en el coordinador. Usá el mismo recorrido para la terminal y el MCP. Aislá los comandos, formatos y capacidades de cada CLI en su adaptador.
-- Usá las suscripciones autenticadas de Claude Code, Codex y Antigravity. Conservá sus permisos, reglas, skills y servidores MCP. No copies instalaciones, guardes credenciales ni modifiques la configuración permanente de las CLI.
-- Descubrí los modelos en cada harness. Priorizá la elección puntual sobre la de sesión y esta sobre los valores predeterminados. Si se agota la cuota, pausá la tarea hasta que el usuario decida cómo continuar.
-- Permití un solo escritor por proyecto, incluido el orquestador. Serializá también las operaciones cuya ejecución de solo lectura no puedas garantizar. Usá el directorio compartido sin worktrees.
+- Maintain a single Go binary for Windows and Linux using Bubble Tea v2 with `lipgloss` v2 for the TUI and `relay mcp` for the internal stdio MCP server.
+- Keep session state, target resolution, and turn serialization in `internal/session`. Route both terminal and MCP actions through the same coordinator. Isolate CLI commands, protocols, and capabilities inside `internal/harness`.
+- Use authenticated local subscriptions for Claude Code, Codex, and Antigravity (`agy`). Preserve each CLI's native rules, skills, permissions, and MCP servers. Do not copy installations, store credentials, use API keys, or edit permanent CLI configs.
+- Discover models from each harness. Resolve targets as: explicit request > flat global `/default` (`plan`, `implement`, `review`, `*`) > orchestrator choice. Pause on quota exhaustion until the user decides how to continue.
+- Allow one writer per project (including the orchestrator) in the shared working tree without Git worktrees, guarded by `active.lock`. Track diffs against `baseHead`.
 
-## Verificación
+## Verification
 
-- Antes de ampliar la interfaz, demostrá la delegación entre proveedores con y sin `sdd-implement`. Verificá el modelo efectivo y la vuelta del resultado al hilo original.
-- Probá el comportamiento local con procesos simulados y repositorios temporales. Reservá las suscripciones reales para comprobar integraciones.
-- Cuando exista el módulo Go, ejecutá las pruebas del cambio. Para validar el conjunto, corré `go test ./...`, `go vet ./...` y `go build ./cmd/relay`.
-- Registrá por separado los resultados de Windows y Linux. Indicá qué integraciones quedaron sin verificar. Una compilación cruzada por sí sola no demuestra que la terminal funcione en el sistema de destino.
+- Test local behavior with simulated processes and temporary repositories. Reserve live subscriptions for end-to-end integration checks.
+- Run targeted package tests for changes, and `go test ./...`, `go vet ./...`, and `go build ./cmd/relay` to validate the repo.
+- Record Windows and Linux results separately and explicitly note unverified integrations. Cross-compilation alone does not prove interactive terminal behavior on the target OS.
