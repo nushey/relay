@@ -74,13 +74,16 @@ Use a name from `/models` wherever you see `CLI/model`. To start with a specific
 | `F2` | Open the model picker. Type to filter. |
 | `F3` | Open, cycle through, or close delegated task details. |
 | `Shift+Tab` | Cycle through permission modes. |
-| `↑` / `↓` | Navigate a list, move between draft lines, or scroll the chat. |
+| `↑` / `↓` | Navigate a list, move between draft lines, or recall sent prompts from the first or last line. In job details, approvals, and questions, scroll. |
+| `Ctrl+←` / `Ctrl+→` | Move by word. |
 | `PgUp` / `PgDn` | Scroll one page at a time. |
-| `Ctrl+W` or `Ctrl+Backspace` | Delete the previous word. |
+| `Ctrl+W`, `Ctrl+Backspace`, or `Alt+Backspace` | Delete the previous word. |
 | `Ctrl+Delete` | Delete the next word. |
 | `Ctrl+U` | Clear the input. |
 | `Esc` | Close a menu or panel, deny a prompt, or stop the running task. |
-| `Ctrl+C` | Quit Relay. |
+| `Ctrl+C` | Clear the input or stop the running task. Press again to quit. |
+| `Shift` + drag | Select text to copy. |
+| `Ctrl` + click | Open a link. Some terminals need `Ctrl+Shift`. |
 
 ## Permission modes
 

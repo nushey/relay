@@ -2,6 +2,9 @@ package tui
 
 import (
 	"html"
+	"net/url"
+	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -22,7 +25,53 @@ func dropControlEntities(text string) string {
 	})
 }
 
+var (
+	markdownLink = regexp.MustCompile("(?m)(?s:^[ \t]*```.*?(?:^[ \t]*```|\\z))|(?s:^[ \t]*~~~.*?(?:^[ \t]*~~~|\\z))|``[^\n]+?``|`[^`\n]*`|\\]\\((<[^>\n]*>|[^)\\s]+)((?:[ \t]+\"[^\"\n]*\")?)\\)")
+	lineSuffix   = regexp.MustCompile(`(?::\d+){1,2}$|#L\d+(?:-L?\d+)?$`)
+	urlScheme    = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]+:`)
+	drivePath    = regexp.MustCompile(`^/?[a-zA-Z]:[\\/]`)
+)
+
+func linkLocalFiles(text, root string) string {
+	return markdownLink.ReplaceAllStringFunc(text, func(match string) string {
+		parts := markdownLink.FindStringSubmatch(match)
+		if parts[1] == "" {
+			return match
+		}
+		target, ok := fileURI(strings.Trim(parts[1], "<>"), root)
+		if !ok {
+			return match
+		}
+		return "](<" + target + ">" + parts[2] + ")"
+	})
+}
+
+func fileURI(target, root string) (string, bool) {
+	if strings.HasPrefix(target, "#") || strings.HasPrefix(target, "//") {
+		return "", false
+	}
+	target = lineSuffix.ReplaceAllString(target, "")
+	if strings.HasPrefix(strings.ToLower(target), "file:") {
+		return target, true
+	}
+	if urlScheme.MatchString(target) {
+		return "", false
+	}
+	target, _, _ = strings.Cut(target, "#")
+	if decoded, err := url.PathUnescape(target); err == nil {
+		target = decoded
+	}
+	switch {
+	case drivePath.MatchString(target):
+		target = "/" + strings.TrimPrefix(strings.ReplaceAll(target, `\`, "/"), "/")
+	case !strings.HasPrefix(target, "/"):
+		target = path.Join("/", filepath.ToSlash(root), target)
+	}
+	return (&url.URL{Scheme: "file", Path: target}).String(), true
+}
+
 type markdownCache struct {
+	root     string
 	width    int
 	renderer *glamour.TermRenderer
 	rows     map[string][]string
@@ -34,16 +83,17 @@ func (c *markdownCache) render(text string, width int) []string {
 			glamour.WithStyles(markdownStyle()),
 			glamour.WithWordWrap(width),
 			glamour.WithPreservedNewLines(),
+			glamour.WithHyperlinkMode(ansistyle.HyperlinkModeInline),
 		)
 		if err != nil {
 			return wrapWords(text, width)
 		}
-		*c = markdownCache{width: width, renderer: renderer, rows: map[string][]string{}}
+		*c = markdownCache{root: c.root, width: width, renderer: renderer, rows: map[string][]string{}}
 	}
 	if rows, ok := c.rows[text]; ok {
 		return rows
 	}
-	out, err := c.renderer.Render(dropControlEntities(text))
+	out, err := c.renderer.Render(linkLocalFiles(dropControlEntities(text), c.root))
 	if err != nil {
 		return wrapWords(text, width)
 	}
