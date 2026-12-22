@@ -25,7 +25,11 @@ func TestCodexAppServer(t *testing.T) {
 	})
 	t.Run("preserves events received before start acknowledgement", func(t *testing.T) {
 		var progress []string
-		c, err := startCodexTest(t, "early", Options{Progress: func(tool string) { progress = append(progress, tool) }})
+		var activities []ActivityEvent
+		c, err := startCodexTest(t, "early", Options{
+			Progress: func(tool string) { progress = append(progress, tool) },
+			Activity: func(e ActivityEvent) { activities = append(activities, e) },
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -36,6 +40,16 @@ func TestCodexAppServer(t *testing.T) {
 		}
 		if !reflect.DeepEqual(progress, []string{"Command: go vet [redacted]", ""}) {
 			t.Fatalf("progress = %q", progress)
+		}
+		wantAct := []ActivityEvent{
+			{ID: "c1", Label: "Command: go vet [redacted]", Done: false},
+			{ID: "c1", Label: "Command: go vet [redacted]", Done: true},
+		}
+		if !reflect.DeepEqual(activities, wantAct) {
+			t.Fatalf("activities = %+v, want %+v", activities, wantAct)
+		}
+		if err := c.SetMode(t.Context(), ModeAuto); !errors.Is(err, ErrLiveModeUnsupported) {
+			t.Fatalf("SetMode = %v, want ErrLiveModeUnsupported", err)
 		}
 	})
 	t.Run("continues the same thread after approval", func(t *testing.T) {
@@ -98,9 +112,28 @@ func TestCodexAppServer(t *testing.T) {
 		command, _ := codexTestCommand(t, "models")
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		models, err := codexModels(ctx, command)
-		if err != nil || !reflect.DeepEqual(models, []string{"model-one", "model-two"}) {
-			t.Fatalf("models = %v, %v", models, err)
+		models, skills, err := codexModels(ctx, command)
+		if err != nil || !reflect.DeepEqual(models, []string{"model-one", "model-two"}) || len(skills) != 0 {
+			t.Fatalf("models = %v, skills = %+v, %v", models, skills, err)
+		}
+	})
+	t.Run("discovers enabled skills alongside models and ignores skills/list error", func(t *testing.T) {
+		command, _ := codexTestCommand(t, "models-skills")
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		models, skills, err := codexModels(ctx, command)
+		wantSkills := []Skill{
+			{Name: "alpha", Description: "Short alpha"},
+			{Name: "beta", Description: "Long beta"},
+		}
+		if err != nil || !reflect.DeepEqual(models, []string{"model-one", "model-two"}) || !reflect.DeepEqual(skills, wantSkills) {
+			t.Fatalf("models = %v, skills = %+v, %v", models, skills, err)
+		}
+
+		errCmd, _ := codexTestCommand(t, "models-skills-error")
+		models, skills, err = codexModels(ctx, errCmd)
+		if err != nil || !reflect.DeepEqual(models, []string{"model-one", "model-two"}) || len(skills) != 0 {
+			t.Fatalf("models-skills-error: models = %v, skills = %+v, %v", models, skills, err)
 		}
 	})
 	t.Run("resumes a native thread with the session MCP", func(t *testing.T) {
@@ -306,7 +339,7 @@ func TestCodexProcess(t *testing.T) {
 		os.Exit(0)
 	}
 	reply(auth, map[string]any{"account": map[string]string{"type": "chatgpt"}})
-	if mode == "models" {
+	if mode == "models" || mode == "models-skills" || mode == "models-skills-error" {
 		first := read("model/list")
 		if string(first.Params) != `{"includeHidden":false}` {
 			os.Exit(2)
@@ -325,6 +358,27 @@ func TestCodexProcess(t *testing.T) {
 			map[string]any{"id": "model-two"},
 			map[string]any{},
 		}})
+		if mode == "models-skills" || mode == "models-skills-error" {
+			req := read("skills/list")
+			var params struct {
+				CWDs []string `json:"cwds"`
+			}
+			if err := json.Unmarshal(req.Params, &params); err != nil || len(params.CWDs) != 1 || params.CWDs[0] == "" {
+				os.Exit(2)
+			}
+			if mode == "models-skills-error" {
+				write(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
+			} else {
+				reply(req, map[string]any{"data": []any{
+					map[string]any{"skills": []any{
+						map[string]any{"name": "beta", "description": "Long beta", "enabled": true},
+						map[string]any{"name": "disabled", "description": "Skip", "enabled": false},
+						map[string]any{"name": "alpha", "description": "Long alpha", "shortDescription": "Short\n  alpha"},
+						map[string]any{"name": "alpha", "description": "Duplicate"},
+					}},
+				}})
+			}
+		}
 		os.Exit(0)
 	}
 	method := "thread/start"

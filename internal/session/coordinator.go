@@ -72,6 +72,12 @@ func New(models map[string][]string) *Coordinator {
 
 func (c *Coordinator) Models() map[string][]string { return c.models }
 
+func (c *Coordinator) IsPaused() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Principal != nil || c.Paused != nil
+}
+
 func (c *Coordinator) Delegate(r Request) (Job, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -15,9 +15,20 @@ import (
 )
 
 const help = `/models · /model [CLI/model] · /default [plan|implement|review|*] CLI/model|-
-/mode [ask|auto|yolo] · /jobs · /diff [id] · /retry [CLI/model] · /help · /exit`
+/mode [ask|auto|yolo] · /skill [filter] · /jobs · /diff [id] · /retry [CLI/model] · /help · /exit`
 
-var commands = []string{"/model", "/models", "/default", "/mode", "/jobs", "/diff", "/retry", "/help", "/exit"}
+var commandHints = []tui.CommandHint{
+	{Name: "/default", Description: "View or set default role target"},
+	{Name: "/diff", Description: "Show Git diff for current state or a job"},
+	{Name: "/exit", Description: "Quit Relay"},
+	{Name: "/help", Description: "Show available commands"},
+	{Name: "/jobs", Description: "List delegated jobs"},
+	{Name: "/mode", Description: "View or set permission mode (ask|auto|yolo)"},
+	{Name: "/model", Description: "Show or switch orchestrator model"},
+	{Name: "/models", Description: "List available models"},
+	{Name: "/retry", Description: "Retry a paused turn or delegation"},
+	{Name: "/skill", Description: "List or insert a skill for the active CLI"},
+}
 
 func (a *app) command(ctx context.Context, text string) (bool, error) {
 	cmd, args, _ := strings.Cut(text, " ")
@@ -43,6 +54,8 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		if err != nil {
 			return true, err
 		}
+		a.liveModeMu.Lock()
+		defer a.liveModeMu.Unlock()
 		a.history.Paused, a.history.Principal = c.Paused, c.Principal
 		gitStatus, _ := changes.Status(ctx)
 		handoff := session.Handoff(&a.history, gitStatus)
@@ -59,7 +72,14 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		}
 	case "/mode":
 		if args == "" {
-			a.system("Mode · " + string(a.options.Mode))
+			a.stateMu.Lock()
+			mode, pending := a.options.Mode, a.pendingMode
+			a.stateMu.Unlock()
+			line := "Mode · " + string(mode)
+			if pending != "" && pending != mode {
+				line += " (pending: " + string(pending) + ")"
+			}
+			a.system(line)
 			return true, nil
 		}
 		return true, a.setMode(ctx, harness.Mode(args))
@@ -101,6 +121,42 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 			return true, err
 		}
 		a.system("/default · " + key + " → " + value)
+	case "/skill":
+		skills := a.activeSkills()
+		if len(skills) > 0 {
+			a.publishSkills()
+		}
+		if len(skills) == 0 {
+			if a.history.Harness != "" {
+				a.system("No skills available for " + a.history.Harness + ".")
+			} else {
+				a.system("No skills available.")
+			}
+			return true, nil
+		}
+		if args != "" {
+			needle := strings.ToLower(args)
+			var filtered []harness.Skill
+			for _, s := range skills {
+				if strings.Contains(strings.ToLower(s.Name), needle) || strings.Contains(strings.ToLower(s.Description), needle) {
+					filtered = append(filtered, s)
+				}
+			}
+			skills = filtered
+			if len(skills) == 0 {
+				a.system("No matching skills.")
+				return true, nil
+			}
+		}
+		lines := make([]string, 0, len(skills))
+		for _, s := range skills {
+			if s.Description != "" {
+				lines = append(lines, "/"+s.Name+" · "+s.Description)
+			} else {
+				lines = append(lines, "/"+s.Name)
+			}
+		}
+		a.system(strings.Join(lines, "\n"))
 	case "/jobs":
 		if len(a.history.Jobs) == 0 {
 			a.system("No delegations yet.")
@@ -140,6 +196,9 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		if strings.ContainsAny(name[1:], `/\.`) {
 			return false, nil
 		}
+		if a.hasActiveSkill(name[1:]) {
+			return false, nil
+		}
 		message := "unknown command " + name + ". "
 		if match := closest(name); match != "" {
 			message += "Did you mean " + match + "? "
@@ -150,18 +209,41 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 }
 
 func (a *app) setMode(ctx context.Context, mode harness.Mode) error {
+	a.liveModeMu.Lock()
+	defer a.liveModeMu.Unlock()
+	return a.setModeLocked(ctx, mode)
+}
+
+func (a *app) setModeLocked(ctx context.Context, mode harness.Mode) error {
+	a.stateMu.Lock()
+	previous := a.options.Mode
+	a.stateMu.Unlock()
+	return a.switchModeLocked(ctx, mode, previous)
+}
+
+func (a *app) switchModeLocked(ctx context.Context, mode, fallback harness.Mode) error {
 	if !mode.Valid() {
 		return errors.New("usage: /mode [ask|auto|yolo]")
 	}
-	previous := a.options.Mode
-	a.options.Mode = mode
-	if a.agent != nil {
-		a.agent.Close()
+	if a.coord == nil {
+		return errors.New("session not initialized")
 	}
-	if a.agent != nil || a.history.NativeID != "" || a.history.ID == "" {
+	a.stateMu.Lock()
+	a.options.Mode = mode
+	a.pendingMode = ""
+	agent := a.agent
+	hasThread := agent != nil || a.history.NativeID != "" || a.history.ID == ""
+	a.stateMu.Unlock()
+	if agent != nil {
+		agent.Close()
+	}
+	if hasThread {
 		if err := a.openThread(ctx); err != nil {
-			a.options.Mode = previous
-			return fmt.Errorf("mode is still %s: %w", previous, err)
+			a.stateMu.Lock()
+			a.options.Mode = fallback
+			a.stateMu.Unlock()
+			a.updateStatus()
+			return fmt.Errorf("mode is still %s: %w", fallback, err)
 		}
 	}
 	a.updateStatus()
@@ -179,10 +261,12 @@ func (a *app) setMode(ctx context.Context, mode harness.Mode) error {
 }
 
 func closest(name string) string {
-	best, found := 3, ""
-	for _, command := range commands {
-		if d := distance(name, command); d < best {
-			best, found = d, command
+	best, bestDiff, found := 3, 0, ""
+	for _, cmd := range commandHints {
+		d := distance(name, cmd.Name)
+		diff := max(len(name)-len(cmd.Name), len(cmd.Name)-len(name))
+		if d < best || found != "" && d == best && diff < bestDiff {
+			best, bestDiff, found = d, diff, cmd.Name
 		}
 	}
 	return found

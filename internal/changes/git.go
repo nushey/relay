@@ -50,6 +50,22 @@ func Head(ctx context.Context) (string, error) {
 	return headAt(ctx, root)
 }
 
+func Branch(ctx context.Context) string {
+	root, err := Root(ctx)
+	if err != nil {
+		return ""
+	}
+	if out, err := git(ctx, root, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
+		return strings.TrimSpace(out)
+	}
+	if out, err := git(ctx, root, "rev-parse", "--short", "HEAD"); err == nil {
+		if sha := strings.TrimSpace(out); sha != "" {
+			return "@" + sha
+		}
+	}
+	return ""
+}
+
 func headAt(ctx context.Context, root string) (string, error) {
 	out, err := git(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD")
 	var exit *exec.ExitError

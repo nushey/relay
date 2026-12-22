@@ -82,6 +82,7 @@ relay resume         # reopen a saved session for the current project
 | `/model [CLI/model]` | Switch the active orchestrator (accepts a bare model name when unambiguous). With no argument, opens the same model picker as **`F2`**; without an interactive terminal, prints the current orchestrator. |
 | `/default plan\|implement\|review\|* CLI/model` | Set a flat global default target for a role or fallback (`*`). Pass `-` to remove a default. With no arguments, lists configured defaults. |
 | `/mode [ask\|auto\|yolo]` | Show or change the permission mode for the orchestrator and later subagents, keeping the conversation. See [Permissions](#permissions). |
+| `/skill [filter]` | Open a filterable picker for skills preloaded from the active CLI at startup and insert `/<skill> ` into the draft (or list/filter skills in non-TTY mode). Prompts starting with an active `/<skill>` pass through to chat. For Antigravity (`agy`), the list includes all commands advertised in `available_commands_update` because the ACP payload does not separate built-in commands from skills. |
 | `/jobs` | List delegated jobs with ID, target, state, observed model, and result/error. |
 | `/diff [id]` | Show current Git status/diff plus changes during the last turn, or changes recorded for delegation `id`. |
 | `/retry` | When the **orchestrator** is paused on quota, resend the pending input on the same thread (or use `/model CLI/model` to continue on a new thread). |
@@ -89,9 +90,30 @@ relay resume         # reopen a saved session for the current project
 | `/help` | Show the command summary. |
 | `/exit` | Quit Relay. |
 
-**Keys:** `F2` opens the model picker (type to filter, `Esc` closes it), `Esc` cancels the running turn, `PgUp`/`PgDn` scrolls history, `y`/`s`/`n` + `Enter` answers permission prompts (`Esc` or empty `Enter` denies), and `Ctrl+C` exits.
+**Keys:**
+
+- `F2`: open the model picker (type to filter, `Esc` closes it)
+- `Shift+Tab`: cycle permission mode (`ask` → `auto` → `yolo` → `ask`) live when supported or pending for the next turn
+- `Shift+Enter` / `Ctrl+J`: insert a newline in the prompt (`Enter` submits; multiline paste works as before)
+- `Ctrl+W` / `Ctrl+Backspace`: delete the previous word
+- `Ctrl+Delete`: delete the next word
+- `Ctrl+U`: clear the active input
+- `/`: open slash-command autocomplete at the start of the draft (`↑`/`↓` navigate, `Enter` inserts or runs if exact, `Esc` dismisses)
+- `↑`/`↓` and mouse wheel: scroll the transcript (in a multiline draft, `↑`/`↓` moves across draft lines first); `PgUp`/`PgDn` scrolls by page
+- `F3` / mouse click: open, cycle, or close the read-only subagent activity panel in the job bar
+- `y`/`s`/`n` + `Enter`: answer permission prompts (`Esc` or empty `Enter` denies)
+- `Esc`: close the active popup, picker, or job panel; when idle in chat, cancels the running turn
+- `Ctrl+C`: exit Relay
+
+Because mouse-wheel scrolling and job clicks enable cell-motion mouse tracking, hold `Shift` while dragging to select text in terminals without automatic fallback.
 
 Cancelling stops the orchestrator or subagent and the commands it started. Files it already changed stay changed. The next message continues the same thread, and a cancelled delegation is recorded as `cancelled`.
+
+### Interface and Live Activity
+
+- **Header branch display:** Inside a Git repository, the header shows the current branch next to the project name (including a detached `HEAD` indicator), clips cleanly at narrow widths, and refreshes after turns. Outside a Git repository, only the directory name is shown.
+- **Live orchestrator activity:** While the orchestrator runs (including in `yolo` mode), commands, file edits, and tool calls stream inline as compact running/completed entries and remain visible after the turn finishes. These entries stay in memory for the current session only and are not saved in session JSON or replayed by `relay resume`.
+- **Read-only subagent activity panel:** Once a session has delegated jobs, a compact job bar appears above the composer showing each job's target and state. Press `F3` or click a job to view its live tool activity, final result, error, and denied actions while keeping the prompt composer bound to the orchestrator. Press `Esc` to return to the main transcript.
 
 ## How Delegation Works
 
@@ -117,6 +139,12 @@ Relay exposes a session-scoped internal MCP server over stdio (`relay mcp`) with
 > **`yolo` lets the orchestrator and subagents run any command with your user account, inside or outside the project.** It stays active in later sessions and other projects until you select another mode.
 
 Relay passes the mode when it starts or resumes a thread and never edits CLI configuration. If a CLI or model does not accept a mode, Relay reports it instead of using a more permissive one. Claude Code reports its mode only when a turn starts, so that error appears on the next message.
+
+Pressing `Shift+Tab` cycles `ask` → `auto` → `yolo` → `ask` both while idle and during an active turn, persisting confirmed changes to `mode.json`:
+
+- **Claude Code:** Switches live mid-turn via `set_permission_mode` when launched with `--allow-dangerously-skip-permissions`. Switching back to `ask` on a process started without `claudeAskRules` (i.e. started in `auto` or `yolo`) stays pending for the next turn so Relay never weakens `ask`'s rule overrides.
+- **Codex:** Has no mid-turn approval/sandbox mutation RPC, so mid-turn `Shift+Tab` changes stay pending in the header (for example `ask → auto`) and apply automatically before the next turn.
+- **Antigravity (`agy`):** Switches `ask` ↔ `auto` live via `session/set_mode` when the process was not launched with `--dangerously-skip-permissions`. Transitions involving `yolo` stay pending for the next turn because `yolo` is process-level.
 
 A prompt shows who asks, the action, and the command or path:
 

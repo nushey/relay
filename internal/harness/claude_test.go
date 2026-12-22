@@ -50,7 +50,7 @@ func TestClaudeProcess(t *testing.T) {
 	case "allow", "deny", "early-exit", "failed-exit", "quota", "quota-then-error":
 		want := []string{
 			"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
-			"--permission-prompt-tool=stdio", "--model=detected-provider-model",
+			"--permission-prompt-tool=stdio", "--allow-dangerously-skip-permissions", "--model=detected-provider-model",
 		}
 		if len(args) != len(want)+1 || !reflect.DeepEqual(args[:len(want)], want) || !strings.HasPrefix(args[len(want)], "--session-id=") {
 			os.Exit(12)
@@ -69,7 +69,11 @@ func TestClaudeProcess(t *testing.T) {
 			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: missing-id"],"startup_failure_reason":"resume_target_not_found"}`)
 			os.Exit(1)
 		}
-		fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model"},{"value":"detected-provider-model"}]}}}`)
+		if scenario == "models-skills" {
+			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model"},{"value":"detected-provider-model"}],"commands":[{"name":"builtin-cmd","description":"skip me","builtin":true},{"name":"deploy","description":"fallback desc","menuDescription":"Deploy\n  app","builtin":false},{"name":"review","description":"Code review","builtin":false},{"name":"deploy","description":"dup desc","builtin":false},{"name":"","description":"empty","builtin":false}]}}}`)
+		} else {
+			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model"},{"value":"detected-provider-model"}]}}}`)
+		}
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
 	}
@@ -93,6 +97,41 @@ func TestClaudeProcess(t *testing.T) {
 		fmt.Println(`{"type":"system","subtype":"init","session_id":"other-thread"}`)
 		fmt.Println(`{"type":"control_request","request_id":"unexpected","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{}}}`)
 		fmt.Println(`{"type":"result","subtype":"success","session_id":"original-thread","result":"finished"}`)
+		os.Exit(0)
+	case "live-mode":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":%q}`+"\n", session, os.Getenv("RELAY_TEST_MODE"))
+		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model","content":[{"type":"tool_use","id":"m1","name":"Bash","input":{"command":"echo test-secret"}}]}}`)
+		var seenModes []string
+		for range 3 {
+			var req struct {
+				Type      string `json:"type"`
+				RequestID string `json:"request_id"`
+				Request   struct {
+					Subtype string `json:"subtype"`
+					Mode    string `json:"mode"`
+				} `json:"request"`
+			}
+			if decoder.Decode(&req) != nil || req.Type != "control_request" || req.Request.Subtype != "set_permission_mode" {
+				os.Exit(30)
+			}
+			seenModes = append(seenModes, req.Request.Mode)
+			fmt.Printf(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"mode":%q}}}`+"\n", req.RequestID, req.Request.Mode)
+		}
+		fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"m1","content":"ok"}]}}`)
+		fmt.Printf(`{"type":"result","subtype":"success","result":%q,"session_id":%q}`+"\n", strings.Join(seenModes, ","), session)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	case "live-mode-reject":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":"default"}`+"\n", session)
+		var req struct {
+			RequestID string `json:"request_id"`
+		}
+		if decoder.Decode(&req) != nil {
+			os.Exit(31)
+		}
+		fmt.Printf(`{"type":"control_response","response":{"subtype":"error","request_id":%q,"error":"permission mode forbidden"}}`+"\n", req.RequestID)
+		fmt.Printf(`{"type":"result","subtype":"success","result":"finished","session_id":%q}`+"\n", session)
+		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
 	case "orchestrator", "failed-turn", "failed-secret-result", "failed-secret-subtype":
 		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"model":"configured-only","permissionMode":%q}`+"\n", session, os.Getenv("RELAY_TEST_MODE"))
@@ -317,9 +356,17 @@ func TestClaudeNativeID(t *testing.T) {
 }
 
 func TestClaudeModels(t *testing.T) {
-	models, aliases, err := claudeModels(context.Background(), fakeClaude(t, "models"))
+	models, aliases, _, err := claudeModels(context.Background(), fakeClaude(t, "models"))
 	if err != nil || !reflect.DeepEqual(models, []string{"detected-provider-model"}) || !reflect.DeepEqual(aliases, []string{"detected-alias"}) {
 		t.Fatalf("models = %v, aliases = %v, err = %v", models, aliases, err)
+	}
+	models, aliases, skills, err := claudeModels(context.Background(), fakeClaude(t, "models-skills"))
+	wantSkills := []Skill{
+		{Name: "deploy", Description: "Deploy app"},
+		{Name: "review", Description: "Code review"},
+	}
+	if err != nil || !reflect.DeepEqual(models, []string{"detected-provider-model"}) || !reflect.DeepEqual(aliases, []string{"detected-alias"}) || !reflect.DeepEqual(skills, wantSkills) {
+		t.Fatalf("models = %v, aliases = %v, skills = %+v, err = %v", models, aliases, skills, err)
 	}
 }
 
@@ -369,8 +416,10 @@ func TestClaudeSession(t *testing.T) {
 		return fake(ctx, executable, args...)
 	}
 	var progress []string
+	var activities []ActivityEvent
 	report := func(tool string) { progress = append(progress, tool) }
-	claude, err := startClaude(ctx, command, Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret", Progress: report}, "requested-model", "")
+	activity := func(e ActivityEvent) { activities = append(activities, e) }
+	claude, err := startClaude(ctx, command, Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret", Progress: report, Activity: activity}, "requested-model", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,6 +433,15 @@ func TestClaudeSession(t *testing.T) {
 	}
 	if want := []string{"Bash: go test ./... [redacted]", "", "Bash: go test ./... [redacted]", ""}; !reflect.DeepEqual(progress, want) {
 		t.Fatalf("progress = %q", progress)
+	}
+	wantAct := []ActivityEvent{
+		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: false},
+		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: true},
+		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: false},
+		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: true},
+	}
+	if !reflect.DeepEqual(activities, wantAct) {
+		t.Fatalf("activities = %+v, want %+v", activities, wantAct)
 	}
 	claude.Close()
 	if _, err := claude.Turn(ctx, "after close"); !errors.Is(err, context.Canceled) {
@@ -407,9 +465,9 @@ func TestClaudeSession(t *testing.T) {
 	}
 	allowed := "--allowedTools=" + strings.Join(claudeReadOnlyTools(toolNames[0]), ",")
 	for i, want := range [][]string{
-		{"--model=requested-model", "--session-id=" + id, "--mcp-config", paths[0], allowed},
-		{"--model=requested-model", "--resume=" + id, "--mcp-config", paths[1], allowed},
-		{"--resume=" + id},
+		{"--allow-dangerously-skip-permissions", "--model=requested-model", "--session-id=" + id, "--mcp-config", paths[0], allowed},
+		{"--allow-dangerously-skip-permissions", "--model=requested-model", "--resume=" + id, "--mcp-config", paths[1], allowed},
+		{"--allow-dangerously-skip-permissions", "--resume=" + id},
 	} {
 		if got := turns[i][7:]; !reflect.DeepEqual(got, want) {
 			t.Fatalf("turn %d flags = %v, want %v", i, got, want)
@@ -453,7 +511,7 @@ func TestClaudeCancel(t *testing.T) {
 		if missing {
 			want = "--session-id=" + claude.ID()
 		}
-		if (claude.ID() != id) != missing || len(flags) != 2 || flags[1][0] != want {
+		if (claude.ID() != id) != missing || len(flags) != 2 || flags[1][0] != "--allow-dangerously-skip-permissions" || flags[1][1] != want {
 			t.Fatalf("missing = %t, ID = %q, flags = %v", missing, claude.ID(), flags)
 		}
 	}
@@ -626,9 +684,9 @@ func TestClaudeModes(t *testing.T) {
 		flags    []string
 		fails    bool
 	}{
-		{ModeAsk, "default", []string{"--permission-mode=manual", `--settings={"permissions":{"ask":["Bash","PowerShell","Edit","Write","NotebookEdit"]}}`}, false},
-		{ModeAuto, "auto", []string{"--permission-mode=auto"}, false},
-		{ModeYolo, "bypassPermissions", []string{"--permission-mode=bypassPermissions"}, false},
+		{ModeAsk, "default", []string{"--permission-mode=manual", `--settings={"permissions":{"ask":["Bash","PowerShell","Edit","Write","NotebookEdit"]}}`, "--allow-dangerously-skip-permissions"}, false},
+		{ModeAuto, "auto", []string{"--permission-mode=auto", "--allow-dangerously-skip-permissions"}, false},
+		{ModeYolo, "bypassPermissions", []string{"--permission-mode=bypassPermissions", "--allow-dangerously-skip-permissions"}, false},
 		{ModeAsk, "bypassPermissions", nil, true},
 		{ModeAuto, "default", nil, true},
 	} {
@@ -652,4 +710,168 @@ func TestClaudeModes(t *testing.T) {
 			t.Fatalf("flags = %q", flags)
 		}
 	}
+}
+
+func TestClaudeLiveModeSwitching(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	t.Run("idle returns ErrLiveModeUnsupported", func(t *testing.T) {
+		claude, err := startClaude(ctx, fakeClaude(t, "live-mode"), Options{Mode: ModeAsk}, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer claude.Close()
+		if err := claude.SetMode(ctx, ModeAuto); !errors.Is(err, ErrLiveModeUnsupported) {
+			t.Fatalf("idle SetMode = %v, want ErrLiveModeUnsupported", err)
+		}
+	})
+
+	t.Run("switches ask -> auto -> yolo -> ask mid-turn and emits yolo activity", func(t *testing.T) {
+		t.Setenv("RELAY_TEST_MODE", "default")
+		started := make(chan struct{}, 1)
+		var activities []ActivityEvent
+		opts := Options{
+			Mode:   ModeAsk,
+			Secret: "test-secret",
+			Activity: func(e ActivityEvent) {
+				activities = append(activities, e)
+				if !e.Done {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+				}
+			},
+		}
+		claude, err := startClaude(ctx, fakeClaude(t, "live-mode"), opts, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer claude.Close()
+
+		type turnResult struct {
+			text string
+			err  error
+		}
+		done := make(chan turnResult, 1)
+		go func() {
+			text, err := claude.Turn(ctx, "work")
+			done <- turnResult{text, err}
+		}()
+
+		<-started
+		for _, next := range []Mode{ModeAuto, ModeYolo, ModeAsk} {
+			if err := claude.SetMode(ctx, next); err != nil {
+				t.Fatalf("SetMode(%s) = %v", next, err)
+			}
+		}
+		res := <-done
+		if res.err != nil || res.text != "auto,bypassPermissions,manual" {
+			t.Fatalf("turn = %q, %v", res.text, res.err)
+		}
+		wantAct := []ActivityEvent{
+			{ID: "m1", Label: "Bash: echo [redacted]", Done: false},
+			{ID: "m1", Label: "Bash: echo [redacted]", Done: true},
+		}
+		if !reflect.DeepEqual(activities, wantAct) {
+			t.Fatalf("activities = %+v, want %+v", activities, wantAct)
+		}
+	})
+
+	t.Run("blocks live switch into ask when launched without ask rules", func(t *testing.T) {
+		t.Setenv("RELAY_TEST_MODE", "auto")
+		started := make(chan struct{}, 1)
+		opts := Options{
+			Mode: ModeAuto,
+			Activity: func(e ActivityEvent) {
+				if !e.Done {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+				}
+			},
+		}
+		claude, err := startClaude(ctx, fakeClaude(t, "live-mode"), opts, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer claude.Close()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := claude.Turn(ctx, "work")
+			done <- err
+		}()
+		<-started
+		if err := claude.SetMode(ctx, ModeAsk); !errors.Is(err, ErrLiveModeUnsupported) {
+			t.Fatalf("SetMode(ask) from auto launch = %v, want ErrLiveModeUnsupported", err)
+		}
+		for _, next := range []Mode{ModeYolo, ModeAuto, ModeYolo} {
+			if err := claude.SetMode(ctx, next); err != nil {
+				t.Fatalf("SetMode(%s) = %v", next, err)
+			}
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("turn err = %v", err)
+		}
+	})
+
+	t.Run("reports rejected control_response as ErrModeRejected", func(t *testing.T) {
+		var ready = make(chan struct{}, 1)
+		claude, err := startClaude(ctx, fakeClaude(t, "live-mode-reject"), Options{Mode: ModeAsk}, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer claude.Close()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := claude.Turn(ctx, "work")
+			done <- err
+		}()
+		for {
+			claude.stateMu.RLock()
+			active := claude.active != nil
+			claude.stateMu.RUnlock()
+			if active {
+				close(ready)
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		<-ready
+		err = claude.SetMode(ctx, ModeAuto)
+		if !errors.Is(err, ErrModeRejected) || !strings.Contains(err.Error(), "permission mode forbidden") {
+			t.Fatalf("SetMode error = %v", err)
+		}
+		if turnErr := <-done; turnErr != nil {
+			t.Fatalf("turn err = %v", turnErr)
+		}
+	})
+
+	t.Run("emits activity in yolo mode", func(t *testing.T) {
+		t.Setenv("RELAY_TEST_MODE", "bypassPermissions")
+		var activities []ActivityEvent
+		claude, err := startClaude(ctx, fakeClaude(t, "orchestrator"), Options{
+			Mode:     ModeYolo,
+			Secret:   "test-secret",
+			Activity: func(e ActivityEvent) { activities = append(activities, e) },
+		}, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer claude.Close()
+		if _, err := claude.Turn(ctx, "work"); err != nil {
+			t.Fatal(err)
+		}
+		want := []ActivityEvent{
+			{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: false},
+			{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: true},
+		}
+		if !reflect.DeepEqual(activities, want) {
+			t.Fatalf("yolo activities = %+v, want %+v", activities, want)
+		}
+	})
 }

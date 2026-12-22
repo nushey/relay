@@ -190,6 +190,41 @@ func TestContains(t *testing.T) {
 	}
 }
 
+func TestBranch(t *testing.T) {
+	t.Run("outside repository", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		if got := Branch(t.Context()); got != "" {
+			t.Fatalf("Branch() outside repo = %q, want empty", got)
+		}
+	})
+
+	t.Run("normal branch and detached head", func(t *testing.T) {
+		initRepo(t)
+		initial := Branch(t.Context())
+		if initial == "" || strings.HasPrefix(initial, "@") {
+			t.Fatalf("unborn Branch() = %q, want branch name", initial)
+		}
+		writePath(t, "file.txt", "hello\n")
+		runGit(t, "add", "file.txt")
+		runGit(t, "commit", "-m", "initial")
+
+		runGit(t, "checkout", "-b", "feat/header-branch")
+		if got := Branch(t.Context()); got != "feat/header-branch" {
+			t.Fatalf("Branch() = %q, want feat/header-branch", got)
+		}
+
+		head, err := Head(t.Context())
+		if err != nil || head == "" {
+			t.Fatalf("Head() = %q, %v", head, err)
+		}
+		runGit(t, "checkout", "--detach", "HEAD")
+		got := Branch(t.Context())
+		if !strings.HasPrefix(got, "@") || !strings.HasPrefix(head, got[1:]) {
+			t.Fatalf("detached Branch() = %q, want prefix @ matching head %q", got, head)
+		}
+	})
+}
+
 func initRepo(t *testing.T) {
 	t.Helper()
 	t.Chdir(t.TempDir())

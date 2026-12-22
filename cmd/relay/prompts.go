@@ -23,7 +23,9 @@ func (a *app) approve(p harness.Permission) bool {
 		a.system("Allowed for this session · " + summary)
 		return true
 	}
-	a.system(a.workAgent() + " wants to " + p.Action + ":\n" + p.Detail)
+	if a.ui.Emit != nil {
+		a.ui.Emit(tui.Entry{Role: tui.RolePermission, Title: a.workAgent(), Action: p.Action, Text: p.Detail})
+	}
 	prompt := tui.Prompt{Kind: tui.Permission, Text: "Allow? [y once/N] ", Session: p.Grant != "" || edit}
 	if prompt.Session {
 		prompt.Text = "Allow? [y once/s session/N] "
@@ -46,8 +48,12 @@ func (a *app) approve(p harness.Permission) bool {
 		}
 		return true
 	}
-	if a.job != "" {
-		a.coord.Deny(a.job, summary)
+	if jobID := a.activeJobID(); jobID != "" {
+		a.coord.Deny(jobID, summary)
+		if updated, err := a.coord.Lookup(jobID); err == nil {
+			a.record(updated)
+			a.publishJobs()
+		}
 	}
 	return false
 }
@@ -66,11 +72,14 @@ func (a *app) questions(questions []harness.Question) (map[string][]string, bool
 	}
 	answers := map[string][]string{}
 	for i, q := range questions {
-		a.system(strings.TrimSuffix(fmt.Sprintf("Question %d/%d · %s", i+1, len(questions), q.Header), " · "))
-		a.system(q.Text)
+		header := strings.TrimSuffix(fmt.Sprintf("Question %d/%d · %s", i+1, len(questions), q.Header), " · ")
+		var body strings.Builder
+		body.WriteString(q.Text)
 		for n, c := range q.Choices {
-			a.system(strings.TrimSuffix(fmt.Sprintf("%d. %s: %s", n+1, c.Label, c.Description), ": "))
+			body.WriteByte('\n')
+			body.WriteString(strings.TrimSuffix(fmt.Sprintf("%d. %s: %s", n+1, c.Label, c.Description), ": "))
 		}
+		a.ui.Entry(tui.RoleQuestion, header, body.String())
 		hint := "Answer"
 		if len(q.Choices) > 0 {
 			hint = "Option number"

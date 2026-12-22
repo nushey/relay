@@ -32,11 +32,16 @@ const (
 )
 
 var (
-	ErrQuota           = errors.New("quota exhausted")
-	ErrSessionNotFound = errors.New("native session not found")
-	ErrAuth            = errors.New("authentication required")
-	ErrModeRejected    = errors.New("mode rejected")
+	ErrQuota               = errors.New("quota exhausted")
+	ErrSessionNotFound     = errors.New("native session not found")
+	ErrAuth                = errors.New("authentication required")
+	ErrModeRejected        = errors.New("mode rejected")
+	ErrLiveModeUnsupported = errors.New("live mode switching unsupported")
 )
+
+type ModeSetter interface {
+	SetMode(context.Context, Mode) error
+}
 
 type Error struct {
 	Harness string
@@ -147,6 +152,28 @@ func (m Mode) rejected(harness, cli, reported string) error {
 	return harnessError(harness, KindModeRejected, fmt.Sprintf("%s did not apply the %s mode (reported %q). Use /mode ask", cli, m, reported), nil)
 }
 
+type ActivityEvent struct {
+	ID    string
+	Label string
+	Done  bool
+}
+
+type Skill struct {
+	Name        string
+	Description string
+}
+
+func cleanSkillText(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+type Discovery struct {
+	Models      map[string][]string
+	Aliases     map[string][]string
+	Skills      map[string][]Skill
+	Unavailable map[string]string
+}
+
 type Options struct {
 	Mode                         Mode
 	Executable, Endpoint, Secret string
@@ -154,29 +181,49 @@ type Options struct {
 	Ask                          func([]Question) (map[string][]string, bool)
 	Notify                       func(string)
 	Progress                     func(string)
+	Activity                     func(ActivityEvent)
 }
 
 type tracker struct {
-	report func(string)
-	secret string
-	id     string
+	report   func(string)
+	activity func(ActivityEvent)
+	secret   string
+	id       string
+	labels   map[string]string
 }
 
 func (t *tracker) start(id, label string) {
+	if t.report == nil && t.activity == nil {
+		return
+	}
+	clean := redact(strings.Join(strings.Fields(label), " "), t.secret)
 	if t.report != nil {
 		t.id = id
-		t.report(redact(strings.Join(strings.Fields(label), " "), t.secret))
+		t.report(clean)
+	}
+	if t.activity != nil {
+		if t.labels == nil {
+			t.labels = make(map[string]string)
+		}
+		t.labels[id] = clean
+		t.activity(ActivityEvent{ID: id, Label: clean, Done: false})
 	}
 }
 
 func (t *tracker) finish(id string) {
-	if t.id != "" && t.id == id {
+	if t.report != nil && t.id != "" && t.id == id {
 		t.id = ""
 		t.report("")
 	}
+	if t.activity != nil {
+		if label, ok := t.labels[id]; ok {
+			delete(t.labels, id)
+			t.activity(ActivityEvent{ID: id, Label: label, Done: true})
+		}
+	}
 }
 
-type discovery func(context.Context) (models, aliases []string, err error)
+type discovery func(context.Context) (models, aliases []string, skills []Skill, err error)
 
 type provider struct {
 	name     string
@@ -188,17 +235,17 @@ var providers = []provider{
 	{
 		name:     "codex",
 		open:     func(ctx context.Context, o Options, model, resume string) (Agent, error) { return OpenCodex(ctx, o, model, resume) },
-		discover: withoutAliases(CodexModels),
+		discover: withoutAliases(codexDiscover),
 	},
 	{
 		name:     "claude",
 		open:     func(ctx context.Context, o Options, model, resume string) (Agent, error) { return StartClaude(ctx, o, model, resume) },
-		discover: ClaudeModels,
+		discover: claudeDiscover,
 	},
 	{
 		name:     "agy",
 		open:     func(ctx context.Context, o Options, model, resume string) (Agent, error) { return StartAgy(ctx, o, model, resume) },
-		discover: withoutAliases(AgyModels),
+		discover: withoutAliases(agyDiscover),
 	},
 }
 
@@ -219,39 +266,52 @@ func (o Options) Open(ctx context.Context, name, model, resume string) (Agent, e
 	return nil, fmt.Errorf("unknown CLI: %s", name)
 }
 
-func Discover(ctx context.Context) (models, aliases map[string][]string, unavailable map[string]string) {
-	return discover(ctx, providers)
+func DiscoverAll(ctx context.Context) Discovery {
+	return discoverAll(ctx, providers)
 }
 
-func withoutAliases(probe func(context.Context) ([]string, error)) discovery {
-	return func(ctx context.Context) ([]string, []string, error) {
-		models, err := probe(ctx)
-		return models, nil, err
+func Discover(ctx context.Context) (models, aliases map[string][]string, unavailable map[string]string) {
+	d := DiscoverAll(ctx)
+	return d.Models, d.Aliases, d.Unavailable
+}
+
+func withoutAliases(probe func(context.Context) ([]string, []Skill, error)) discovery {
+	return func(ctx context.Context) ([]string, []string, []Skill, error) {
+		models, skills, err := probe(ctx)
+		return models, nil, skills, err
 	}
 }
 
-func discover(ctx context.Context, list []provider) (models, aliases map[string][]string, unavailable map[string]string) {
-	models, aliases, unavailable = map[string][]string{}, map[string][]string{}, map[string]string{}
+func discoverAll(ctx context.Context, list []provider) Discovery {
+	d := Discovery{
+		Models:      map[string][]string{},
+		Aliases:     map[string][]string{},
+		Skills:      map[string][]Skill{},
+		Unavailable: map[string]string{},
+	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	var mu sync.Mutex
 	var probes sync.WaitGroup
 	for _, p := range list {
 		probes.Go(func() {
-			ids, short, err := p.discover(ctx)
+			ids, short, skills, err := p.discover(ctx)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				unavailable[p.name] = err.Error()
+				d.Unavailable[p.name] = err.Error()
 			} else if len(ids) == 0 {
-				unavailable[p.name] = "no models available"
+				d.Unavailable[p.name] = "no models available"
 			} else {
-				models[p.name], aliases[p.name] = ids, short
+				d.Models[p.name], d.Aliases[p.name] = ids, short
+				if len(skills) > 0 {
+					d.Skills[p.name] = skills
+				}
 			}
 		})
 	}
 	probes.Wait()
-	return models, aliases, unavailable
+	return d
 }
 
 func Quota(err error) bool {

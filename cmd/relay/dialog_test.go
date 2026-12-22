@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nushey/relay/internal/harness"
@@ -108,8 +109,8 @@ func (f *fakeAgent) Close()        { f.dead = true }
 
 func captureUI(out *strings.Builder) tui.UI {
 	return tui.UI{Emit: func(e tui.Entry) {
-		if e.Title != "" && (e.Role == tui.RoleDiff || e.Role == tui.RoleSubagent) {
-			out.WriteString(e.Title + "\n")
+		if title := plainTitle(e); title != "" {
+			out.WriteString(title + "\n")
 		}
 		if e.Text != "" {
 			out.WriteString(e.Text + "\n")
@@ -159,9 +160,14 @@ func countEntry(entries []session.Entry, role session.Role, text string) int {
 
 func TestNativeQuestionsAndPermissions(t *testing.T) {
 	var prompts []tui.Prompt
+	var entries []tui.Entry
 	var output strings.Builder
 	replies := []string{"9", "1, 3", "s3cr3t", "custom, text", "y"}
-	a := &app{ui: captureUI(&output), ask: func(p tui.Prompt) string {
+	plain := captureUI(&output)
+	a := &app{ui: tui.UI{Emit: func(e tui.Entry) {
+		entries = append(entries, e)
+		plain.Emit(e)
+	}}, ask: func(p tui.Prompt) string {
 		prompts = append(prompts, p)
 		reply := replies[0]
 		replies = replies[1:]
@@ -194,6 +200,15 @@ func TestNativeQuestionsAndPermissions(t *testing.T) {
 	request := harness.Permission{Action: "edit files", Detail: "file.txt"}
 	if a.approve(request) || !a.approve(request) || prompts[len(prompts)-1].Kind != tui.Permission {
 		t.Fatal("permission not denied by default")
+	}
+	if !slices.ContainsFunc(entries, func(e tui.Entry) bool { return e.Role == tui.RoleQuestion && strings.HasPrefix(e.Title, "Question 1/4") }) {
+		t.Fatalf("missing structured RoleQuestion entry: %+v", entries)
+	}
+	if !slices.ContainsFunc(entries, func(e tui.Entry) bool { return e.Role == tui.RolePermission && e.Action == "edit files" && e.Text == "file.txt" }) {
+		t.Fatalf("missing structured RolePermission entry: %+v", entries)
+	}
+	if !strings.Contains(output.String(), "edit files\nfile.txt") {
+		t.Fatalf("missing plain permission output: %q", output.String())
 	}
 }
 
@@ -716,7 +731,7 @@ func TestSessionGrantsAndDenials(t *testing.T) {
 	if !slices.Contains(a.history.Entries, session.Entry{Role: session.RoleSubagent, Title: wantTitle, Text: "done"}) {
 		t.Fatalf("expected structured subagent entry with title %q and result, got %+v", wantTitle, a.history.Entries)
 	}
-	if !strings.Contains(output.String(), "Subagent · fake/m wants to run a command:\ngit push") {
+	if !strings.Contains(output.String(), "Subagent · fake/m wants to run a command\ngit push") {
 		t.Fatal(output.String())
 	}
 }
@@ -893,5 +908,635 @@ func TestModelsAndNoArgModelCommands(t *testing.T) {
 	}
 	if strings.TrimSpace(output.String()) != "Orchestrator · fake" {
 		t.Fatalf("no-arg /model without model = %q", output.String())
+	}
+}
+
+func TestBranchRefreshedAfterTurn(t *testing.T) {
+	store := tempStore(t, true)
+	gitRun(t, "checkout", "-b", "initial-branch")
+	a := fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
+		gitRun(t, "checkout", "-b", "switched-branch")
+		return "switched", nil
+	}, nil)
+	var statuses []tui.Status
+	a.ui = tui.UI{Status: func(s tui.Status) { statuses = append(statuses, s) }}
+	a.refreshBranch(t.Context())
+	a.updateStatus()
+	if len(statuses) == 0 || statuses[len(statuses)-1].Branch != "initial-branch" {
+		t.Fatalf("initial status branch = %+v", statuses)
+	}
+	if err := a.chat(t.Context(), "switch branch"); err != nil {
+		t.Fatal(err)
+	}
+	if got := statuses[len(statuses)-1].Branch; got != "switched-branch" {
+		t.Fatalf("post-turn branch = %q, want switched-branch", got)
+	}
+}
+
+func TestCommandHintsMatchAndAreSorted(t *testing.T) {
+	var names []string
+	for _, h := range commandHints {
+		names = append(names, h.Name)
+		if h.Description == "" {
+			t.Fatalf("command hint %q missing description", h.Name)
+		}
+		if !strings.Contains(help, h.Name) {
+			t.Fatalf("command hint %q missing from help text", h.Name)
+		}
+	}
+	if len(names) == 0 {
+		t.Fatal("commandHints is empty")
+	}
+	if !slices.IsSorted(names) {
+		t.Fatalf("commandHints not sorted: %v", names)
+	}
+	if len(slices.Compact(slices.Clone(names))) != len(names) {
+		t.Fatalf("commandHints contains duplicate names: %v", names)
+	}
+}
+
+type modeSetterAgent struct {
+	fakeAgent
+	setMode func(context.Context, harness.Mode) error
+}
+
+func (m *modeSetterAgent) SetMode(ctx context.Context, mode harness.Mode) error {
+	return m.setMode(ctx, mode)
+}
+
+func TestCycleModeIdleAndPersists(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.options.Mode = harness.ModeAsk
+	var opened []harness.Mode
+	var reject harness.Mode
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		opened = append(opened, a.options.Mode)
+		if a.options.Mode == reject {
+			return nil, harness.ErrModeRejected
+		}
+		return &fakeAgent{id: "t1", model: model}, nil
+	}
+	var output strings.Builder
+	var status tui.Status
+	a.ui = tui.UI{
+		Emit:   captureUI(&output).Emit,
+		Status: func(s tui.Status) { status = s },
+	}
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []harness.Mode{harness.ModeAuto, harness.ModeYolo, harness.ModeAsk} {
+		a.cycleMode(t.Context())
+		if a.options.Mode != want || status.Mode != string(want) || status.PendingMode != "" {
+			t.Fatalf("after cycle want %s, got mode=%s status=%+v", want, a.options.Mode, status)
+		}
+		if saved, err := store.Mode(); err != nil || saved != string(want) {
+			t.Fatalf("persisted mode = %q, err=%v, want %q", saved, err, want)
+		}
+	}
+	reject = harness.ModeAuto
+	a.cycleMode(t.Context())
+	if a.options.Mode != harness.ModeAsk || status.Mode != "ask" || status.PendingMode != "" {
+		t.Fatalf("rejection altered mode: mode=%s status=%+v", a.options.Mode, status)
+	}
+	if saved, err := store.Mode(); err != nil || saved != "ask" {
+		t.Fatalf("persisted mode after rejection = %q, err=%v", saved, err)
+	}
+	if !strings.Contains(output.String(), "mode rejected") {
+		t.Fatalf("rejection not reported: %q", output.String())
+	}
+	if len(opened) != 5 {
+		t.Fatalf("opened = %v", opened)
+	}
+}
+
+func TestCycleModeLiveAndRejectionMidTurn(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.options.Mode = harness.ModeAsk
+	if err := store.SaveMode("ask"); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	var status tui.Status
+	a.ui = tui.UI{
+		Emit:   captureUI(&output).Emit,
+		Status: func(s tui.Status) { status = s },
+	}
+	var setErr error
+	a.agent = &modeSetterAgent{
+		fakeAgent: fakeAgent{id: "p1", model: "m"},
+		setMode:   func(context.Context, harness.Mode) error { return setErr },
+	}
+	a.agentMode = harness.ModeAsk
+	a.inTurn = true
+	a.turn = t.Context()
+
+	a.cycleMode(t.Context())
+	if a.options.Mode != harness.ModeAuto || status.Mode != "auto" || status.PendingMode != "" {
+		t.Fatalf("live switch failed: mode=%s status=%+v", a.options.Mode, status)
+	}
+	if saved, err := store.Mode(); err != nil || saved != "auto" {
+		t.Fatalf("persisted mode = %q, err=%v", saved, err)
+	}
+	if !strings.Contains(output.String(), "(applied live)") {
+		t.Fatalf("missing applied live message: %q", output.String())
+	}
+
+	setErr = harness.ErrModeRejected
+	a.cycleMode(t.Context())
+	if a.options.Mode != harness.ModeAuto || status.Mode != "auto" || status.PendingMode != "" {
+		t.Fatalf("rejected mid-turn switch altered mode: mode=%s status=%+v", a.options.Mode, status)
+	}
+	if saved, err := store.Mode(); err != nil || saved != "auto" {
+		t.Fatalf("persisted mode after rejection = %q, err=%v", saved, err)
+	}
+	if !strings.Contains(output.String(), "mode rejected") {
+		t.Fatalf("missing rejection message: %q", output.String())
+	}
+}
+
+func TestCycleModePendingAndAutoApply(t *testing.T) {
+	store := tempStore(t, false)
+	var workerModes []harness.Mode
+	var openedPrincipal []harness.Mode
+	var a *app
+	a = fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
+		a.cycleMode(t.Context())
+		return "done", nil
+	}, nil)
+	a.options.Mode = harness.ModeAsk
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		openedPrincipal = append(openedPrincipal, a.options.Mode)
+		return &fakeAgent{id: "p1", model: model, turn: func(string) (string, error) {
+			a.cycleMode(t.Context())
+			return "ok", nil
+		}}, nil
+	}
+	var output strings.Builder
+	var statuses []tui.Status
+	a.ui = tui.UI{
+		Emit:   captureUI(&output).Emit,
+		Status: func(s tui.Status) { statuses = append(statuses, s) },
+	}
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	a.inTurn = true
+	a.turn = t.Context()
+	a.cycleMode(t.Context())
+	if a.options.Mode != harness.ModeAsk || a.pendingMode != harness.ModeAuto {
+		t.Fatalf("want effective=ask pending=auto, got %s/%s", a.options.Mode, a.pendingMode)
+	}
+	a.cycleMode(t.Context())
+	if a.pendingMode != harness.ModeYolo {
+		t.Fatalf("want pending=yolo, got %s", a.pendingMode)
+	}
+	a.cycleMode(t.Context())
+	if a.pendingMode != "" {
+		t.Fatalf("cycling back to effective mode should clear pending, got %s", a.pendingMode)
+	}
+	a.inTurn = false
+
+	if err := a.chat(t.Context(), "turn applying pending"); err != nil {
+		t.Fatal(err)
+	}
+	if a.options.Mode != harness.ModeAuto || a.pendingMode != "" {
+		t.Fatalf("pending mode not applied after turn: mode=%s pending=%s", a.options.Mode, a.pendingMode)
+	}
+	if !strings.Contains(output.String(), "(pending for next turn)") {
+		t.Fatalf("missing pending message: %q", output.String())
+	}
+	sawPending := slices.ContainsFunc(statuses, func(s tui.Status) bool { return s.Mode == "ask" && s.PendingMode == "auto" })
+	if !sawPending {
+		t.Fatalf("status never reported pending mode: %+v", statuses)
+	}
+	if saved, err := store.Mode(); err != nil || saved != "auto" {
+		t.Fatalf("persisted mode = %q, err=%v", saved, err)
+	}
+
+	a.options.Mode = harness.ModeAsk
+	a.pendingMode = harness.ModeYolo
+	a.inTurn = false
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		openedPrincipal = append(openedPrincipal, a.options.Mode)
+		return &fakeAgent{id: "p2", model: model, turn: func(input string) (string, error) {
+			if strings.HasPrefix(input, "Relay delegation ") {
+				return "reported", nil
+			}
+			_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "task"})
+			return "queued", err
+		}}, nil
+	}
+	a.subagent = func(_ context.Context, _, _, _ string) (harness.Agent, error) {
+		workerModes = append(workerModes, a.options.Mode)
+		return &fakeAgent{id: "w1", model: "m", turn: func(string) (string, error) { return "worked", nil }}, nil
+	}
+	a.history.Jobs = nil
+	a.coord.Restore(&session.History{Jobs: []session.Job{{ID: "j1", Harness: "fake", Model: "m", State: session.StateRunning}}})
+	a.turn = t.Context()
+	if _, _, err := a.worker(t.Context(), session.Job{ID: "j1", Harness: "fake", Model: "m", State: session.StateRunning}, "task"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(workerModes, []harness.Mode{harness.ModeYolo}) || a.pendingMode != "" {
+		t.Fatalf("pending mode not applied before worker: workerModes=%v pending=%s", workerModes, a.pendingMode)
+	}
+	if len(openedPrincipal) < 3 {
+		t.Fatalf("expected principal reopen for pending modes, got %v", openedPrincipal)
+	}
+}
+
+func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
+	store := tempStore(t, false)
+	var activities []harness.ActivityEvent
+	var published [][]tui.JobView
+	var a *app
+	a = fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
+		a.activity(harness.ActivityEvent{ID: "o1", Label: "go test ./...", Done: false})
+		a.activity(harness.ActivityEvent{ID: "o1", Label: "go test ./...", Done: true})
+		if strings.HasPrefix(input, "Relay delegation ") {
+			return "reported", nil
+		}
+		_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "subtask"})
+		return "queued", err
+	}, nil)
+	a.options.Mode = harness.ModeYolo
+	a.ask = func(tui.Prompt) string { return "n" }
+	a.ui = tui.UI{
+		Activity: func(id, label string, done bool) {
+			activities = append(activities, harness.ActivityEvent{ID: id, Label: label, Done: done})
+		},
+		Jobs: func(jobs []tui.JobView) {
+			published = append(published, jobs)
+		},
+	}
+	a.subagent = func(context.Context, string, string, string) (harness.Agent, error) {
+		return &fakeAgent{id: "w1", model: "m", turn: func(string) (string, error) {
+			a.activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: false})
+			a.activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: true})
+			a.approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
+			return "done", nil
+		}}, nil
+	}
+	if err := a.chat(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(activities) < 2 || activities[0].ID != "o1" || activities[0].Done || !activities[1].Done {
+		t.Fatalf("orchestrator activities = %+v", activities)
+	}
+	if slices.ContainsFunc(a.history.Entries, func(e session.Entry) bool { return strings.Contains(e.Text, "go test ./...") || strings.Contains(e.Title, "go test ./...") }) {
+		t.Fatalf("live activity leaked into persisted history entries: %+v", a.history.Entries)
+	}
+	saved, _, err := store.List()
+	if err != nil || len(saved) != 1 {
+		t.Fatalf("saved sessions = %+v, err=%v", saved, err)
+	}
+	if slices.ContainsFunc(saved[0].Entries, func(e session.Entry) bool { return strings.Contains(e.Text, "go test ./...") || strings.Contains(e.Title, "go test ./...") }) {
+		t.Fatalf("live activity persisted in session JSON: %+v", saved[0].Entries)
+	}
+	if len(published) == 0 {
+		t.Fatal("jobs were never published")
+	}
+	last := published[len(published)-1]
+	if len(last) != 1 || last[0].State != "completed" || last[0].Result != "done" || last[0].Observed != "m" {
+		t.Fatalf("last published job = %+v", last)
+	}
+	if !reflect.DeepEqual(last[0].Activity, []tui.JobActivity{{ID: "s1", Label: "read foo.go", Done: true}}) {
+		t.Fatalf("job activity = %+v", last[0].Activity)
+	}
+	if !reflect.DeepEqual(last[0].Denied, []string{"run a command: git push"}) {
+		t.Fatalf("job denied = %+v", last[0].Denied)
+	}
+	sawDeniedLive := slices.ContainsFunc(published, func(list []tui.JobView) bool {
+		return len(list) == 1 && list[0].State == "running" && len(list[0].Denied) == 1
+	})
+	if !sawDeniedLive {
+		t.Fatalf("denied action not published while running: %+v", published)
+	}
+}
+
+type skillsAgent struct {
+	fakeAgent
+	skills []harness.Skill
+}
+
+func (s *skillsAgent) Skills() []harness.Skill { return s.skills }
+
+func TestSkillCommandListingFilteringAndPassthrough(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.skills = map[string][]harness.Skill{
+		"fake": {
+			{Name: "review", Description: "Inspect diffs"},
+			{Name: "bare", Description: ""},
+		},
+	}
+	var output strings.Builder
+	var published [][]tui.Skill
+	a.ui = tui.UI{
+		Emit:   captureUI(&output).Emit,
+		Skills: func(list []tui.Skill) { published = append(published, list) },
+	}
+	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
+		if name == "alt" {
+			return &skillsAgent{
+				fakeAgent: fakeAgent{id: "alt-1", model: model},
+				skills:    []harness.Skill{{Name: "plan", Description: "Outline steps"}},
+			}, nil
+		}
+		return &fakeAgent{id: "fake-1", model: model}, nil
+	}
+
+	if handled, err := a.command(t.Context(), "/skill"); !handled || err != nil {
+		t.Fatalf("/skill = %v, %v", handled, err)
+	}
+	if !strings.Contains(output.String(), "/review · Inspect diffs") || !strings.Contains(output.String(), "/bare") {
+		t.Fatalf("unexpected /skill output:\n%s", output.String())
+	}
+
+	output.Reset()
+	if handled, err := a.command(t.Context(), "/skill diffs"); !handled || err != nil {
+		t.Fatalf("/skill diffs = %v, %v", handled, err)
+	}
+	if strings.TrimSpace(output.String()) != "/review · Inspect diffs" {
+		t.Fatalf("filtered /skill output = %q", output.String())
+	}
+
+	output.Reset()
+	if handled, err := a.command(t.Context(), "/skill nope"); !handled || err != nil {
+		t.Fatalf("/skill nope = %v, %v", handled, err)
+	}
+	if strings.TrimSpace(output.String()) != "No matching skills." {
+		t.Fatalf("unmatched /skill output = %q", output.String())
+	}
+
+	if handled, err := a.command(t.Context(), "/review main.go"); handled || err != nil {
+		t.Fatalf("active skill should pass through to chat, got handled=%v err=%v", handled, err)
+	}
+	if handled, err := a.command(t.Context(), "/plan task"); !handled || err == nil || !strings.Contains(err.Error(), "unknown command /plan") {
+		t.Fatalf("inactive skill should be rejected, got handled=%v err=%v", handled, err)
+	}
+	if handled, err := a.command(t.Context(), "/typo"); !handled || err == nil || !strings.Contains(err.Error(), "unknown command /typo") {
+		t.Fatalf("unknown command should be rejected, got handled=%v err=%v", handled, err)
+	}
+
+	if err := a.open(t.Context(), "alt", "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(published) == 0 || !reflect.DeepEqual(published[len(published)-1], []tui.Skill{{Name: "plan", Description: "Outline steps"}}) {
+		t.Fatalf("skills not refreshed via live agent fallback on open: %+v", published)
+	}
+	if handled, err := a.command(t.Context(), "/plan task"); handled || err != nil {
+		t.Fatalf("switched active skill should pass through to chat, got handled=%v err=%v", handled, err)
+	}
+
+	a.skills = map[string][]harness.Skill{}
+	a.agent = &fakeAgent{id: "empty-1", model: "m"}
+	a.history.Harness = "empty"
+	output.Reset()
+	if handled, err := a.command(t.Context(), "/skill"); !handled || err != nil {
+		t.Fatalf("empty /skill = %v, %v", handled, err)
+	}
+	if strings.TrimSpace(output.String()) != "No skills available for empty." {
+		t.Fatalf("empty harness /skill output = %q", output.String())
+	}
+
+	a.history.Harness = ""
+	output.Reset()
+	if handled, err := a.command(t.Context(), "/skill"); !handled || err != nil {
+		t.Fatalf("no-harness /skill = %v, %v", handled, err)
+	}
+	if strings.TrimSpace(output.String()) != "No skills available." {
+		t.Fatalf("no harness /skill output = %q", output.String())
+	}
+
+	a.publishSkills()
+	if len(published[len(published)-1]) != 0 {
+		t.Fatalf("switching to skill-less harness should publish empty slice, got %+v", published[len(published)-1])
+	}
+}
+
+func TestLiveActivityRepeatedIDAppendsNewJobRow(t *testing.T) {
+	a := &app{job: "j1", ui: tui.UI{}}
+	a.activity(harness.ActivityEvent{ID: "t1", Label: "first call", Done: false})
+	a.activity(harness.ActivityEvent{ID: "t1", Label: "first call", Done: true})
+	a.activity(harness.ActivityEvent{ID: "t1", Label: "second call", Done: false})
+	got := a.jobActivity["j1"]
+	if len(got) != 2 {
+		t.Fatalf("expected 2 job activity rows, got %+v", got)
+	}
+	if got[0].Label != "first call" || !got[0].Done {
+		t.Fatalf("completed row was overwritten: %+v", got[0])
+	}
+	if got[1].Label != "second call" || got[1].Done {
+		t.Fatalf("new row wrong: %+v", got[1])
+	}
+}
+
+func TestCycleModeConcurrentWithTurnAndModel(t *testing.T) {
+	uninit := &app{store: tempStore(t, false), ui: tui.UI{}}
+	uninit.cycleMode(t.Context())
+
+	store := tempStore(t, false)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.options.Mode = harness.ModeAsk
+	a.ui = tui.UI{
+		Emit:   func(tui.Entry) {},
+		Status: func(tui.Status) {},
+		Models: func([]string) {},
+		Skills: func([]tui.Skill) {},
+		Work:   func(tui.Work) {},
+		Jobs:   func([]tui.JobView) {},
+	}
+	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
+		return &modeSetterAgent{
+			fakeAgent: fakeAgent{
+				id:    "p-" + name + "-" + model,
+				model: model,
+				turn: func(string) (string, error) {
+					select {
+					case <-started:
+					default:
+						close(started)
+					}
+					<-release
+					a.observe()
+					return "ok", nil
+				},
+			},
+			setMode: func(context.Context, harness.Mode) error { return nil },
+		}, nil
+	}
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	chatErr := make(chan error, 1)
+	go func() {
+		defer wg.Done()
+		chatErr <- a.chat(t.Context(), "concurrent turn")
+	}()
+	<-started
+	for range 5 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.cycleMode(t.Context())
+			_ = a.cancelled()
+			a.updateStatus()
+		}()
+	}
+	close(release)
+	wg.Wait()
+	if err := <-chatErr; err != nil {
+		t.Fatal(err)
+	}
+
+	var modelWG sync.WaitGroup
+	modelWG.Add(2)
+	go func() {
+		defer modelWG.Done()
+		_, _ = a.command(t.Context(), "/model fake/n")
+	}()
+	go func() {
+		defer modelWG.Done()
+		a.cycleMode(t.Context())
+	}()
+	modelWG.Wait()
+}
+
+func TestCrossProviderSubagentModeRollback(t *testing.T) {
+	store := tempStore(t, false)
+	if err := store.SaveMode("ask"); err != nil {
+		t.Fatal(err)
+	}
+	var a *app
+	var openedModes []harness.Mode
+	var output strings.Builder
+	var status tui.Status
+	a = fakeApp(t, store, session.History{}, nil, nil)
+	a.options.Mode = harness.ModeAsk
+	a.ui = tui.UI{
+		Emit:   captureUI(&output).Emit,
+		Status: func(s tui.Status) { status = s },
+	}
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		mode := a.options.Mode
+		openedModes = append(openedModes, mode)
+		if mode == harness.ModeAuto {
+			return nil, harness.ErrModeRejected
+		}
+		return &fakeAgent{
+			id:    "p1",
+			model: model,
+			turn: func(input string) (string, error) {
+				if strings.HasPrefix(input, "Relay delegation ") {
+					return "resumed ok", nil
+				}
+				_, err := a.coord.Delegate(session.Request{Harness: "alt", Model: "x", Task: "work"})
+				return "queued", err
+			},
+		}, nil
+	}
+	a.subagent = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+		return &modeSetterAgent{
+			fakeAgent: fakeAgent{
+				id:    "w1",
+				model: model,
+				turn: func(string) (string, error) {
+					a.cycleMode(t.Context())
+					return "sub done", nil
+				},
+			},
+			setMode: func(context.Context, harness.Mode) error { return nil },
+		}, nil
+	}
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.chat(t.Context(), "run delegated task"); err != nil {
+		t.Fatal(err)
+	}
+	if a.options.Mode != harness.ModeAsk || status.Mode != "ask" {
+		t.Fatalf("expected rollback to ask, got mode=%s status=%+v", a.options.Mode, status)
+	}
+	if saved, err := store.Mode(); err != nil || saved != "ask" {
+		t.Fatalf("expected mode.json rolled back to ask, got %q err=%v", saved, err)
+	}
+	if !strings.Contains(output.String(), "mode is still ask:") {
+		t.Fatalf("missing rollback error message: %q", output.String())
+	}
+	if count(a.history.Entries, "resumed ok") != 1 {
+		t.Fatalf("orchestrator did not resume cleanly after rollback: %+v", a.history.Entries)
+	}
+	if !slices.Equal(openedModes, []harness.Mode{harness.ModeAsk, harness.ModeAuto, harness.ModeAsk}) {
+		t.Fatalf("openedModes = %v, want [ask auto ask]", openedModes)
+	}
+}
+
+type dynamicSkillsAgent struct {
+	fakeAgent
+	mu     sync.Mutex
+	skills []harness.Skill
+}
+
+func (d *dynamicSkillsAgent) Skills() []harness.Skill {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.skills)
+}
+
+func (d *dynamicSkillsAgent) setSkills(list []harness.Skill) {
+	d.mu.Lock()
+	d.skills = list
+	d.mu.Unlock()
+}
+
+func TestSkillCommandPublishesLateLiveSkills(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.skills = map[string][]harness.Skill{}
+	var published [][]tui.Skill
+	a.ui = tui.UI{
+		Emit:   func(tui.Entry) {},
+		Skills: func(list []tui.Skill) { published = append(published, list) },
+	}
+	dyn := &dynamicSkillsAgent{fakeAgent: fakeAgent{id: "agy-1", model: "m"}}
+	dyn.turn = func(string) (string, error) {
+		dyn.setSkills([]harness.Skill{{Name: "deploy", Description: "Deploy app"}})
+		return "ok", nil
+	}
+	a.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+		return dyn, nil
+	}
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(published[len(published)-1]) != 0 {
+		t.Fatalf("expected empty skills on initial open, got %+v", published)
+	}
+
+	dyn.setSkills([]harness.Skill{{Name: "review", Description: "Review diff"}})
+	if handled, err := a.command(t.Context(), "/skill"); !handled || err != nil {
+		t.Fatalf("/skill = %v, %v", handled, err)
+	}
+	wantReview := []tui.Skill{{Name: "review", Description: "Review diff"}}
+	if !reflect.DeepEqual(published[len(published)-1], wantReview) {
+		t.Fatalf("expected /skill to publish late skills, got %+v", published)
+	}
+
+	if err := a.chat(t.Context(), "trigger turn"); err != nil {
+		t.Fatal(err)
+	}
+	wantDeploy := []tui.Skill{{Name: "deploy", Description: "Deploy app"}}
+	if !reflect.DeepEqual(published[len(published)-1], wantDeploy) {
+		t.Fatalf("expected chat() to publish late skills after turn, got %+v", published)
 	}
 }

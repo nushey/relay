@@ -1,10 +1,12 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -71,7 +73,7 @@ func startCodex(ctx context.Context, command func(context.Context, string, ...st
 	if err != nil {
 		return nil, err
 	}
-	c := &Codex{process: p, options: options, progress: tracker{report: options.Progress, secret: options.Secret}}
+	c := &Codex{process: p, options: options, progress: tracker{report: options.Progress, activity: options.Activity, secret: options.Secret}}
 	if err := c.initialize(ctx); err != nil {
 		c.Close()
 		if strings.Contains(p.stderr.String(), "failed to initialize sqlite state runtime") {
@@ -168,14 +170,23 @@ func (c *Codex) Model() string {
 	return c.model
 }
 
+func (c *Codex) SetMode(context.Context, Mode) error {
+	return ErrLiveModeUnsupported
+}
+
 func CodexModels(ctx context.Context) ([]string, error) {
+	models, _, err := codexModels(ctx, exec.CommandContext)
+	return models, err
+}
+
+func codexDiscover(ctx context.Context) ([]string, []Skill, error) {
 	return codexModels(ctx, exec.CommandContext)
 }
 
-func codexModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) ([]string, error) {
+func codexModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) ([]string, []Skill, error) {
 	c, err := startCodex(ctx, command, Options{})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer c.Close()
 
@@ -194,7 +205,7 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 			NextCursor string `json:"nextCursor"`
 		}
 		if err := c.call(ctx, "model/list", params, &page); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, entry := range page.Data {
 			if entry.Hidden || (len(entry.InputModalities) > 0 && !slices.Contains(entry.InputModalities, "text")) {
@@ -210,14 +221,48 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 			}
 		}
 		if page.NextCursor == "" {
-			return models, nil
+			break
 		}
 		if cursors[page.NextCursor] {
-			return nil, errors.New("Codex repeated a model list cursor")
+			return nil, nil, errors.New("Codex repeated a model list cursor")
 		}
 		cursors[page.NextCursor] = true
 		params["cursor"] = page.NextCursor
 	}
+	var skills []Skill
+	if cwd, err := os.Getwd(); err == nil {
+		var res struct {
+			Data []struct {
+				Skills []struct {
+					Name             string `json:"name"`
+					Description      string `json:"description"`
+					ShortDescription string `json:"shortDescription"`
+					Enabled          *bool  `json:"enabled"`
+				} `json:"skills"`
+			} `json:"data"`
+		}
+		if err := c.call(ctx, "skills/list", map[string]any{"cwds": []string{cwd}}, &res); err == nil {
+			seenSkill := make(map[string]bool)
+			for _, group := range res.Data {
+				for _, s := range group.Skills {
+					if s.Enabled != nil && !*s.Enabled {
+						continue
+					}
+					name := cleanSkillText(s.Name)
+					if name == "" || seenSkill[name] {
+						continue
+					}
+					seenSkill[name] = true
+					skills = append(skills, Skill{
+						Name:        name,
+						Description: cmp.Or(cleanSkillText(s.ShortDescription), cleanSkillText(s.Description)),
+					})
+				}
+			}
+			slices.SortFunc(skills, func(a, b Skill) int { return cmp.Compare(a.Name, b.Name) })
+		}
+	}
+	return models, skills, nil
 }
 
 func (c *Codex) Turn(ctx context.Context, input string) (string, error) {
