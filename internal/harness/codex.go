@@ -15,7 +15,7 @@ import (
 var ErrCodexQuota = errors.New("Codex quota exhausted")
 
 var codexPolicies = map[Mode]struct{ approval, reviewer, sandbox, applied string }{
-	ModeAsk:  {"untrusted", "user", "read-only", "readOnly"},
+	ModeAsk:  {"untrusted", "user", "danger-full-access", "dangerFullAccess"},
 	ModeAuto: {"on-request", "auto_review", "workspace-write", "workspaceWrite"},
 	ModeYolo: {"never", "user", "danger-full-access", "dangerFullAccess"},
 }

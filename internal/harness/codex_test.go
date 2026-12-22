@@ -521,7 +521,7 @@ func TestCodexRequestsAreReadable(t *testing.T) {
 
 func TestCodexModes(t *testing.T) {
 	for mode, policy := range map[Mode]string{
-		ModeAsk:  "untrusted user read-only",
+		ModeAsk:  "untrusted user danger-full-access",
 		ModeAuto: "on-request auto_review workspace-write",
 		ModeYolo: "never user danger-full-access",
 	} {

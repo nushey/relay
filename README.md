@@ -110,7 +110,7 @@ Relay exposes a session-scoped internal MCP server over stdio (`relay mcp`) with
 
 | Mode | Effect | Claude Code | Codex | Antigravity |
 | --- | --- | --- | --- | --- |
-| `ask` | Commands and file edits need your approval, even when the CLI's own configuration allows them. | `manual` plus `ask` rules for shell and edit tools | `untrusted`, `read-only` sandbox | `default` |
+| `ask` | Commands and file edits need your approval, even when the CLI's own configuration allows them. | `manual` plus `ask` rules for shell and edit tools | `untrusted`, no sandbox | `default` |
 | `auto` | Each CLI decides what needs your approval. | `auto` | `on-request`, automatic reviewer, `workspace-write` sandbox | `auto` |
 | `yolo` | Commands and file edits run without approval. | `bypassPermissions` | `never`, no sandbox | `--dangerously-skip-permissions` |
 
@@ -127,7 +127,7 @@ A prompt shows who asks, the action, and the command or path:
 Limits in `ask`:
 
 - **Claude Code:** Relay's read-only MCP tools run without a prompt. Third-party MCP tools follow your own Claude Code rules.
-- **Codex:** Approved commands still run inside the `read-only` sandbox, so a command that writes files can fail after you approve it. File edits work. `delegate` asks for approval.
+- **Codex:** Approved commands run without a sandbox, so your approval is the only barrier. Codex may run commands it considers safe, such as reads, without a prompt. `delegate` asks for approval.
 - **Antigravity:** Its `default` mode edits files inside the project without a prompt. Shell commands do prompt.
 
 ## Sessions, Quota Pauses, and Handoffs
