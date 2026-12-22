@@ -115,7 +115,7 @@ func claudeSessionID() string {
 func claudeResumable(ctx context.Context, command claudeCommand, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	return claudeStream(ctx, command, []string{"--no-session-persistence", "--resume=" + id}, func(in *json.Encoder, out *json.Decoder) error {
+	return claudeStream(ctx, command, []string{"--no-session-persistence", "--resume=" + id}, "", func(in *json.Encoder, out *json.Decoder) error {
 		if err := in.Encode(map[string]any{
 			"type": "control_request", "request_id": "relay-init",
 			"request": map[string]string{"subtype": "initialize"},
@@ -155,6 +155,8 @@ func (f claudeFrame) missing() bool {
 func (c *Claude) Close() {
 	c.cancel()
 }
+
+func (c *Claude) Alive() bool { return c.lifetime.Err() == nil }
 
 func (c *Claude) Model() string {
 	c.stateMu.RLock()
@@ -225,7 +227,7 @@ func claudeModels(ctx context.Context, command claudeCommand) ([]string, error) 
 		return nil, err
 	}
 	var models []string
-	err := claudeStream(ctx, command, []string{"--no-session-persistence"}, func(in *json.Encoder, out *json.Decoder) error {
+	err := claudeStream(ctx, command, []string{"--no-session-persistence"}, "", func(in *json.Encoder, out *json.Decoder) error {
 		err := in.Encode(map[string]any{
 			"type": "control_request", "request_id": "relay-init",
 			"request": map[string]string{"subtype": "initialize"},
@@ -301,7 +303,7 @@ func runClaude(ctx context.Context, command claudeCommand, model, task string, a
 
 func claudeTurn(ctx context.Context, command claudeCommand, args []string, expected, task string, options Options, server string) (string, string, string, error) {
 	var text, observedModel, id string
-	err := claudeStream(ctx, command, args, func(in *json.Encoder, out *json.Decoder) error {
+	err := claudeStream(ctx, command, args, options.Secret, func(in *json.Encoder, out *json.Decoder) error {
 		if err := in.Encode(map[string]any{
 			"type": "user", "session_id": expected, "parent_tool_use_id": nil,
 			"message": map[string]string{"role": "user", "content": task},
@@ -383,6 +385,8 @@ func claudeSubscription(ctx context.Context, command claudeCommand) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := command(ctx, "claude", "auth", "status")
+	var stderr stderrTail
+	cmd.Stderr = &stderr
 	cmd.WaitDelay = 5 * time.Second
 	data, err := cmd.Output()
 	if ctx.Err() != nil {
@@ -394,7 +398,7 @@ func claudeSubscription(ctx context.Context, command claudeCommand) error {
 	}
 	if decodeErr := json.Unmarshal(data, &status); decodeErr != nil {
 		if err != nil {
-			return fmt.Errorf("Claude Code authentication check failed: %w", err)
+			return stderr.explain(fmt.Errorf("Claude Code authentication check failed: %w", err), "")
 		}
 		return errors.New("Claude Code returned an invalid authentication status")
 	}
@@ -402,7 +406,7 @@ func claudeSubscription(ctx context.Context, command claudeCommand) error {
 		return errors.New("Claude Code requires a Claude subscription login")
 	}
 	if err != nil {
-		return fmt.Errorf("Claude Code authentication check failed: %w", err)
+		return stderr.explain(fmt.Errorf("Claude Code authentication check failed: %w", err), "")
 	}
 	if status.AuthMethod != "claude.ai" {
 		return errors.New("Claude Code is authenticated without a Claude subscription")
@@ -483,9 +487,12 @@ func claudeQuestions(input json.RawMessage, ask func([]Question) (map[string][]s
 	return map[string]any{"behavior": "allow", "updatedInput": fields}
 }
 
-func claudeStream(ctx context.Context, command claudeCommand, args []string, exchange func(*json.Encoder, *json.Decoder) error) error {
+func claudeStream(ctx context.Context, command claudeCommand, args []string, secret string, exchange func(*json.Encoder, *json.Decoder) error) error {
 	args = append([]string{"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--permission-prompt-tool=stdio"}, args...)
 	cmd := command(ctx, "claude", args...)
+	var stderr stderrTail
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = 5 * time.Second
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -515,13 +522,17 @@ func claudeStream(ctx context.Context, command claudeCommand, args []string, exc
 		return ctx.Err()
 	}
 	if protocolErr != nil && !errors.Is(protocolErr, io.EOF) {
-		return fmt.Errorf("Claude Code stream: %w", protocolErr)
+		err := fmt.Errorf("Claude Code stream: %w", protocolErr)
+		if exitErr != nil {
+			return stderr.explain(err, secret)
+		}
+		return err
 	}
 	if exitErr != nil {
-		return fmt.Errorf("Claude Code process: %w", exitErr)
+		return stderr.explain(fmt.Errorf("Claude Code process: %w", exitErr), secret)
 	}
 	if protocolErr != nil {
-		return errors.New("Claude Code exited before completing its response")
+		return stderr.explain(errors.New("Claude Code exited before completing its response"), secret)
 	}
 	return nil
 }

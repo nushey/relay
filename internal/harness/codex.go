@@ -1,29 +1,21 @@
 package harness
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 )
 
 var ErrCodexQuota = errors.New("Codex quota exhausted")
 
 type Codex struct {
-	cmd      *exec.Cmd
-	cancel   context.CancelFunc
-	close    sync.Once
-	input    *json.Encoder
-	output   *json.Decoder
+	*process[codexMessage]
 	options  Options
 	threadID string
 	model    string
@@ -42,17 +34,6 @@ type codexMessage struct {
 type codexRPCError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
-}
-
-type codexDiagnostics struct {
-	sqliteFailed bool
-}
-
-func (d *codexDiagnostics) Write(line []byte) (int, error) {
-	if bytes.Contains(line, []byte("failed to initialize sqlite state runtime")) {
-		d.sqliteFailed = true
-	}
-	return len(line), nil
 }
 
 type codexTurn struct {
@@ -85,37 +66,14 @@ func openCodex(ctx context.Context, command func(context.Context, string, ...str
 }
 
 func startCodex(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options) (*Codex, error) {
-	processCtx, cancel := context.WithCancel(ctx)
-	cmd := command(processCtx, "codex", "app-server", "--stdio")
-	var diagnostics codexDiagnostics
-	cmd.Stderr = &diagnostics
-	cmd.WaitDelay = 5 * time.Second
-	stdin, err := cmd.StdinPipe()
+	p, err := startProcess[codexMessage](ctx, command, "Codex", options.Secret, "codex", "app-server", "--stdio")
 	if err != nil {
-		cancel()
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		_ = stdin.Close()
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		cancel()
-		_ = stdin.Close()
-		_ = stdout.Close()
-		return nil, fmt.Errorf("start Codex: %w", err)
-	}
-	context.AfterFunc(processCtx, func() {
-		_ = stdin.Close()
-		_ = stdout.Close()
-	})
-
-	c := &Codex{cmd: cmd, cancel: cancel, input: json.NewEncoder(stdin), output: json.NewDecoder(stdout), options: options}
+	c := &Codex{process: p, options: options}
 	if err := c.initialize(ctx); err != nil {
 		c.Close()
-		if diagnostics.sqliteFailed {
+		if strings.Contains(p.stderr.String(), "failed to initialize sqlite state runtime") {
 			return nil, errors.New("Codex App Server could not initialize SQLite. Check write access to the Codex state directory")
 		}
 		return nil, err
@@ -195,13 +153,6 @@ func (c *Codex) ID() string {
 
 func (c *Codex) Model() string {
 	return c.model
-}
-
-func (c *Codex) Close() {
-	c.close.Do(func() {
-		c.cancel()
-		_ = c.cmd.Wait()
-	})
 }
 
 func CodexModels(ctx context.Context) ([]string, error) {
@@ -381,15 +332,9 @@ func (c *Codex) call(ctx context.Context, method string, params, result any) err
 
 func (c *Codex) receive(ctx context.Context) (codexMessage, error) {
 	for {
-		var message codexMessage
-		if err := c.output.Decode(&message); err != nil {
-			if ctx.Err() != nil {
-				return message, ctx.Err()
-			}
-			if errors.Is(err, io.EOF) {
-				return message, errors.New("Codex process closed its output")
-			}
-			return message, fmt.Errorf("read Codex output: %w", err)
+		message, err := c.process.receive(ctx)
+		if err != nil {
+			return message, err
 		}
 		if len(message.ID) == 0 || message.Method == "" {
 			return message, nil
@@ -469,18 +414,4 @@ func (c *Codex) answerRequest(message codexMessage) error {
 		reply["error"] = codexRPCError{Code: -32601, Message: "Unsupported Codex server request"}
 	}
 	return c.send(reply)
-}
-
-func (c *Codex) send(message map[string]any) error {
-	if err := c.input.Encode(message); err != nil {
-		return fmt.Errorf("write Codex request: %w", err)
-	}
-	return nil
-}
-
-func (c *Codex) redact(message string) string {
-	if c.options.Secret == "" {
-		return message
-	}
-	return strings.ReplaceAll(message, c.options.Secret, "[redacted]")
 }

@@ -49,12 +49,14 @@ func TestMarkInterrupted(t *testing.T) {
 
 type fakeAgent struct {
 	id, model string
+	dead      bool
 	turn      func(string) (string, error)
 }
 
 func (f *fakeAgent) Turn(_ context.Context, input string) (string, error) { return f.turn(input) }
 func (f *fakeAgent) Model() string                                        { return f.model }
 func (f *fakeAgent) ID() string                                           { return f.id }
+func (f *fakeAgent) Alive() bool                                          { return !f.dead }
 func (f *fakeAgent) Close()                                               {}
 
 func captureUI(out *strings.Builder) tui.UI {
@@ -456,5 +458,68 @@ func TestStructuredStatusAndModelsCallback(t *testing.T) {
 	a.updateStatus()
 	if len(statuses) != 1 || statuses[0] != (tui.Status{Target: "fake/m", Repo: "demo-repo", State: "Paused: quota"}) {
 		t.Fatalf("status = %+v", statuses)
+	}
+}
+
+func TestTurnErrorReturnsToChatAndReopensNativeThread(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
+		a.agent.(*fakeAgent).dead = true
+		return "", errors.New("connection reset")
+	}, nil)
+	var output strings.Builder
+	a.ui = captureUI(&output)
+	var resumed []string
+	fail := true
+	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
+		resumed = append(resumed, resume)
+		if fail {
+			return nil, harness.ErrSessionNotFound
+		}
+		return &fakeAgent{id: resume, model: "m", turn: func(string) (string, error) { return "recovered", nil }}, nil
+	}
+	if err := a.chat(t.Context(), "first"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := store.List()
+	if err != nil || len(entries) != 1 || count(entries[0].Messages, "> first") != 1 || !strings.Contains(output.String(), "connection reset") {
+		t.Fatal(entries, err, output.String())
+	}
+	if err := a.chat(t.Context(), "second"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Use /model") {
+		t.Fatal(output.String())
+	}
+	fail = false
+	if err := a.chat(t.Context(), "third"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(resumed, []string{"principal", "principal"}) || count(a.history.Messages, "recovered") != 1 || a.history.NativeID != "principal" {
+		t.Fatal(resumed, a.history.Messages)
+	}
+}
+
+func TestDeadThreadWithoutTurnsIsReplaced(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	r := &recorder{inputs: map[string][]string{}}
+	var resumed []string
+	a.principal = func(ctx context.Context, name, model, resume string) (harness.Agent, error) {
+		resumed = append(resumed, resume)
+		return r.open(ctx, name, model, resume)
+	}
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	r.agents[0].dead = true
+	if err := a.chat(t.Context(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	r.agents[1].dead = true
+	if err := a.chat(t.Context(), "again"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(resumed, []string{"", "", "thread-2"}) || len(r.inputs["thread-2"]) != 1 {
+		t.Fatal(resumed, r.inputs)
 	}
 }

@@ -34,6 +34,7 @@ type app struct {
 	history   session.History
 	coord     *session.Coordinator
 	agent     harness.Agent
+	fresh     bool
 	options   harness.Options
 	principal func(context.Context, string, string, string) (harness.Agent, error)
 	subagent  func(context.Context, string, string, string) (harness.Agent, error)
@@ -279,7 +280,7 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 	if a.agent != nil {
 		a.agent.Close()
 	}
-	a.agent = agent
+	a.agent, a.fresh = agent, resume == ""
 	a.history.Harness, a.history.Model, a.history.NativeID, a.history.Observed = name, model, agent.ID(), agent.Model()
 	requested := "default"
 	if model != "" {
@@ -291,6 +292,18 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 	}
 	a.system("Orchestrator · " + name + " · " + requested + " · " + evidence)
 	a.updateStatus()
+	return nil
+}
+
+func (a *app) reopen(ctx context.Context) error {
+	resume := a.history.NativeID
+	if a.fresh {
+		resume = ""
+	}
+	a.system("Restarting " + a.history.Harness + "…")
+	if err := a.open(ctx, a.history.Harness, a.history.Model, resume); err != nil {
+		return fmt.Errorf("could not reopen the native thread: %w. Use /model to start another thread", err)
+	}
 	return nil
 }
 
@@ -521,6 +534,12 @@ func (a *app) chat(ctx context.Context, text string) error {
 		if a.agent == nil {
 			return "", nil
 		}
+		if !a.agent.Alive() {
+			if err := a.reopen(ctx); err != nil {
+				return "", err
+			}
+		}
+		a.fresh = false
 		text, err := a.agent.Turn(ctx, input)
 		a.observe()
 		if text != "" {
@@ -559,14 +578,8 @@ func (a *app) chat(ctx context.Context, text string) error {
 		a.errorMessage(err.Error())
 		if errors.Is(err, session.ErrQuota) {
 			a.systemMessage(delegatePaused)
-		} else if !errors.Is(err, session.ErrPrincipal) {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if saveErr := a.save(); saveErr != nil {
-				return saveErr
-			}
-			return fmt.Errorf("thread interrupted; run relay resume to inspect history: %w", err)
+		} else if ctx.Err() != nil {
+			return ctx.Err()
 		}
 	}
 	return a.save()

@@ -140,6 +140,7 @@ func TestClaudeProcess(t *testing.T) {
 	fmt.Println(`{"type":"result","subtype":"success","result":"finished"}`)
 	_, _ = io.Copy(io.Discard, os.Stdin)
 	if scenario == "failed-exit" {
+		fmt.Fprint(os.Stderr, strings.Repeat("old ", 1000)+"key bridge-secret\nlast diagnostic")
 		os.Exit(19)
 	}
 	os.Exit(0)
@@ -443,6 +444,7 @@ func TestRunClaude(t *testing.T) {
 		{scenario: "deny"},
 		{scenario: "early-exit", wantErr: "exited before completing"},
 		{scenario: "failed-exit", wantErr: "exit status 19"},
+		{scenario: "failed-exit", wantErr: "last diagnostic"},
 		{scenario: "quota", wantErr: "rate_limit"},
 		{scenario: "api-key", wantErr: "without a Claude subscription"},
 	} {

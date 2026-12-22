@@ -79,8 +79,15 @@ func TestCodexAppServer(t *testing.T) {
 		defer c.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := c.Turn(ctx, "delegate"); err == nil || !strings.Contains(err.Error(), "without confirmation") {
+		if !c.Alive() {
+			t.Fatal("process reported dead before the turn")
+		}
+		_, err = c.Turn(ctx, "delegate")
+		if err == nil || !strings.Contains(err.Error(), "without confirmation") || !strings.Contains(err.Error(), "key [redacted]\nlast diagnostic") || len(err.Error()) > 1000 {
 			t.Fatalf("turn error = %v", err)
+		}
+		if c.Alive() {
+			t.Fatal("dead process reported alive")
 		}
 	})
 	t.Run("discovers visible text models without opening a thread", func(t *testing.T) {
@@ -183,7 +190,7 @@ func TestCodexAppServer(t *testing.T) {
 	})
 	t.Run("cancels questions without a callback", func(t *testing.T) {
 		var out strings.Builder
-		c := &Codex{input: json.NewEncoder(&out)}
+		c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}}
 		err := c.answerRequest(codexMessage{ID: json.RawMessage(`"q"`), Method: "item/tool/requestUserInput", Params: json.RawMessage(`{"questions":[{"id":"a","question":"?"}]}`)})
 		if err != nil || out.String() != `{"error":{"code":-32800,"message":"The user cancelled the request"},"id":"q"}`+"\n" {
 			t.Fatalf("reply = %s, %v", out.String(), err)
@@ -351,6 +358,7 @@ func TestCodexProcess(t *testing.T) {
 		}
 		reply(start, map[string]any{"turn": map[string]string{"id": turnID, "status": "inProgress"}})
 		if mode == "exit" {
+			fmt.Fprint(os.Stderr, strings.Repeat("old ", 1000)+"key bridge-secret\nlast diagnostic")
 			os.Exit(7)
 		}
 		if mode == "quota" || mode == "spend" {

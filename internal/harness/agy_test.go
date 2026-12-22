@@ -12,7 +12,7 @@ import (
 )
 
 func TestAgyACP(t *testing.T) {
-	for _, mode := range []string{"orchestrator", "worker", "authentication", "quota", "resume", "load", "missing", "unsupported", "mismatch", "always"} {
+	for _, mode := range []string{"orchestrator", "worker", "authentication", "quota", "resume", "load", "missing", "unsupported", "mismatch", "always", "exit"} {
 		t.Run(mode, func(t *testing.T) {
 			command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
 				if name != "agy" || !reflect.DeepEqual(args, []string{"acp"}) {
@@ -70,6 +70,12 @@ func TestAgyACP(t *testing.T) {
 				t.Fatalf("unexpected session %q, model %q, models %v", agy.ID(), agy.Model(), agy.models)
 			}
 			got, err := agy.Turn(t.Context(), "hello")
+			if mode == "exit" {
+				if err == nil || !strings.Contains(err.Error(), "key [redacted]") || agy.Alive() {
+					t.Fatalf("process failure = %v, alive = %t", err, agy.Alive())
+				}
+				return
+			}
 			if mode == "quota" {
 				var rpcErr *AgyError
 				if !errors.As(err, &rpcErr) || !rpcErr.Quota || agy.ID() != "native-session" || got != "partial [redacted]" {
@@ -167,6 +173,10 @@ func TestAgyProcess(t *testing.T) {
 	}
 	reply(model, `{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"chosen"}]}`)
 	prompt := read("session/prompt")
+	if mode == "exit" {
+		os.Stderr.WriteString("key sensitive")
+		os.Exit(3)
+	}
 	send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call_update","content":[{"type":"content","content":{"type":"text","text":"tool output"}}]}}`)})
 	if mode == "quota" {
 		send(map[string]any{"method": "session/update", "params": map[string]any{
@@ -202,8 +212,8 @@ func TestAgyProcess(t *testing.T) {
 func TestAgyPermissionPreservedForRelayToolTitle(t *testing.T) {
 	var out strings.Builder
 	a := &Agy{
-		id:    "native-session",
-		input: json.NewEncoder(&out),
+		id:      "native-session",
+		process: &process[acpFrame]{input: json.NewEncoder(&out)},
 	}
 	prompted := false
 	a.approve = func(string) bool {

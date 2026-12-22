@@ -12,6 +12,7 @@ type Agent interface {
 	Turn(context.Context, string) (string, error)
 	Model() string
 	ID() string
+	Alive() bool
 	Close()
 }
 

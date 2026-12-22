@@ -12,19 +12,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
 
 type Agy struct {
-	cmd     *exec.Cmd
-	cancel  context.CancelFunc
-	close   sync.Once
-	input   *json.Encoder
-	output  *json.Decoder
+	*process[acpFrame]
 	approve func(string) bool
-	secret  string
 	id      string
 	model   atomic.Value
 	nextID  int
@@ -117,35 +111,15 @@ func StartAgy(ctx context.Context, options Options, model, resume string) (*Agy,
 }
 
 func startAgy(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options, model, resume string) (*Agy, error) {
-	processCtx, cancel := context.WithCancel(ctx)
-	cmd := command(processCtx, "agy", "acp")
-	stdin, err := cmd.StdinPipe()
+	p, err := startProcess[acpFrame](ctx, command, "Antigravity", options.Secret, "agy", "acp")
 	if err != nil {
-		cancel()
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		_ = stdin.Close()
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		cancel()
-		_ = stdin.Close()
-		_ = stdout.Close()
-		return nil, fmt.Errorf("start Antigravity: %w", err)
-	}
-	context.AfterFunc(processCtx, func() {
-		_ = stdin.Close()
-		_ = stdout.Close()
-	})
-
-	a := &Agy{cmd: cmd, cancel: cancel, input: json.NewEncoder(stdin), output: json.NewDecoder(stdout), approve: options.Approve, secret: options.Secret}
+	a := &Agy{process: p, approve: options.Approve}
 	a.model.Store("")
 	setupCtx, done := context.WithTimeout(ctx, time.Minute)
 	defer done()
-	stop := context.AfterFunc(setupCtx, cancel)
+	stop := context.AfterFunc(setupCtx, a.cancel)
 	defer stop()
 	if err := a.setup(setupCtx, options.Executable, options.Endpoint, model, resume); err != nil {
 		a.Close()
@@ -254,13 +228,6 @@ func (a *Agy) ID() string { return a.id }
 
 func (a *Agy) Model() string { return a.model.Load().(string) }
 
-func (a *Agy) Close() {
-	a.close.Do(func() {
-		a.cancel()
-		_ = a.cmd.Wait()
-	})
-}
-
 func (a *Agy) Turn(ctx context.Context, input string) (string, error) {
 	stop := context.AfterFunc(ctx, a.cancel)
 	defer stop()
@@ -285,17 +252,14 @@ func (a *Agy) call(ctx context.Context, method string, params, result any, answe
 		return err
 	}
 	a.nextID++
-	if err := a.input.Encode(map[string]any{"jsonrpc": "2.0", "id": a.nextID, "method": method, "params": params}); err != nil {
-		return fmt.Errorf("write Antigravity %s: %w", method, err)
+	if err := a.send(map[string]any{"jsonrpc": "2.0", "id": a.nextID, "method": method, "params": params}); err != nil {
+		return err
 	}
 	id := strconv.Itoa(a.nextID)
 	for {
-		var frame acpFrame
-		if err := a.output.Decode(&frame); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return fmt.Errorf("read Antigravity %s response: %w", method, err)
+		frame, err := a.receive(ctx)
+		if err != nil {
+			return fmt.Errorf("Antigravity %s: %w", method, err)
 		}
 		switch {
 		case frame.Method != "" && len(frame.ID) != 0:
@@ -359,7 +323,7 @@ func (a *Agy) answerRequest(frame acpFrame) error {
 	reply := map[string]any{"jsonrpc": "2.0", "id": frame.ID}
 	if frame.Method != "session/request_permission" {
 		reply["error"] = map[string]any{"code": -32601, "message": "Unsupported Antigravity client method"}
-		return a.input.Encode(reply)
+		return a.send(reply)
 	}
 	var request struct {
 		SessionID string          `json:"sessionId"`
@@ -392,12 +356,5 @@ func (a *Agy) answerRequest(frame acpFrame) error {
 		outcome = map[string]string{"outcome": "selected", "optionId": selected}
 	}
 	reply["result"] = map[string]any{"outcome": outcome}
-	return a.input.Encode(reply)
-}
-
-func (a *Agy) redact(value string) string {
-	if a.secret == "" {
-		return value
-	}
-	return strings.ReplaceAll(value, a.secret, "[redacted]")
+	return a.send(reply)
 }
