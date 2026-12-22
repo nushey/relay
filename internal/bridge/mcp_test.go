@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"relay/internal/session"
+	"github.com/nushey/relay/internal/session"
 )
 
 func TestRelayStdio(t *testing.T) {

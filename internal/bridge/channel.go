@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"relay/internal/session"
+	"github.com/nushey/relay/internal/session"
 )
 
 type Channel struct {
