@@ -3,6 +3,7 @@ package tui
 import (
 	"cmp"
 	"context"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -193,7 +194,7 @@ func (in *input) insert(text string) {
 	in.pos += len(runes)
 }
 
-func (in *input) deletePrevWord() {
+func (in *input) prevWord() int {
 	start := in.pos
 	for start > 0 && unicode.IsSpace(in.text[start-1]) {
 		start--
@@ -201,11 +202,10 @@ func (in *input) deletePrevWord() {
 	for start > 0 && !unicode.IsSpace(in.text[start-1]) {
 		start--
 	}
-	in.text = slices.Delete(in.text, start, in.pos)
-	in.pos = start
+	return start
 }
 
-func (in *input) deleteNextWord() {
+func (in *input) nextWord() int {
 	end := in.pos
 	for end < len(in.text) && unicode.IsSpace(in.text[end]) {
 		end++
@@ -213,7 +213,17 @@ func (in *input) deleteNextWord() {
 	for end < len(in.text) && !unicode.IsSpace(in.text[end]) {
 		end++
 	}
-	in.text = slices.Delete(in.text, in.pos, end)
+	return end
+}
+
+func (in *input) deletePrevWord() {
+	start := in.prevWord()
+	in.text = slices.Delete(in.text, start, in.pos)
+	in.pos = start
+}
+
+func (in *input) deleteNextWord() {
+	in.text = slices.Delete(in.text, in.pos, in.nextWord())
 }
 
 func (in *input) key(key tea.KeyPressMsg) {
@@ -222,13 +232,17 @@ func (in *input) key(key tea.KeyPressMsg) {
 		in.pos = max(0, in.pos-1)
 	case "right":
 		in.pos = min(len(in.text), in.pos+1)
+	case "ctrl+left":
+		in.pos = in.prevWord()
+	case "ctrl+right":
+		in.pos = in.nextWord()
 	case "home", "ctrl+a":
 		in.pos = 0
 	case "end", "ctrl+e":
 		in.pos = len(in.text)
 	case "ctrl+u":
 		*in = input{}
-	case "ctrl+w", "ctrl+backspace":
+	case "ctrl+w", "ctrl+backspace", "alt+backspace":
 		in.deletePrevWord()
 	case "ctrl+delete":
 		in.deleteNextWord()
@@ -302,6 +316,10 @@ type model struct {
 	height         int
 	scroll         int
 	markdown       markdownCache
+	quitArmed      bool
+	history        []string
+	recalled       int
+	unsent         input
 }
 
 func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt) string, UI) error) error {
@@ -356,7 +374,8 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 			fn()
 		}
 	}
-	program := tea.NewProgram(&model{ctx: ctx, config: cfg, events: events, onCycleMode: onCycle, width: 80, height: 24, jobBarRow: -1}, tea.WithContext(ctx))
+	root, _ := os.Getwd()
+	program := tea.NewProgram(&model{ctx: ctx, config: cfg, events: events, onCycleMode: onCycle, width: 80, height: 24, jobBarRow: -1, markdown: markdownCache{root: root}}, tea.WithContext(ctx))
 	_, uiErr := program.Run()
 	cancel()
 	runErr := <-done
@@ -550,9 +569,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
+	if key.String() == "ctrl+c" {
+		return m.interrupt()
+	}
+	m.quitArmed = false
 	switch key.String() {
-	case "ctrl+c":
-		return tea.Quit
 	case "pgup":
 		m.scrollBy(max(1, m.pageStep()))
 		return nil
@@ -741,7 +762,11 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		if m.question() && m.questions[0].prompt.Secret || !moveVertical(editor, m.editorBodyWidth(), -1) {
-			m.scrollBy(1)
+			if editor == &m.draft && m.selectedJobIdx() < 0 {
+				m.recall(1)
+			} else {
+				m.scrollBy(1)
+			}
 		}
 	case "down":
 		if len(cmdMatches) > 0 {
@@ -749,7 +774,11 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		if m.question() && m.questions[0].prompt.Secret || !moveVertical(editor, m.editorBodyWidth(), 1) {
-			m.scrollBy(-1)
+			if editor == &m.draft && m.selectedJobIdx() < 0 {
+				m.recall(-1)
+			} else {
+				m.scrollBy(-1)
+			}
 		}
 	case "shift+enter", "ctrl+j":
 		if !m.question() {
@@ -770,6 +799,9 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		}
 		if len(m.questions) != 0 {
 			value := string(editor.text)
+			if m.chat() {
+				m.remember(value)
+			}
 			if m.chat() && m.config.PickTrigger != "" && strings.TrimSpace(value) == m.config.PickTrigger && len(m.models) != 0 {
 				*editor = input{}
 				m.cmdDismissed = false
@@ -817,6 +849,53 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+func (m *model) interrupt() tea.Cmd {
+	editor := m.editor()
+	switch {
+	case len(editor.text) != 0:
+		*editor = input{}
+		m.cmdDismissed = false
+		m.cmdSelection = 0
+	case m.cancellable():
+		m.stopping = true
+		m.work.Cancel()
+	case m.quitArmed:
+		return tea.Quit
+	}
+	m.quitArmed = true
+	return nil
+}
+
+func (m *model) remember(prompt string) {
+	m.recalled = 0
+	if strings.TrimSpace(prompt) == "" || len(m.history) != 0 && m.history[len(m.history)-1] == prompt {
+		return
+	}
+	m.history = append(m.history, prompt)
+}
+
+func (m *model) recall(delta int) {
+	if m.recalled > 0 && string(m.draft.text) != m.history[len(m.history)-m.recalled] {
+		m.recalled = 0
+	}
+	next := m.recalled + delta
+	if next < 0 || next > len(m.history) {
+		return
+	}
+	if m.recalled == 0 {
+		m.unsent = m.draft
+	}
+	m.recalled = next
+	if next == 0 {
+		m.draft = m.unsent
+	} else {
+		text := []rune(m.history[len(m.history)-next])
+		m.draft = input{text: text, pos: len(text)}
+	}
+	m.cmdDismissed = true
+	m.cmdSelection = 0
 }
 
 func (m *model) commandMatches() []CommandHint {

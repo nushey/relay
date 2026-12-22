@@ -11,6 +11,18 @@ func TestPlainHandoff(t *testing.T) {
 	}
 	h := &History{
 		Goals: []string{"first goal", "second goal", "third goal", "fourth goal"},
+		Entries: []Entry{
+			{Role: RoleUser, Text: "first goal"},
+			{Role: RoleOrchestrator, Text: "first reply"},
+			{Role: RoleUser, Text: "second goal"},
+			{Role: RoleOrchestrator, Text: "HEAD" + strings.Repeat("x", 900) + "TAIL"},
+			{Role: RoleUser, Text: "third goal"},
+			{Role: RoleSubagent, Text: "subagent output"},
+			{Role: RoleError, Text: "error output"},
+			{Role: RoleUser, Text: "/model a/one"},
+			{Role: RoleOrchestrator, Text: "resumed reply"},
+			{Role: RoleUser, Text: "fourth goal"},
+		},
 		Jobs: []Job{
 			{ID: "J1", Harness: "a", Model: "one", State: StateCompleted, Task: "write tests", Result: "all passed"},
 			{ID: "J2", Harness: "b", Model: "two", State: StateFailed, Task: "build"},
@@ -18,27 +30,34 @@ func TestPlainHandoff(t *testing.T) {
 		Paused:    &Pause{Input: "implement", Job: "J2"},
 		Principal: &Pause{Input: "unsent"},
 	}
-	out := Handoff(h, " M file.go\n?? new.txt")
+	status := strings.Repeat(" M file.go\n", 12) + "?? new.txt"
+	out := Handoff(h, status)
+	last := 0
 	for _, want := range []string{
 		"Relay handoff",
-		"second goal",
-		"fourth goal",
-		"J1 · a/one · completed — write tests => all passed",
-		"J2 · b/two · failed — build",
-		"Git status:",
-		"M file.go",
-		"?? new.txt",
 		"subagent paused on quota",
 		"previous orchestrator turn paused on quota",
+		"First request:\n- first goal",
+		"Recent exchanges:\n- User: second goal\n  Orchestrator: HEAD",
+		"TAIL\n- User: third goal\n  Orchestrator: resumed reply\n- User: fourth goal",
+		"J1 · a/one · completed — write tests => all passed",
+		"J2 · b/two · failed — build",
+		"Git status:\n M file.go",
+		"+3 more",
 	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("handoff missing %q:\n%s", want, out)
+		at := strings.Index(out, want)
+		if at < last {
+			t.Fatalf("handoff missing or misordered %q:\n%s", want, out)
+		}
+		last = at
+	}
+	for _, unwanted := range []string{"first reply", "subagent output", "error output", "/model", "new.txt", strings.Repeat("x", 500)} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("handoff should not contain %q:\n%s", unwanted, out)
 		}
 	}
-	if strings.Contains(out, "first goal") {
-		t.Errorf("handoff should keep only recent goals:\n%s", out)
-	}
-	if lines := strings.Split(out, "\n"); len(lines) > 26 {
-		t.Errorf("handoff exceeded 25 content lines (%d):\n%s", len(lines), out)
+	short := Handoff(&History{Goals: []string{"only"}, Entries: []Entry{{Role: RoleUser, Text: "only"}}}, "")
+	if strings.Contains(short, "First request") {
+		t.Errorf("first request repeated:\n%s", short)
 	}
 }

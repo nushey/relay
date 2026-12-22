@@ -304,7 +304,7 @@ func (c *Coordinator) ask(ctx context.Context, turn Turn, input, job string) (st
 		return answer, err
 	}
 	c.Principal = nil
-	if ctx.Err() == nil {
+	if err == nil && ctx.Err() == nil {
 		c.Handoff = ""
 	}
 	return answer, err

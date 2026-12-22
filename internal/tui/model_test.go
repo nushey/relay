@@ -523,8 +523,7 @@ func TestMouseWheelAndArrowScrolling(t *testing.T) {
 		t.Fatalf("scroll after wheel down = %d, want 0", m.scroll)
 	}
 
-	chat := make(chan string, 1)
-	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
+	m.Update(questionMsg{Prompt{Kind: Question}, make(chan string, 1)})
 	typeText(m, "single")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.scroll != 1 {
@@ -535,32 +534,32 @@ func TestMouseWheelAndArrowScrolling(t *testing.T) {
 		t.Fatalf("down on single-line draft did not scroll back: scroll=%d", m.scroll)
 	}
 
-	m.draft = input{}
+	m.reply = input{}
 	typeText(m, "top")
-	m.Update(tea.KeyPressMsg{Code: 'j', Mod: tea.ModCtrl})
+	m.reply.insert("\n")
 	typeText(m, "bottom")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
-	if m.scroll != 0 || m.draft.pos != 3 {
-		t.Fatalf("up on second line should move cursor, got scroll=%d pos=%d", m.scroll, m.draft.pos)
+	if m.scroll != 0 || m.reply.pos != 3 {
+		t.Fatalf("up on second line should move cursor, got scroll=%d pos=%d", m.scroll, m.reply.pos)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.scroll != 1 {
 		t.Fatalf("up on first line should scroll transcript, got scroll=%d", m.scroll)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	if m.scroll != 1 || m.draft.pos != 7 {
-		t.Fatalf("down on first line should move cursor to second line, got scroll=%d pos=%d", m.scroll, m.draft.pos)
+	if m.scroll != 1 || m.reply.pos != 7 {
+		t.Fatalf("down on first line should move cursor to second line, got scroll=%d pos=%d", m.scroll, m.reply.pos)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	if m.scroll != 0 {
 		t.Fatalf("down on bottom line should scroll transcript back, got scroll=%d", m.scroll)
 	}
 
-	m.draft = input{}
+	m.reply = input{}
 	typeText(m, strings.Repeat("a", m.editorBodyWidth()+5))
 	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
-	if m.scroll != 0 || m.draft.pos >= m.editorBodyWidth() {
-		t.Fatalf("up on wrapped second line should move cursor up, got scroll=%d pos=%d", m.scroll, m.draft.pos)
+	if m.scroll != 0 || m.reply.pos >= m.editorBodyWidth() {
+		t.Fatalf("up on wrapped second line should move cursor up, got scroll=%d pos=%d", m.scroll, m.reply.pos)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.scroll != 1 {
@@ -1408,5 +1407,129 @@ func TestSelectPromptFlow(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if got := <-sReply; got != "sess-2" {
 		t.Fatalf("queued Select reply = %q, want sess-2", got)
+	}
+}
+
+func TestLocalFileLinks(t *testing.T) {
+	for _, tc := range []struct{ target, want string }{
+		{"internal/tui/model.go", "file:///work/internal/tui/model.go"},
+		{"/abs/model.go:42", "file:///abs/model.go"},
+		{"main.go:12:7", "file:///work/main.go"},
+		{"main.go#L4-L9", "file:///work/main.go"},
+		{"<my dir/a.go>", "file:///work/my%20dir/a.go"},
+		{"my%20dir/a.go", "file:///work/my%20dir/a.go"},
+		{`C:\src\a.go:3`, "file:///C:/src/a.go"},
+		{"/C:/src/a.go", "file:///C:/src/a.go"},
+		{"file:///abs/a.go:3", "file:///abs/a.go"},
+		{"https://example.com:8080/a#L1", ""},
+		{"https://example.com", ""},
+		{"mailto:a@example.com", ""},
+		{"#section", ""},
+	} {
+		source := "see [label](" + tc.target + ")"
+		want := "see [label](<" + tc.want + ">)"
+		if tc.want == "" {
+			want = source
+		}
+		if got := linkLocalFiles(source, "/work"); got != want {
+			t.Errorf("linkLocalFiles(%q) = %q, want %q", source, got, want)
+		}
+	}
+	for _, code := range []string{"`[a](b.go)`", "```md\n[a](b.go)\n```", "~~~\n[a](b.go)"} {
+		if got := linkLocalFiles(code, "/work"); got != code {
+			t.Errorf("code changed: %q", got)
+		}
+	}
+	cache := markdownCache{root: "/work"}
+	out := strings.Join(cache.render("[`model.go`](model.go:12)", 70), "\n")
+	if !strings.Contains(out, ";file:///work/model.go\a") || strings.Contains(ansi.Strip(out), "/work") {
+		t.Fatalf("rendered link = %q", out)
+	}
+}
+
+func TestWordMovement(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	typeText(m, "one two  three")
+	for _, step := range []struct {
+		code rune
+		pos  int
+	}{{tea.KeyLeft, 9}, {tea.KeyLeft, 4}, {tea.KeyRight, 7}} {
+		m.Update(tea.KeyPressMsg{Code: step.code, Mod: tea.ModCtrl})
+		if m.draft.pos != step.pos {
+			t.Fatalf("pos = %d, want %d", m.draft.pos, step.pos)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace, Mod: tea.ModAlt})
+	if got := string(m.draft.text); got != "one   three" {
+		t.Fatalf("draft = %q", got)
+	}
+}
+
+func TestCtrlCNeedsSecondPress(t *testing.T) {
+	cancelled := 0
+	m := &model{width: 80, height: 24}
+	press := func() tea.Cmd {
+		_, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		return cmd
+	}
+	m.Update(workMsg{Cancel: func() { cancelled++ }})
+	typeText(m, "draft")
+	if press() != nil || len(m.draft.text) != 0 || cancelled != 0 {
+		t.Fatal("first press must clear the draft")
+	}
+	if !strings.Contains(m.View().Content, "Press Ctrl+C again to quit") {
+		t.Fatal(m.View().Content)
+	}
+	if press() != nil || cancelled != 1 {
+		t.Fatal("second press must cancel the turn")
+	}
+	typeText(m, "x")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	if press() != nil {
+		t.Fatal("another key must disarm quit")
+	}
+	if cmd := press(); cmd == nil || cmd() != tea.Quit() {
+		t.Fatal("consecutive press must quit")
+	}
+}
+
+func TestPromptHistory(t *testing.T) {
+	m := &model{width: 80, height: 24, config: Config{Commands: []CommandHint{{Name: "/help"}}}}
+	reply := make(chan string, 8)
+	send := func(text string) {
+		m.Update(questionMsg{Prompt{Kind: Chat}, reply})
+		m.draft = input{}
+		typeText(m, text)
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	}
+	send("first")
+	send("/help")
+	send("/help")
+	m.clear()
+	typeText(m, "unsent")
+	for _, step := range []struct {
+		code rune
+		want string
+	}{{tea.KeyUp, "/help"}, {tea.KeyUp, "first"}, {tea.KeyUp, "first"}, {tea.KeyDown, "/help"}, {tea.KeyDown, "unsent"}, {tea.KeyDown, "unsent"}} {
+		m.Update(tea.KeyPressMsg{Code: step.code})
+		if got := string(m.draft.text); got != step.want || m.commandMatches() != nil {
+			t.Fatalf("draft = %q, want %q", got, step.want)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	typeText(m, "!")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if got := string(m.draft.text); got != "/help!" {
+		t.Fatalf("edited recall lost: %q", got)
+	}
+}
+
+func TestInputBoxGrows(t *testing.T) {
+	m := &model{width: 40, height: 30}
+	m.draft.insert(strings.Repeat("row\n", 14) + "last")
+	panel, _, _, cursorRow := m.renderPanel(40, 30)
+	if len(panel) != 12 || cursorRow != 10 {
+		t.Fatalf("panel rows = %d, cursor row = %d", len(panel), cursorRow)
 	}
 }
