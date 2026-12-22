@@ -1120,3 +1120,293 @@ func TestSkillPickerFlow(t *testing.T) {
 		t.Fatalf("nil FormatSkill fallback = %q, want deploy", got)
 	}
 }
+
+func TestClearResetsTranscriptJobsAndTransientState(t *testing.T) {
+	var emitted tea.Msg
+	ui := UI{Reset: func() { emitted = clearMsg{} }}
+	ui.Clear()
+	if _, ok := emitted.(clearMsg); !ok {
+		t.Fatalf("UI.Clear() emitted %T, want clearMsg", emitted)
+	}
+	UI{}.Clear()
+
+	m := &model{config: testPickerConfig(), width: 80, height: 24, jobBarRow: 5}
+	m.Update(statusMsg{Target: "codex/gpt", DefaultTarget: "claude/sonnet", Repo: "relay"})
+	m.Update(modelsMsg{"codex/gpt", "claude/sonnet"})
+	m.Update(skillsMsg{{Name: "review", Description: "Review changes"}})
+	m.Update(entryMsg{Role: RoleUser, Text: "hello"})
+	m.Update(entryMsg{Role: RoleOrchestrator, Text: "world"})
+	m.Update(jobsMsg{{ID: "j1", Target: "codex/gpt", State: "running", Result: "working"}})
+	m.View()
+	m.scroll = 2
+	m.selectedJobID = "j1"
+	m.jobCycleSteps = 1
+	m.jobScroll = 3
+	m.picking = true
+	m.pickingDefault = true
+	m.pickingSkill = true
+	m.filter = input{text: []rune("abc"), pos: 3}
+	m.selection = 1
+	m.cmdSelection = 2
+	m.cmdDismissed = true
+	m.draft = input{text: []rune("keep me"), pos: 7}
+
+	m.Update(emitted)
+
+	if len(m.entries) != 0 || len(m.jobs) != 0 {
+		t.Fatalf("entries/jobs not cleared: entries=%d jobs=%d", len(m.entries), len(m.jobs))
+	}
+	if m.selectedJobID != "" || m.jobCycleSteps != 0 || m.jobScroll != 0 || m.scroll != 0 {
+		t.Fatalf("scroll/job state not cleared: selected=%q steps=%d jobScroll=%d scroll=%d", m.selectedJobID, m.jobCycleSteps, m.jobScroll, m.scroll)
+	}
+	if m.jobBarRow != -1 || m.jobSpans != nil {
+		t.Fatalf("job bar layout not cleared: row=%d spans=%v", m.jobBarRow, m.jobSpans)
+	}
+	if m.picking || m.pickingDefault || m.pickingSkill || len(m.filter.text) != 0 || m.selection != 0 || m.cmdSelection != 0 || m.cmdDismissed {
+		t.Fatalf("transient picker/command state not cleared: picking=%v default=%v skill=%v filter=%q sel=%d cmdSel=%d cmdDismissed=%v",
+			m.picking, m.pickingDefault, m.pickingSkill, string(m.filter.text), m.selection, m.cmdSelection, m.cmdDismissed)
+	}
+	if m.status.Target != "codex/gpt" || m.status.DefaultTarget != "claude/sonnet" || len(m.models) != 2 || len(m.skills) != 1 || string(m.draft.text) != "keep me" {
+		t.Fatalf("preserved state disturbed: status=%+v models=%v skills=%v draft=%q", m.status, m.models, m.skills, string(m.draft.text))
+	}
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "hello") || strings.Contains(view, "world") || !strings.Contains(view, "Multi-model chat") {
+		t.Fatalf("view after clear still shows old content or misses empty state:\n%s", view)
+	}
+}
+
+func TestDefaultModelPickerFlow(t *testing.T) {
+	called := 0
+	cfg := Config{
+		PickTrigger:    "/model",
+		FormatPick:     func(target string) string { return "/model " + target },
+		DefaultTrigger: "/default",
+		FormatDefault:  func(target string) string { return "/default " + target },
+		Commands: []CommandHint{
+			{Name: "/default", Description: "Set default model"},
+			{Name: "/model", Description: "Switch model"},
+		},
+	}
+	m := &model{config: cfg, width: 80, height: 24, jobBarRow: -1, onCycleMode: func() { called++ }}
+	chat := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
+
+	typeText(m, "/default")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-chat; got != "/default" {
+		t.Fatalf("with empty models /default should submit normally, got %q", got)
+	}
+
+	m.Update(statusMsg{Target: "claude/model-one", DefaultTarget: "codex/model-two\x1b[2J"})
+	if strings.Contains(m.status.DefaultTarget, "\x1b") {
+		t.Fatalf("DefaultTarget not sanitized: %q", m.status.DefaultTarget)
+	}
+	m.Update(statusMsg{Target: "claude/model-one", DefaultTarget: ""})
+	m.Update(modelsMsg{"claude/model-one", "codex/model-two", "agy/model-three"})
+	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
+	typeText(m, "/default")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.pickingDefault || len(m.draft.text) != 0 || len(chat) != 0 {
+		t.Fatalf("expected default picker open with empty draft: pickingDefault=%v draft=%q sent=%d", m.pickingDefault, string(m.draft.text), len(chat))
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "Default model (1/3)") || strings.Contains(view, clearDefaultLabel) {
+		t.Fatalf("unexpected unset default picker view:\n%s", view)
+	}
+	panelRows, _, _, _ := m.renderPanel(80, 24)
+	for _, row := range panelRows {
+		plain := ansi.Strip(row)
+		if strings.Contains(plain, " default ") {
+			t.Fatalf("unset default picker unexpectedly showed default badge: %q", plain)
+		}
+	}
+	if len(m.commandMatches()) != 0 {
+		t.Fatal("command autocomplete should be suppressed while default picker is open")
+	}
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}); cmd != nil || called != 0 {
+		t.Fatal("shift+tab should be suppressed while default picker is open")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-chat; got != "/default agy/model-three" {
+		t.Fatalf("selected default command = %q, want %q", got, "/default agy/model-three")
+	}
+	if m.status.Target != "claude/model-one" {
+		t.Fatalf("picking default changed active Target to %q", m.status.Target)
+	}
+
+	m.Update(statusMsg{Target: "claude/model-one", DefaultTarget: "codex/model-two"})
+	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
+	typeText(m, "/default")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.pickingDefault || m.selection != 2 {
+		t.Fatalf("expected DefaultTarget pre-selected at index 2 (after clear option), got pickingDefault=%v sel=%d", m.pickingDefault, m.selection)
+	}
+	view = ansi.Strip(m.View().Content)
+	for _, want := range []string{"Default model (3/4)", clearDefaultLabel, "codex/model-two", "default", "● Default model"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in default picker view:\n%s", want, view)
+		}
+	}
+	for _, width := range []int{24, 40, 80} {
+		m.width = width
+		for _, line := range strings.Split(m.View().Content, "\n") {
+			if lipgloss.Width(line) > width {
+				t.Fatalf("default picker overflows width %d: %q", width, ansi.Strip(line))
+			}
+		}
+	}
+	m.width = 80
+
+	typeText(m, "CODEX")
+	if got := m.defaultMatches(); len(got) != 1 || got[0].value != "codex/model-two" {
+		t.Fatalf("filtered defaultMatches = %+v", got)
+	}
+	typeText(m, "zzz")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.pickingDefault || !strings.Contains(m.View().Content, "No matching models") {
+		t.Fatal("empty default filter should not be selectable")
+	}
+	m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	typeText(m, "clear")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-chat; got != "/default -" {
+		t.Fatalf("clear default command = %q, want %q", got, "/default -")
+	}
+
+	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
+	typeText(m, "/default")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.pickingDefault || len(m.draft.text) != 0 || len(chat) != 0 {
+		t.Fatalf("esc should cancel default picker: pickingDefault=%v draft=%q sent=%d", m.pickingDefault, string(m.draft.text), len(chat))
+	}
+
+	m.config.FormatDefault = nil
+	m.draft = input{text: []rune("/default"), pos: len("/default")}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyHome})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-chat; got != "-" {
+		t.Fatalf("nil FormatDefault fallback for clear = %q, want -", got)
+	}
+
+	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
+	m.draft = input{text: []rune("/default"), pos: len("/default")}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.Update(modelsMsg{})
+	if m.pickingDefault {
+		t.Fatal("empty modelsMsg should close default picker")
+	}
+}
+
+func TestSelectPromptFlow(t *testing.T) {
+	called := 0
+	m := &model{
+		config:      testPickerConfig(),
+		width:       80,
+		height:      24,
+		jobBarRow:   -1,
+		onCycleMode: func() { called++ },
+	}
+	m.Update(modelsMsg{"codex/gpt"})
+	m.Update(jobsMsg{{ID: "j1", Target: "codex/gpt", State: "running"}})
+	m.selectedJobID = "j1"
+	m.jobCycleSteps = 1
+	m.jobScroll = 2
+	m.picking = true
+	m.draft = input{text: []rune("unsent draft"), pos: len("unsent draft")}
+
+	reply := make(chan string, 1)
+	opts := []SelectOption{
+		{Label: "2026-12-20 10:00 · codex/gpt · 4 messages", Value: "sess-1"},
+		{Label: "2026-12-21 12:00 · claude/sonnet · 8 messages\x1b[2J", Value: "sess-2", Active: true},
+		{Label: "2026-12-22 15:30 · agy/pro · 2 messages", Value: "sess-3"},
+	}
+	m.Update(questionMsg{Prompt{Kind: Select, Text: "Resume session", Options: opts}, reply})
+
+	if m.selectedJobID != "" || m.jobCycleSteps != 0 || m.jobScroll != 0 || m.picking {
+		t.Fatalf("Select prompt did not close job view/picker: selected=%q picking=%v", m.selectedJobID, m.picking)
+	}
+	if m.selection != 1 {
+		t.Fatalf("expected active option pre-selected at index 1, got %d", m.selection)
+	}
+	if strings.Contains(m.questions[0].prompt.Options[1].Label, "\x1b") {
+		t.Fatalf("option label not sanitized: %q", m.questions[0].prompt.Options[1].Label)
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"● Select", "Resume session (2/3)", "codex/gpt", "claude/sonnet", "active", "agy/pro"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in select picker view:\n%s", want, view)
+		}
+	}
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}); cmd != nil || called != 0 {
+		t.Fatal("shift+tab should be suppressed during Select prompt")
+	}
+	for _, width := range []int{24, 40, 80} {
+		m.width = width
+		for _, line := range strings.Split(m.View().Content, "\n") {
+			if lipgloss.Width(line) > width {
+				t.Fatalf("select picker overflows width %d: %q", width, ansi.Strip(line))
+			}
+		}
+	}
+	m.width = 80
+
+	m.Update(tea.PasteMsg{Content: "AGY"})
+	if got := m.selectMatches(); len(got) != 1 || got[0].Value != "sess-3" {
+		t.Fatalf("paste filter failed: %+v", got)
+	}
+	typeText(m, "zzz")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.selecting() || len(reply) != 0 || !strings.Contains(m.View().Content, "No matching options") {
+		t.Fatal("empty select filter should not submit")
+	}
+	m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyHome})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-reply; got != "sess-2" {
+		t.Fatalf("selected value = %q, want sess-2", got)
+	}
+	for _, e := range m.entries {
+		if strings.Contains(e.Text, "sess-2") {
+			t.Fatalf("internal option value echoed into transcript: %+v", e)
+		}
+	}
+	if len(m.entries) != 0 {
+		t.Fatalf("Select answer added unexpected transcript entries: %+v", m.entries)
+	}
+	if string(m.draft.text) != "unsent draft" {
+		t.Fatalf("draft modified by Select prompt: %q", string(m.draft.text))
+	}
+
+	m.Update(questionMsg{Prompt{Kind: Select, Text: "", Options: opts}, reply})
+	if view = ansi.Strip(m.View().Content); !strings.Contains(view, "Select (2/3)") {
+		t.Fatalf("empty Select title should default to Select:\n%s", view)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if got := <-reply; got != "" {
+		t.Fatalf("Esc on Select returned %q, want empty", got)
+	}
+	if len(m.entries) != 0 {
+		t.Fatalf("Esc on Select added unexpected transcript entries: %+v", m.entries)
+	}
+
+	qReply := make(chan string, 1)
+	sReply := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Question, Text: "First?"}, qReply})
+	m.Update(questionMsg{Prompt{Kind: Select, Text: "Second?", Options: opts}, sReply})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if got := <-qReply; got != "" {
+		t.Fatalf("first question reply = %q", got)
+	}
+	if !m.selecting() || m.selection != 1 {
+		t.Fatalf("queued Select prompt did not initialize active selection: selecting=%v sel=%d", m.selecting(), m.selection)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-sReply; got != "sess-2" {
+		t.Fatalf("queued Select reply = %q, want sess-2", got)
+	}
+}

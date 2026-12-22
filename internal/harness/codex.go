@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var codexPolicies = map[Mode]struct{ approval, reviewer, sandbox, applied string }{
@@ -263,6 +264,102 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 		}
 	}
 	return models, skills, nil
+}
+
+type codexRateWindow struct {
+	UsedPercent        float64 `json:"usedPercent"`
+	WindowDurationMins int     `json:"windowDurationMins"`
+	ResetsAt           int64   `json:"resetsAt"`
+}
+
+type codexRateLimit struct {
+	LimitID   string           `json:"limitId"`
+	LimitName string           `json:"limitName"`
+	PlanType  string           `json:"planType"`
+	Primary   *codexRateWindow `json:"primary"`
+	Secondary *codexRateWindow `json:"secondary"`
+}
+
+func (r codexRateLimit) windows() []UsageWindow {
+	var out []UsageWindow
+	for _, item := range []struct {
+		fallback string
+		w        *codexRateWindow
+	}{
+		{"primary", r.Primary},
+		{"secondary", r.Secondary},
+	} {
+		if item.w == nil {
+			continue
+		}
+		var resets time.Time
+		if item.w.ResetsAt > 0 {
+			resets = time.Unix(item.w.ResetsAt, 0).UTC()
+		}
+		out = append(out, UsageWindow{
+			Label:       cmp.Or(formatWindowMinutes(item.w.WindowDurationMins), item.fallback),
+			UsedPercent: clampPercent(item.w.UsedPercent),
+			ResetsAt:    resets,
+		})
+	}
+	return out
+}
+
+func codexUsageProbe(ctx context.Context) ProviderUsage {
+	return codexUsage(ctx, exec.CommandContext)
+}
+
+func codexUsage(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) ProviderUsage {
+	u := ProviderUsage{Provider: "codex"}
+	c, err := startCodex(ctx, command, Options{})
+	if err != nil {
+		u.Err = err.Error()
+		return u
+	}
+	defer c.Close()
+
+	var res struct {
+		RateLimits          *codexRateLimit           `json:"rateLimits"`
+		RateLimitsByLimitID map[string]codexRateLimit `json:"rateLimitsByLimitId"`
+	}
+	if err := c.call(ctx, "account/rateLimits/read", map[string]any{}, &res); err != nil {
+		u.Err = err.Error()
+		return u
+	}
+	seen := map[string]bool{}
+	add := func(fallbackID string, rl codexRateLimit) {
+		id := cmp.Or(rl.LimitID, fallbackID)
+		if id != "" {
+			if seen[id] {
+				return
+			}
+			seen[id] = true
+		}
+		if u.Plan == "" && rl.PlanType != "" {
+			u.Plan = rl.PlanType
+		}
+		if ws := rl.windows(); len(ws) > 0 {
+			u.Groups = append(u.Groups, UsageGroup{
+				Name:    cmp.Or(rl.LimitName, id),
+				Windows: ws,
+			})
+		}
+	}
+	if res.RateLimits != nil {
+		add("", *res.RateLimits)
+	}
+	keys := make([]string, 0, len(res.RateLimitsByLimitID))
+	for k := range res.RateLimitsByLimitID {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		add(k, res.RateLimitsByLimitID[k])
+	}
+	if len(u.Groups) == 0 {
+		u.Note = "no usage limits reported"
+	}
+	return u
 }
 
 func (c *Codex) Turn(ctx context.Context, input string) (string, error) {

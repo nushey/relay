@@ -153,6 +153,76 @@ func agyModels(ctx context.Context, command func(context.Context, string, ...str
 	return agy.models, agy.Skills(), nil
 }
 
+func agyUsageProbe(ctx context.Context) ProviderUsage {
+	return agyUsage(ctx, exec.CommandContext)
+}
+
+func agyUsage(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) ProviderUsage {
+	u := ProviderUsage{Provider: "agy"}
+	cmd := command(ctx, "agy", "usage", "--json")
+	var stderr stderrTail
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = 5 * time.Second
+	data, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			u.Err = ctx.Err().Error()
+			return u
+		}
+		u.Err = stderr.explain(fmt.Errorf("Antigravity usage failed: %w", err), "").Error()
+		return u
+	}
+	var payload struct {
+		Status  string `json:"status"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+		Command struct {
+			Data struct {
+				Groups []struct {
+					Name    string `json:"name"`
+					Buckets []struct {
+						Window            string   `json:"window"`
+						Name              string   `json:"name"`
+						RemainingFraction *float64 `json:"remaining_fraction"`
+						ResetTime         string   `json:"reset_time"`
+					} `json:"buckets"`
+				} `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		u.Err = stderr.explain(fmt.Errorf("decode Antigravity usage: %w", err), "").Error()
+		return u
+	}
+	if payload.Status != "SUCCESS" {
+		u.Err = cmp.Or(payload.Error, payload.Message, fmt.Sprintf("Antigravity usage returned status %q", payload.Status))
+		return u
+	}
+	for _, g := range payload.Command.Data.Groups {
+		var windows []UsageWindow
+		for _, b := range g.Buckets {
+			if b.RemainingFraction == nil {
+				continue
+			}
+			windows = append(windows, UsageWindow{
+				Label:       cmp.Or(strings.TrimSpace(b.Window), strings.TrimSpace(b.Name)),
+				UsedPercent: clampPercent((1 - *b.RemainingFraction) * 100),
+				ResetsAt:    parseResetTime(b.ResetTime),
+			})
+		}
+		if len(windows) > 0 {
+			u.Groups = append(u.Groups, UsageGroup{
+				Name:    strings.TrimSpace(g.Name),
+				Windows: windows,
+			})
+		}
+	}
+	if len(u.Groups) == 0 {
+		u.Note = "no usage limits reported"
+	}
+	return u
+}
+
 func StartAgy(ctx context.Context, options Options, model, resume string) (*Agy, error) {
 	return startAgy(ctx, exec.CommandContext, options, model, resume)
 }

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/harness"
@@ -14,11 +16,12 @@ import (
 	"github.com/nushey/relay/internal/tui"
 )
 
-const help = `/models · /model [CLI/model] · /default [plan|implement|review|*] CLI/model|-
-/mode [ask|auto|yolo] · /skill [filter] · /jobs · /diff [id] · /retry [CLI/model] · /help · /exit`
+const help = `/models · /model [CLI/model] · /default [CLI/model|-] · /new · /clear · /resume
+/mode [ask|auto|yolo] · /skill [filter] · /jobs · /diff [id] · /retry [CLI/model] · /usage · /help · /exit`
 
 var commandHints = []tui.CommandHint{
-	{Name: "/default", Description: "View or set default role target"},
+	{Name: "/clear", Description: "Start a new conversation on the current model"},
+	{Name: "/default", Description: "View, set, or clear the default startup model"},
 	{Name: "/diff", Description: "Show Git diff for current state or a job"},
 	{Name: "/exit", Description: "Quit Relay"},
 	{Name: "/help", Description: "Show available commands"},
@@ -26,8 +29,11 @@ var commandHints = []tui.CommandHint{
 	{Name: "/mode", Description: "View or set permission mode (ask|auto|yolo)"},
 	{Name: "/model", Description: "Show or switch orchestrator model"},
 	{Name: "/models", Description: "List available models"},
+	{Name: "/new", Description: "Start a new conversation on the current model"},
+	{Name: "/resume", Description: "Resume a saved session for this directory"},
 	{Name: "/retry", Description: "Retry a paused turn or delegation"},
 	{Name: "/skill", Description: "List or insert a skill for the active CLI"},
+	{Name: "/usage", Description: "Show provider rate limits and usage"},
 }
 
 func (a *app) command(ctx context.Context, text string) (bool, error) {
@@ -85,42 +91,35 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		return true, a.setMode(ctx, harness.Mode(args))
 	case "/default":
 		if args == "" {
-			if len(c.Defaults) == 0 {
-				a.system("No defaults configured.")
+			if a.defaultTarget == "" {
+				a.system("No default model configured.")
 			} else {
-				for _, key := range slices.Sorted(maps.Keys(c.Defaults)) {
-					a.system(key + " → " + c.Defaults[key])
-				}
+				a.system("Default · " + a.defaultTarget)
 			}
 			return true, nil
 		}
-		key, value, _ := strings.Cut(args, " ")
-		value = strings.TrimSpace(value)
-		if !session.ValidDefaultKey(key) {
-			return true, errors.New("usage: /default [plan|implement|review|*] CLI/model|-")
-		}
-		if value == "" {
-			if v := c.Defaults[key]; v != "" {
-				a.system(key + " → " + v)
-			} else {
-				a.system("No default for " + key)
-			}
-			return true, nil
-		}
-		if value == "-" {
-			delete(c.Defaults, key)
-		} else {
-			name, model, err := c.Target(value)
-			if err != nil {
+		if args == "-" {
+			if err := a.store.SaveDefaultModel(""); err != nil {
 				return true, err
 			}
-			value = name + "/" + model
-			c.Defaults[key] = value
+			a.setDefaultTarget("")
+			a.system("Default model cleared.")
+			return true, nil
 		}
-		if err := a.store.SaveDefaults(c.Defaults); err != nil {
+		name, model, err := c.Target(args)
+		if err != nil {
 			return true, err
 		}
-		a.system("/default · " + key + " → " + value)
+		target := name + "/" + model
+		if err := a.store.SaveDefaultModel(target); err != nil {
+			return true, err
+		}
+		a.setDefaultTarget(target)
+		a.system("Default · " + target + " (used on next startup)")
+	case "/new", "/clear":
+		return true, a.resetSession(ctx)
+	case "/resume":
+		return true, a.resumeSession(ctx)
 	case "/skill":
 		skills := a.activeSkills()
 		if len(skills) > 0 {
@@ -191,6 +190,8 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		}
 	case "/retry":
 		return false, nil
+	case "/usage":
+		return true, a.showUsage(ctx)
 	default:
 		name := strings.Fields(cmd)[0]
 		if strings.ContainsAny(name[1:], `/\.`) {
@@ -293,6 +294,101 @@ func distance(a, b string) int {
 		}
 	}
 	return rows[len(a)][len(b)]
+}
+
+func (a *app) showUsage(ctx context.Context) error {
+	if a.coord == nil {
+		a.system("No authenticated providers available.")
+		return nil
+	}
+	models := a.coord.Models()
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(models)) {
+		if len(models[name]) > 0 {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		a.system("No authenticated providers available.")
+		return nil
+	}
+	usageFn := a.usage
+	if usageFn == nil {
+		usageFn = harness.UsageAll
+	}
+	queryCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	a.setWork(tui.Work{Agent: "Usage", Tool: "Checking provider limits…", Cancel: cancel})
+	defer a.setWork(tui.Work{})
+	results := usageFn(queryCtx, names)
+	if queryCtx.Err() != nil && ctx.Err() == nil {
+		a.system("Usage check cancelled.")
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if len(results) == 0 {
+		a.system("No usage information reported.")
+		return nil
+	}
+	a.system(formatUsage(results, time.Now()))
+	return nil
+}
+
+func formatUsage(results []harness.ProviderUsage, now time.Time) string {
+	blocks := make([]string, 0, len(results))
+	for _, u := range results {
+		header := u.Provider
+		if u.Plan != "" {
+			header += " (" + u.Plan + ")"
+		}
+		lines := []string{header}
+		for _, g := range u.Groups {
+			indent := "  "
+			if g.Name != "" {
+				lines = append(lines, "  "+g.Name)
+				indent = "    "
+			}
+			for _, w := range g.Windows {
+				lines = append(lines, indent+formatUsageWindow(w, now))
+			}
+		}
+		if u.Note != "" {
+			lines = append(lines, "  "+u.Note)
+		}
+		if u.Err != "" {
+			lines = append(lines, "  error: "+u.Err)
+		}
+		if len(u.Groups) == 0 && u.Note == "" && u.Err == "" {
+			lines = append(lines, "  no usage limits reported")
+		}
+		blocks = append(blocks, strings.Join(lines, "\n"))
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+func formatUsageWindow(w harness.UsageWindow, now time.Time) string {
+	used := int(math.Round(w.UsedPercent))
+	if used < 0 {
+		used = 0
+	} else if used > 100 {
+		used = 100
+	}
+	left := 100 - used
+	s := fmt.Sprintf("%d%% used (%d%% left)", used, left)
+	if w.Label != "" {
+		s = w.Label + ": " + s
+	}
+	if !w.ResetsAt.IsZero() {
+		r, n := w.ResetsAt.Local(), now.Local()
+		layout := "Jan 2 15:04"
+		if r.Year() == n.Year() && r.YearDay() == n.YearDay() {
+			layout = "15:04"
+		}
+		s += " · resets " + r.Format(layout)
+	}
+	return s
 }
 
 func jobLabel(j session.Job) string {

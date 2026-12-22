@@ -23,12 +23,10 @@ type Channel struct {
 }
 
 type delegateRequest struct {
-	Role      string `json:"role,omitempty"`
-	Automatic bool   `json:"automatic,omitempty"`
-	Harness   string `json:"harness,omitempty"`
-	Model     string `json:"model,omitempty"`
-	Task      string `json:"task"`
-	Context   string `json:"context,omitempty"`
+	Harness string `json:"harness,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Task    string `json:"task"`
+	Context string `json:"context,omitempty"`
 }
 
 type query struct {
@@ -92,12 +90,10 @@ func Listen(c *session.Coordinator) (Channel, func() error, error) {
 			if err = decoder.Decode(&req); err == nil {
 				var job session.Job
 				job, err = c.Delegate(session.Request{
-					Role:      req.Role,
-					Automatic: req.Automatic,
-					Harness:   req.Harness,
-					Model:     req.Model,
-					Task:      req.Task,
-					Context:   req.Context,
+					Harness: req.Harness,
+					Model:   req.Model,
+					Task:    req.Task,
+					Context: req.Context,
 				})
 				response = public(job, channel.Secret)
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"reflect"
@@ -155,6 +156,22 @@ func TestAgyProcess(t *testing.T) {
 	mode := os.Getenv("RELAY_TEST_AGY")
 	if mode == "" {
 		return
+	}
+	if strings.HasPrefix(mode, "usage-") {
+		switch mode {
+		case "usage-ok":
+			fmt.Println(`{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini","buckets":[{"window":"5h","name":"Five Hour","remaining_fraction":0.25,"reset_time":"2026-12-22T21:00:00Z"},{"window":"weekly","remaining_fraction":1.2,"reset_time":""},{"window":"skip","remaining_fraction":null}]},{"name":"Claude","buckets":[{"name":"Monthly","remaining_fraction":-0.1,"reset_time":"2026-12-31T00:00:00Z"}]}]}}}`)
+		case "usage-empty":
+			fmt.Println(`{"status":"SUCCESS","command":{"data":{"groups":[]}}}`)
+		case "usage-fail":
+			fmt.Println(`{"status":"ERROR","message":"not signed in"}`)
+		case "usage-stderr":
+			fmt.Fprintln(os.Stderr, "usage command failed")
+			os.Exit(2)
+		case "usage-invalid":
+			fmt.Println(`not-json`)
+		}
+		os.Exit(0)
 	}
 	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
 	read := func(method string) acpFrame {
@@ -631,5 +648,64 @@ func TestAgyMalformedPermissionAndCloseWaits(t *testing.T) {
 			t.Fatal("Close did not return after permission handler finished")
 		}
 		<-turnDone
+	})
+}
+
+func TestAgyUsage(t *testing.T) {
+	command := func(mode string) func(context.Context, string, ...string) *exec.Cmd {
+		return func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			if name != "agy" || !reflect.DeepEqual(args, []string{"usage", "--json"}) {
+				t.Fatalf("unexpected command %s %v", name, args)
+			}
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
+			return cmd
+		}
+	}
+
+	t.Run("normalizes remaining_fraction and parses reset_time", func(t *testing.T) {
+		got := agyUsage(t.Context(), command("usage-ok"))
+		t1, _ := time.Parse(time.RFC3339, "2026-12-22T21:00:00Z")
+		t2, _ := time.Parse(time.RFC3339, "2026-12-31T00:00:00Z")
+		want := ProviderUsage{
+			Provider: "agy",
+			Groups: []UsageGroup{
+				{
+					Name: "Gemini",
+					Windows: []UsageWindow{
+						{Label: "5h", UsedPercent: 75, ResetsAt: t1},
+						{Label: "weekly", UsedPercent: 0},
+					},
+				},
+				{
+					Name: "Claude",
+					Windows: []UsageWindow{
+						{Label: "Monthly", UsedPercent: 100, ResetsAt: t2},
+					},
+				},
+			},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("usage = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("reports note when no groups returned", func(t *testing.T) {
+		got := agyUsage(t.Context(), command("usage-empty"))
+		if got.Err != "" || got.Note == "" || len(got.Groups) != 0 {
+			t.Fatalf("usage-empty = %+v", got)
+		}
+	})
+
+	t.Run("reports status, stderr, and decode errors", func(t *testing.T) {
+		if got := agyUsage(t.Context(), command("usage-fail")); !strings.Contains(got.Err, "not signed in") {
+			t.Fatalf("usage-fail = %+v", got)
+		}
+		if got := agyUsage(t.Context(), command("usage-stderr")); !strings.Contains(got.Err, "usage command failed") {
+			t.Fatalf("usage-stderr = %+v", got)
+		}
+		if got := agyUsage(t.Context(), command("usage-invalid")); !strings.Contains(got.Err, "decode Antigravity usage") {
+			t.Fatalf("usage-invalid = %+v", got)
+		}
 	})
 }

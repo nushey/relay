@@ -229,6 +229,7 @@ type provider struct {
 	name     string
 	open     func(context.Context, Options, string, string) (Agent, error)
 	discover discovery
+	usage    func(context.Context) ProviderUsage
 }
 
 var providers = []provider{
@@ -236,16 +237,19 @@ var providers = []provider{
 		name:     "codex",
 		open:     func(ctx context.Context, o Options, model, resume string) (Agent, error) { return OpenCodex(ctx, o, model, resume) },
 		discover: withoutAliases(codexDiscover),
+		usage:    codexUsageProbe,
 	},
 	{
 		name:     "claude",
 		open:     func(ctx context.Context, o Options, model, resume string) (Agent, error) { return StartClaude(ctx, o, model, resume) },
 		discover: claudeDiscover,
+		usage:    claudeUsageProbe,
 	},
 	{
 		name:     "agy",
 		open:     func(ctx context.Context, o Options, model, resume string) (Agent, error) { return StartAgy(ctx, o, model, resume) },
 		discover: withoutAliases(agyDiscover),
+		usage:    agyUsageProbe,
 	},
 }
 

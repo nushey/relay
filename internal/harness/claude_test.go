@@ -43,7 +43,7 @@ func TestClaudeProcess(t *testing.T) {
 		os.Exit(0)
 	}
 	switch scenario {
-	case "models":
+	case "models", "usage", "usage-unavailable", "usage-error":
 		if !strings.Contains(strings.Join(args, " "), "--no-session-persistence") {
 			os.Exit(11)
 		}
@@ -68,6 +68,25 @@ func TestClaudeProcess(t *testing.T) {
 		if slices.Contains(args, "--resume=missing-id") {
 			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: missing-id"],"startup_failure_reason":"resume_target_not_found"}`)
 			os.Exit(1)
+		}
+		if scenario == "usage" || scenario == "usage-unavailable" || scenario == "usage-error" {
+			fmt.Println(`{"type":"system","subtype":"hook_started","hook_name":"pre"}`)
+			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[]}}}`)
+			var usageReq claudeFrame
+			if decoder.Decode(&usageReq) != nil || usageReq.Type != "control_request" || usageReq.RequestID != "relay-usage" || !strings.Contains(string(usageReq.Request), `"get_usage"`) {
+				os.Exit(16)
+			}
+			fmt.Println(`{"type":"system","subtype":"init","session_id":"ephemeral"}`)
+			switch scenario {
+			case "usage-unavailable":
+				fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-usage","response":{"subscription_type":"pro","rate_limits_available":false}}}`)
+			case "usage-error":
+				fmt.Println(`{"type":"control_response","response":{"subtype":"error","request_id":"relay-usage","error":"get_usage unsupported"}}`)
+			default:
+				fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-usage","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":20,"utilization_precise":21.5,"resets_at":"2026-12-22T20:00:00Z"},"seven_day":{"utilization":64,"resets_at":"2026-12-28T00:00:00Z"},"seven_day_opus":{"utilization":12.5,"resets_at":"2026-12-28T00:00:00Z"},"seven_day_sonnet":null}}}}`)
+			}
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(0)
 		}
 		if scenario == "models-skills" {
 			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model"},{"value":"detected-provider-model"}],"commands":[{"name":"builtin-cmd","description":"skip me","builtin":true},{"name":"deploy","description":"fallback desc","menuDescription":"Deploy\n  app","builtin":false},{"name":"review","description":"Code review","builtin":false},{"name":"deploy","description":"dup desc","builtin":false},{"name":"","description":"empty","builtin":false}]}}}`)
@@ -872,6 +891,59 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 		}
 		if !reflect.DeepEqual(activities, want) {
 			t.Fatalf("yolo activities = %+v, want %+v", activities, want)
+		}
+	})
+}
+
+func TestClaudeUsage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	t.Run("parses five_hour, seven_day, and model-scoped limits skipping unrelated frames", func(t *testing.T) {
+		got := claudeUsage(ctx, fakeClaude(t, "usage"))
+		t5h, _ := time.Parse(time.RFC3339, "2026-12-22T20:00:00Z")
+		t7d, _ := time.Parse(time.RFC3339, "2026-12-28T00:00:00Z")
+		want := ProviderUsage{
+			Provider: "claude",
+			Plan:     "max",
+			Groups: []UsageGroup{
+				{
+					Windows: []UsageWindow{
+						{Label: "5h", UsedPercent: 21.5, ResetsAt: t5h},
+						{Label: "weekly", UsedPercent: 64, ResetsAt: t7d},
+					},
+				},
+				{
+					Name: "opus",
+					Windows: []UsageWindow{
+						{Label: "weekly", UsedPercent: 12.5, ResetsAt: t7d},
+					},
+				},
+			},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("usage = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("handles rate_limits_available false as non-fatal note", func(t *testing.T) {
+		got := claudeUsage(ctx, fakeClaude(t, "usage-unavailable"))
+		if got.Err != "" || got.Plan != "pro" || got.Note == "" || len(got.Groups) != 0 {
+			t.Fatalf("usage-unavailable = %+v", got)
+		}
+	})
+
+	t.Run("handles unsupported get_usage control_response as non-fatal note", func(t *testing.T) {
+		got := claudeUsage(ctx, fakeClaude(t, "usage-error"))
+		if got.Err != "" || !strings.Contains(got.Note, "get_usage unsupported") || len(got.Groups) != 0 {
+			t.Fatalf("usage-error = %+v", got)
+		}
+	})
+
+	t.Run("reports auth error when not on Claude subscription", func(t *testing.T) {
+		got := claudeUsage(ctx, fakeClaude(t, "api-key"))
+		if !strings.Contains(got.Err, "without a Claude subscription") {
+			t.Fatalf("api-key usage = %+v", got)
 		}
 	})
 }

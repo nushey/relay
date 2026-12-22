@@ -69,9 +69,9 @@ Release binaries are published automatically on `v*` tags via GitHub Actions. On
 Open any project directory and run:
 
 ```sh
-relay                # start with the first available CLI
+relay                # start with saved /default, or the first available CLI (codex → claude → agy)
 relay CLI/model      # start with a specific orchestrator target (e.g. relay codex/gpt-6.3-astra)
-relay resume         # reopen a saved session for the current project
+relay resume         # reopen a saved session for the current project (arrow-key picker in TUI)
 ```
 
 ## Commands
@@ -80,13 +80,17 @@ relay resume         # reopen a saved session for the current project
 | --- | --- |
 | `/models` | List discovered `CLI/model` targets across authenticated harnesses. |
 | `/model [CLI/model]` | Switch the active orchestrator (accepts a bare model name when unambiguous). With no argument, opens the same model picker as **`F2`**; without an interactive terminal, prints the current orchestrator. |
-| `/default plan\|implement\|review\|* CLI/model` | Set a flat global default target for a role or fallback (`*`). Pass `-` to remove a default. With no arguments, lists configured defaults. |
+| `/default [CLI/model\|-]` | View, set, or clear (`-`) the global startup orchestrator model saved in `defaults.json` without switching the active conversation. With no argument in TUI mode, opens a filterable picker marking the current default and offering a clear option. |
+| `/new` | Start a fresh conversation on the active model, clearing transcript, live activity, job bar, and session permission grants while keeping saved sessions on disk. |
+| `/clear` | Alias for `/new`. |
+| `/resume` | Open the saved-session picker for the current directory (arrow-key filterable picker in TUI, numbered selection in non-TTY) and switch to the selected session, resuming its native CLI thread when available. |
 | `/mode [ask\|auto\|yolo]` | Show or change the permission mode for the orchestrator and later subagents, keeping the conversation. See [Permissions](#permissions). |
 | `/skill [filter]` | Open a filterable picker for skills preloaded from the active CLI at startup and insert `/<skill> ` into the draft (or list/filter skills in non-TTY mode). Prompts starting with an active `/<skill>` pass through to chat. For Antigravity (`agy`), the list includes all commands advertised in `available_commands_update` because the ACP payload does not separate built-in commands from skills. |
 | `/jobs` | List delegated jobs with ID, target, state, observed model, and result/error. |
 | `/diff [id]` | Show current Git status/diff plus changes during the last turn, or changes recorded for delegation `id`. |
 | `/retry` | When the **orchestrator** is paused on quota, resend the pending input on the same thread (or use `/model CLI/model` to continue on a new thread). |
 | `/retry CLI/model` | When a **subagent** is paused on quota, continue it on a new thread with the short handoff summary. |
+| `/usage` | Query authenticated providers in parallel over CLI/protocol interfaces and show normalized short-window and weekly limits with reset times inline. |
 | `/help` | Show the command summary. |
 | `/exit` | Quit Relay. |
 
@@ -119,8 +123,8 @@ Cancelling stops the orchestrator or subagent and the commands it started. Files
 
 Relay exposes a session-scoped internal MCP server over stdio (`relay mcp`) with four tools: `list_models`, `delegate`, `agent_status`, and `agent_result`.
 
-1. Ask in chat to delegate (optionally naming a target model) or let the orchestrator choose from `list_models` and `/default`.
-2. Target resolution follows: explicit chat request > flat global `/default <role|*>` > orchestrator choice. If an explicitly requested model is unavailable, Relay reports an error without silent substitution.
+1. Ask in chat to delegate (optionally naming a target model) or let the orchestrator choose from `list_models`.
+2. Target resolution follows: explicit chat request > orchestrator choice. If an explicitly requested model is unavailable, Relay reports an error without silent substitution.
 3. The orchestrator calls `delegate` and ends its turn. Relay records `baseHead`, runs the subagent as a single turn in the shared working tree, computes the diff against `baseHead` (`git status --short`, `git log --oneline <baseHead>..HEAD`, `git diff <baseHead>`), and returns the job ID and status to the orchestrator.
 4. The orchestrator reads `agent_result` and reports the plain-text outcome or asks you when a decision is needed.
 
@@ -160,8 +164,8 @@ Limits in `ask`:
 
 ## Sessions, Quota Pauses, and Handoffs
 
-- **Persistence:** Conversations, job records, and diffs are saved outside the project in `%APPDATA%\relay` (Windows) or `$XDG_CONFIG_HOME/relay` / `~/.config/relay` (Linux). Global defaults and the permission mode live in `defaults.json` and `mode.json` in that same directory.
-- **Resume:** `relay resume` reloads a project's session history. If any job was saved in the `running` state, Relay marks it `interrupted` and prints a one-line non-blocking warning so you can check `git status`. An unreadable session file is skipped with a warning and left untouched.
+- **Persistence:** Conversations, job records, and diffs are saved outside the project in `%APPDATA%\relay` (Windows) or `$XDG_CONFIG_HOME/relay` / `~/.config/relay` (Linux). The saved startup default model and the permission mode live in `defaults.json` and `mode.json` in that same directory.
+- **Resume:** `relay resume` and in-session `/resume` list saved sessions for the current directory (newest first) using an arrow-key filterable picker in TUI mode or numbered selection in non-TTY mode. If any job was saved in the `running` state, Relay marks it `interrupted` and prints a one-line non-blocking warning so you can check `git status`. An unreadable session file is skipped with a warning and left untouched.
 - **Quota pauses:** If the orchestrator or a subagent hits a quota limit, Relay stops without switching providers silently and keeps the pending input/task. Resume with `/retry` (or `/model CLI/model`) for the orchestrator, or `/retry CLI/model` for a subagent.
 - **Handoffs:** Switching orchestrators with `/model` or retrying a paused subagent passes a short (~25-line) plain summary of recent goals, recent delegation outcomes, and `git status --short`. Relay does **not** perform automated regex secret redaction—avoid pasting secrets or credentials into chat.
 

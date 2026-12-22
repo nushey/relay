@@ -201,8 +201,12 @@ func (m *model) statusBadge() (string, string) {
 		return "▲ Permission", styleAmberBold.Render("▲ Permission")
 	case m.kind() == Confirm:
 		return "▲ Confirmation", styleAmberBold.Render("▲ Confirmation")
+	case m.selecting():
+		return "● Select", styleBrand.Render("● Select")
 	case m.picking:
 		return "● Select model", styleBrand.Render("● Select model")
+	case m.pickingDefault:
+		return "● Default model", styleBrand.Render("● Default model")
 	case m.pickingSkill:
 		return "● Select skill", styleBrand.Render("● Select skill")
 	case m.question():
@@ -300,47 +304,48 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 		}
 		return frameBox(title, rows, width, styleBorderAmber, styleAmberBold), hints, 0, -1
 
+	case m.selecting():
+		matches := m.selectMatches()
+		promptTitle := strings.TrimSpace(m.questions[0].prompt.Text)
+		if promptTitle == "" {
+			promptTitle = "Select"
+		}
+		title := fmt.Sprintf("%s (%d/%d)", promptTitle, min(m.selection+1, len(matches)), len(matches))
+		items := make([]pickerItem, len(matches))
+		for i, opt := range matches {
+			tag := ""
+			if opt.Active {
+				tag = "active"
+			}
+			items[i] = pickerItem{label: opt.Label, tag: tag}
+		}
+		return m.renderOptionPicker(title, items, "No matching options", width, height, innerWidth, framed)
+
 	case m.picking:
-		hints := "Type to filter · ↑/↓ Navigate · Enter Select · Esc Cancel"
 		matches := m.matches()
 		title := fmt.Sprintf("Switch model (%d/%d)", min(m.selection+1, len(matches)), len(matches))
-		limit := min(6, max(1, height/3))
-		start := 0
-		if m.selection >= limit {
-			start = m.selection - limit + 1
-		}
-		filter, _, column := wrapInput(m.filter.text, m.filter.pos, max(1, innerWidth-9))
-		rows := []string{styleDim.Render("Filter ") + styleBright.Render(filter[0])}
-		if len(matches) == 0 {
-			rows = append(rows, styleMuted.Render(clip("No matching models", innerWidth)))
-		}
-		for i := start; i < min(len(matches), start+limit); i++ {
-			item := matches[i]
-			active := item == m.status.Target
-			prefix := "  "
-			itemStyle := stylePrimary
-			if i == m.selection {
-				prefix = "› "
-				itemStyle = stylePickerActive
-			}
+		items := make([]pickerItem, len(matches))
+		for i, item := range matches {
 			tag := ""
-			maxItem := max(1, innerWidth-2)
-			if active && innerWidth >= cells(item)+10 {
+			if item == m.status.Target {
 				tag = "active"
-				maxItem = max(1, innerWidth-2-len(tag)-2)
 			}
-			shown := clip(item, maxItem)
-			line := itemStyle.Render(prefix + shown)
-			if tag != "" {
-				gap := max(1, innerWidth-2-cells(shown)-len(tag))
-				line += strings.Repeat(" ", gap) + styleDim.Render(tag)
+			items[i] = pickerItem{label: item, tag: tag}
+		}
+		return m.renderOptionPicker(title, items, "No matching models", width, height, innerWidth, framed)
+
+	case m.pickingDefault:
+		matches := m.defaultMatches()
+		title := fmt.Sprintf("Default model (%d/%d)", min(m.selection+1, len(matches)), len(matches))
+		items := make([]pickerItem, len(matches))
+		for i, item := range matches {
+			tag := ""
+			if item.value != "-" && item.value == m.status.DefaultTarget {
+				tag = "default"
 			}
-			rows = append(rows, line)
+			items[i] = pickerItem{label: item.label, tag: tag}
 		}
-		if !framed {
-			return rows, hints, min(width-1, 7+column), 0
-		}
-		return frameBox(title, rows, width, styleBorderLime, styleBrand), hints, min(width-2, 9+column), 1
+		return m.renderOptionPicker(title, items, "No matching models", width, height, innerWidth, framed)
 
 	case m.pickingSkill:
 		hints := "Type to filter · ↑/↓ Navigate · Enter Insert · Esc Cancel"
@@ -479,6 +484,52 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 		out := append(popup, box...)
 		return out, hints, min(width-2, 4+curCol), len(popup) + 1 + len(promptRows) + (curRow - start)
 	}
+}
+
+type pickerItem struct {
+	label string
+	tag   string
+}
+
+func (m *model) renderOptionPicker(title string, items []pickerItem, emptyText string, width, height, innerWidth int, framed bool) ([]string, string, int, int) {
+	hints := "Type to filter · ↑/↓ Navigate · Enter Select · Esc Cancel"
+	limit := min(6, max(1, height/3))
+	start := 0
+	if m.selection >= limit {
+		start = m.selection - limit + 1
+	}
+	filter, _, column := wrapInput(m.filter.text, m.filter.pos, max(1, innerWidth-9))
+	rows := []string{styleDim.Render("Filter ") + styleBright.Render(filter[0])}
+	if len(items) == 0 {
+		rows = append(rows, styleMuted.Render(clip(emptyText, innerWidth)))
+	}
+	for i := start; i < min(len(items), start+limit); i++ {
+		item := items[i]
+		prefix := "  "
+		itemStyle := stylePrimary
+		if i == m.selection {
+			prefix = "› "
+			itemStyle = stylePickerActive
+		}
+		tag := item.tag
+		maxItem := max(1, innerWidth-2)
+		if tag != "" && innerWidth >= cells(item.label)+len(tag)+4 {
+			maxItem = max(1, innerWidth-2-len(tag)-2)
+		} else {
+			tag = ""
+		}
+		shown := clip(item.label, maxItem)
+		line := itemStyle.Render(prefix + shown)
+		if tag != "" {
+			gap := max(1, innerWidth-2-cells(shown)-len(tag))
+			line += strings.Repeat(" ", gap) + styleDim.Render(tag)
+		}
+		rows = append(rows, line)
+	}
+	if !framed {
+		return rows, hints, min(width-1, 7+column), 0
+	}
+	return frameBox(title, rows, width, styleBorderLime, styleBrand), hints, min(width-2, 9+column), 1
 }
 
 func (m *model) editorBodyWidth() int {

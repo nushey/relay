@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/session"
@@ -25,7 +26,7 @@ func TestEndOfInputCancelsPrompts(t *testing.T) {
 	if got := readInput(input, tui.Question); got != "choice" {
 		t.Fatal(got)
 	}
-	for _, kind := range []tui.Kind{tui.Question, tui.Permission, tui.Confirm} {
+	for _, kind := range []tui.Kind{tui.Question, tui.Permission, tui.Confirm, tui.Select} {
 		if got := readInput(input, kind); got != "" {
 			t.Fatalf("EOF for %v returned %q", kind, got)
 		}
@@ -240,31 +241,440 @@ func tempStore(t *testing.T, repository bool) *session.Store {
 	return store
 }
 
-func TestDefaultCommandFlatKeysOnly(t *testing.T) {
+func TestDefaultCommandSaveAndClearWithoutSwitching(t *testing.T) {
 	store := tempStore(t, false)
-	a := fakeApp(t, store, session.History{}, nil, nil)
+	a := fakeApp(t, store, session.History{NativeID: "keep-thread"}, nil, nil)
+	origAgent := a.agent
 	var output strings.Builder
-	a.ui = captureUI(&output)
-	for _, bad := range []string{"/default role:review fake/m", "/default level:high fake/m", "/default role:review+high fake/m"} {
+	var statuses []tui.Status
+	a.ui = tui.UI{
+		Emit:   captureUI(&output).Emit,
+		Status: func(s tui.Status) { statuses = append(statuses, s) },
+	}
+
+	if handled, err := a.command(t.Context(), "/default"); !handled || err != nil {
+		t.Fatalf("/default = %v, %v", handled, err)
+	}
+	if !strings.Contains(output.String(), "No default model configured.") {
+		t.Fatalf("unexpected empty /default output: %q", output.String())
+	}
+
+	for _, bad := range []string{"/default review x", "/default role:review fake/m", "/default * fake/m", "/default missing/model"} {
 		if handled, err := a.command(t.Context(), bad); !handled || err == nil {
 			t.Fatalf("%q should be rejected, got handled=%v err=%v", bad, handled, err)
 		}
 	}
-	if handled, err := a.command(t.Context(), "/default review x"); !handled || err != nil {
-		t.Fatalf("/default review x failed: %v %v", handled, err)
+
+	output.Reset()
+	if handled, err := a.command(t.Context(), "/default x"); !handled || err != nil {
+		t.Fatalf("/default x failed: %v %v", handled, err)
 	}
-	if a.coord.Defaults["review"] != "alt/x" {
-		t.Fatalf("Defaults = %v", a.coord.Defaults)
+	if saved, err := store.DefaultModel(); err != nil || saved != "alt/x" {
+		t.Fatalf("saved default = %q, err=%v", saved, err)
 	}
-	if handled, err := a.command(t.Context(), "/default review -"); !handled || err != nil {
+	if a.defaultTarget != "alt/x" || statuses[len(statuses)-1].DefaultTarget != "alt/x" {
+		t.Fatalf("status defaultTarget = %q / %+v", a.defaultTarget, statuses)
+	}
+	if a.history.Harness != "fake" || a.history.Model != "m" || a.history.NativeID != "keep-thread" || a.agent != origAgent || !origAgent.Alive() {
+		t.Fatalf("/default must not switch active conversation: agent=%p history=%+v", a.agent, a.history)
+	}
+
+	output.Reset()
+	if handled, err := a.command(t.Context(), "/default"); !handled || err != nil {
+		t.Fatalf("/default = %v, %v", handled, err)
+	}
+	if !strings.Contains(output.String(), "Default · alt/x") {
+		t.Fatalf("unexpected set /default output: %q", output.String())
+	}
+
+	output.Reset()
+	if handled, err := a.command(t.Context(), "/default -"); !handled || err != nil {
 		t.Fatalf("clear default failed: %v %v", handled, err)
 	}
-	if _, ok := a.coord.Defaults["review"]; ok {
-		t.Fatalf("default not cleared: %v", a.coord.Defaults)
+	if saved, err := store.DefaultModel(); err != nil || saved != "" {
+		t.Fatalf("default not cleared: %q err=%v", saved, err)
 	}
+	if a.defaultTarget != "" || statuses[len(statuses)-1].DefaultTarget != "" {
+		t.Fatalf("status defaultTarget not cleared: %q / %+v", a.defaultTarget, statuses)
+	}
+	if !strings.Contains(output.String(), "Default model cleared.") {
+		t.Fatalf("unexpected clear output: %q", output.String())
+	}
+
 	for _, removed := range []string{"/resources", "/prefer * fake/m", "/once fake/m", "/recover abc", "/agent fake/m"} {
 		if handled, err := a.command(t.Context(), removed); !handled || err == nil || !strings.Contains(err.Error(), "unknown command") {
 			t.Fatalf("removed command %q = %v, %v", removed, handled, err)
+		}
+	}
+}
+
+func TestStartupDefaultResolution(t *testing.T) {
+	newApp := func(t *testing.T, store *session.Store, models map[string][]string, out *strings.Builder) *app {
+		t.Helper()
+		return &app{
+			store: store,
+			coord: session.New(models),
+			ui:    captureUI(out),
+		}
+	}
+
+	t.Run("uses saved default", func(t *testing.T) {
+		store := tempStore(t, false)
+		if err := store.SaveDefaultModel("claude/sonnet"); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		a := newApp(t, store, map[string][]string{"codex": {"gpt"}, "claude": {"sonnet"}}, &out)
+		a.resolveStartupTarget("")
+		if a.history.Harness != "claude" || a.history.Model != "sonnet" || a.defaultTarget != "claude/sonnet" || out.Len() != 0 {
+			t.Fatalf("got harness=%q model=%q default=%q out=%q", a.history.Harness, a.history.Model, a.defaultTarget, out.String())
+		}
+	})
+
+	t.Run("explicit arg overrides default", func(t *testing.T) {
+		store := tempStore(t, false)
+		if err := store.SaveDefaultModel("claude/sonnet"); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		a := newApp(t, store, map[string][]string{"codex": {"gpt"}, "claude": {"sonnet"}, "agy": {"flash"}}, &out)
+		a.resolveStartupTarget("agy/flash")
+		if a.history.Harness != "agy" || a.history.Model != "flash" || a.defaultTarget != "claude/sonnet" {
+			t.Fatalf("got harness=%q model=%q default=%q", a.history.Harness, a.history.Model, a.defaultTarget)
+		}
+	})
+
+	t.Run("unavailable default warns and falls back", func(t *testing.T) {
+		store := tempStore(t, false)
+		if err := store.SaveDefaultModel("claude/removed"); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		a := newApp(t, store, map[string][]string{"agy": {"flash"}, "codex": {"gpt"}}, &out)
+		a.resolveStartupTarget("")
+		if a.history.Harness != "codex" || a.history.Model != "" {
+			t.Fatalf("expected fallback to codex, got %q/%q", a.history.Harness, a.history.Model)
+		}
+		if !strings.Contains(out.String(), "Warning: default model claude/removed unavailable") {
+			t.Fatalf("expected unavailable warning, got %q", out.String())
+		}
+	})
+
+	t.Run("corrupt defaults.json warns and falls back", func(t *testing.T) {
+		store := tempStore(t, false)
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "relay", "defaults.json"), []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		a := newApp(t, store, map[string][]string{"claude": {"sonnet"}}, &out)
+		a.resolveStartupTarget("")
+		if a.history.Harness != "claude" || a.defaultTarget != "" {
+			t.Fatalf("got harness=%q default=%q", a.history.Harness, a.defaultTarget)
+		}
+		if !strings.Contains(out.String(), "Warning: could not read saved default model") {
+			t.Fatalf("expected corrupt warning, got %q", out.String())
+		}
+	})
+
+	t.Run("legacy role-map defaults.json treated as unset", func(t *testing.T) {
+		store := tempStore(t, false)
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "relay", "defaults.json"), []byte(`{"review":"alt/x","*":"codex/gpt"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		a := newApp(t, store, map[string][]string{"codex": {"gpt"}, "claude": {"sonnet"}}, &out)
+		a.resolveStartupTarget("")
+		if a.history.Harness != "codex" || a.defaultTarget != "" || out.Len() != 0 {
+			t.Fatalf("got harness=%q default=%q out=%q", a.history.Harness, a.defaultTarget, out.String())
+		}
+	})
+
+	t.Run("resumed session keeps its own target", func(t *testing.T) {
+		store := tempStore(t, false)
+		if err := store.SaveDefaultModel("claude/sonnet"); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		a := newApp(t, store, map[string][]string{"codex": {"gpt"}, "claude": {"sonnet"}}, &out)
+		a.history = session.History{ID: "saved-1", Harness: "codex", Model: "gpt"}
+		a.resolveStartupTarget("")
+		if a.history.Harness != "codex" || a.history.Model != "gpt" || out.Len() != 0 {
+			t.Fatalf("resumed target overwritten: %+v out=%q", a.history, out.String())
+		}
+	})
+}
+
+func TestNewAndClearResetSession(t *testing.T) {
+	for _, cmd := range []string{"/new", "/clear"} {
+		t.Run(cmd, func(t *testing.T) {
+			store := tempStore(t, false)
+			a := fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
+				return "old reply", nil
+			}, nil)
+			a.options.Mode = harness.ModeAuto
+			a.defaultTarget = "alt/x"
+			a.skills = map[string][]harness.Skill{"fake": {{Name: "review", Description: "Review"}}}
+			a.grants = map[string]bool{"go test": true}
+			a.edits = true
+			a.jobActivity = map[string][]tui.JobActivity{"j1": {{ID: "a1", Label: "work", Done: true}}}
+			a.job = "j1"
+			a.coord.Handoff = "old handoff"
+			a.coord.Principal = &session.Pause{Input: "paused"}
+			a.history.Jobs = []session.Job{{ID: "j1", Harness: "fake", Model: "m", State: session.StateCompleted}}
+			a.history.Entries = []session.Entry{{Role: session.RoleUser, Text: "old msg"}}
+			if err := store.Save(&a.history); err != nil {
+				t.Fatal(err)
+			}
+			prevID := a.history.ID
+			oldAgent := a.agent
+
+			var cleared int
+			var output strings.Builder
+			var lastJobs []tui.JobView
+			var lastSkills []tui.Skill
+			var status tui.Status
+			a.ui = tui.UI{
+				Emit:   captureUI(&output).Emit,
+				Reset:  func() { cleared++ },
+				Jobs:   func(jobs []tui.JobView) { lastJobs = jobs },
+				Skills: func(skills []tui.Skill) { lastSkills = skills },
+				Status: func(s tui.Status) { status = s },
+			}
+			var opened []string
+			a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
+				opened = append(opened, name+"/"+model+":"+resume)
+				return &fakeAgent{id: "fresh-thread", model: model}, nil
+			}
+
+			handled, err := a.command(t.Context(), cmd)
+			if !handled || err != nil {
+				t.Fatalf("%s = %v, %v", cmd, handled, err)
+			}
+			if !oldAgent.(*fakeAgent).dead {
+				t.Fatal("previous agent was not closed")
+			}
+			if cleared != 1 || len(lastJobs) != 0 {
+				t.Fatalf("cleared=%d lastJobs=%+v", cleared, lastJobs)
+			}
+			if !slices.Equal(opened, []string{"fake/m:"}) {
+				t.Fatalf("opened = %v, want [fake/m:]", opened)
+			}
+			if a.history.ID != "" || len(a.history.Entries) != 0 || len(a.history.Jobs) != 0 || a.history.NativeID != "fresh-thread" {
+				t.Fatalf("history not reset: %+v", a.history)
+			}
+			if a.grants != nil || a.edits || a.jobActivity != nil || a.job != "" {
+				t.Fatalf("session state not cleared: grants=%v edits=%v activity=%v job=%q", a.grants, a.edits, a.jobActivity, a.job)
+			}
+			if a.coord.Principal != nil || a.coord.Paused != nil || a.coord.Handoff != "" {
+				t.Fatalf("coordinator not reset: principal=%v paused=%v handoff=%q", a.coord.Principal, a.coord.Paused, a.coord.Handoff)
+			}
+			if a.options.Mode != harness.ModeAuto || a.defaultTarget != "alt/x" || status.Mode != "auto" || status.DefaultTarget != "alt/x" {
+				t.Fatalf("persistent state altered: mode=%s default=%s status=%+v", a.options.Mode, a.defaultTarget, status)
+			}
+			if !reflect.DeepEqual(lastSkills, []tui.Skill{{Name: "review", Description: "Review"}}) {
+				t.Fatalf("skills not preserved/published: %+v", lastSkills)
+			}
+			saved, _, err := store.List()
+			if err != nil || len(saved) != 1 || saved[0].ID != prevID || len(saved[0].Entries) != 1 {
+				t.Fatalf("disk history corrupted or blank session persisted: %+v err=%v", saved, err)
+			}
+		})
+	}
+
+	t.Run("open failure keeps reset session and suggests /model", func(t *testing.T) {
+		store := tempStore(t, false)
+		a := fakeApp(t, store, session.History{ID: "prev", Entries: []session.Entry{{Role: session.RoleUser, Text: "hi"}}}, nil, nil)
+		a.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+			return nil, errors.New("boom")
+		}
+		var output strings.Builder
+		a.ui = captureUI(&output)
+		if handled, err := a.command(t.Context(), "/new"); !handled || err != nil {
+			t.Fatalf("/new = %v, %v", handled, err)
+		}
+		if a.agent != nil || a.history.ID != "" || !strings.Contains(output.String(), "Use /model to start another thread.") {
+			t.Fatalf("agent=%v history=%+v out=%q", a.agent, a.history, output.String())
+		}
+	})
+}
+
+func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	var output strings.Builder
+	var cleared int
+	var lastJobs []tui.JobView
+	var prompts []tui.Prompt
+	var reply string
+	a.ui = tui.UI{
+		Emit:  captureUI(&output).Emit,
+		Reset: func() { cleared++ },
+		Jobs:  func(jobs []tui.JobView) { lastJobs = jobs },
+	}
+	a.ask = func(p tui.Prompt) string {
+		prompts = append(prompts, p)
+		return reply
+	}
+
+	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
+		t.Fatalf("empty /resume = %v, %v", handled, err)
+	}
+	if !strings.Contains(output.String(), "No saved sessions in this directory.") {
+		t.Fatalf("unexpected empty /resume output: %q", output.String())
+	}
+
+	s1 := session.History{
+		Harness:   "fake",
+		Model:     "m",
+		NativeID:  "native-1",
+		Entries:   []session.Entry{{Role: session.RoleUser, Text: "first session"}},
+		Jobs:      []session.Job{{ID: "j1", Harness: "fake", Model: "m", State: session.StateRunning}},
+		Principal: &session.Pause{Input: "paused turn"},
+	}
+	if err := store.Save(&s1); err != nil {
+		t.Fatal(err)
+	}
+	s2 := session.History{
+		Harness: "alt",
+		Model:   "x",
+		Entries: []session.Entry{{Role: session.RoleUser, Text: "no native id"}},
+		Jobs:    []session.Job{{ID: "j2", Harness: "alt", Model: "x", State: session.StateCompleted}},
+	}
+	if err := store.Save(&s2); err != nil {
+		t.Fatal(err)
+	}
+
+	a.history = s2
+	a.grants = map[string]bool{"go test": true}
+	a.jobActivity = map[string][]tui.JobActivity{"old": {{ID: "a", Label: "x", Done: true}}}
+	oldAgent := a.agent
+
+	output.Reset()
+	reply = ""
+	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
+		t.Fatalf("cancel /resume = %v, %v", handled, err)
+	}
+	if prompts[0].Kind != tui.Select || a.history.ID != s2.ID || oldAgent.(*fakeAgent).dead || cleared != 0 {
+		t.Fatalf("cancel altered state: prompts=%+v history=%s cleared=%d", prompts, a.history.ID, cleared)
+	}
+	activeFound := slices.ContainsFunc(prompts[0].Options, func(o tui.SelectOption) bool { return o.Value == s2.ID && o.Active })
+	if !activeFound {
+		t.Fatalf("active session not marked: %+v", prompts[0].Options)
+	}
+
+	output.Reset()
+	reply = "\x00bad"
+	if handled, err := a.command(t.Context(), "/resume"); !handled || err == nil || !strings.Contains(err.Error(), "invalid session") {
+		t.Fatalf("invalid /resume = %v, %v", handled, err)
+	}
+	if a.history.ID != s2.ID || oldAgent.(*fakeAgent).dead || cleared != 0 {
+		t.Fatalf("invalid /resume altered state: history=%s dead=%v cleared=%d", a.history.ID, oldAgent.(*fakeAgent).dead, cleared)
+	}
+
+	output.Reset()
+	reply = s2.ID
+	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
+		t.Fatalf("active /resume = %v, %v", handled, err)
+	}
+	if !strings.Contains(output.String(), "Session is already active.") || oldAgent.(*fakeAgent).dead || cleared != 0 {
+		t.Fatalf("active /resume tore down thread: out=%q dead=%v cleared=%d", output.String(), oldAgent.(*fakeAgent).dead, cleared)
+	}
+
+	var opened []string
+	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
+		opened = append(opened, name+"/"+model+":"+resume)
+		return &fakeAgent{id: resume, model: model}, nil
+	}
+	output.Reset()
+	reply = s1.ID
+	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
+		t.Fatalf("switch /resume = %v, %v", handled, err)
+	}
+	if !oldAgent.(*fakeAgent).dead || cleared != 1 || a.grants != nil || a.jobActivity != nil {
+		t.Fatalf("switch did not clean up: dead=%v cleared=%d grants=%v activity=%v", oldAgent.(*fakeAgent).dead, cleared, a.grants, a.jobActivity)
+	}
+	if !slices.Equal(opened, []string{"fake/m:native-1"}) {
+		t.Fatalf("opened = %v, want [fake/m:native-1]", opened)
+	}
+	if a.history.ID != s1.ID || a.history.Jobs[0].State != session.StateInterrupted || len(lastJobs) != 1 || lastJobs[0].State != "interrupted" {
+		t.Fatalf("selected history/jobs not restored properly: %+v lastJobs=%+v", a.history, lastJobs)
+	}
+	if !strings.Contains(output.String(), "first session") || !strings.Contains(output.String(), "marked 1 running job(s) as interrupted") || !strings.Contains(output.String(), principalPaused) {
+		t.Fatalf("missing expected resume output: %q", output.String())
+	}
+
+	output.Reset()
+	reply = s2.ID
+	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
+		t.Fatalf("missing NativeID /resume = %v, %v", handled, err)
+	}
+	if a.agent != nil || a.history.ID != s2.ID || !strings.Contains(output.String(), "No recoverable native session ID") || !strings.Contains(output.String(), "no native id") {
+		t.Fatalf("missing NativeID fallback wrong: agent=%v history=%s out=%q", a.agent, a.history.ID, output.String())
+	}
+
+	s3 := session.History{
+		Harness:  "fake",
+		Model:    "m",
+		NativeID: "missing-native",
+		Entries:  []session.Entry{{Role: session.RoleUser, Text: "failed native resume"}},
+	}
+	if err := store.Save(&s3); err != nil {
+		t.Fatal(err)
+	}
+	a.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+		return nil, harness.ErrSessionNotFound
+	}
+	output.Reset()
+	reply = s3.ID
+	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
+		t.Fatalf("failed resume /resume = %v, %v", handled, err)
+	}
+	if a.agent != nil || a.history.ID != s3.ID || !strings.Contains(output.String(), "Use /model to start another thread.") || !strings.Contains(output.String(), "failed native resume") {
+		t.Fatalf("failed resume fallback wrong: agent=%v history=%s out=%q", a.agent, a.history.ID, output.String())
+	}
+}
+
+func TestAskPlainSelect(t *testing.T) {
+	prompt := tui.Prompt{
+		Kind: tui.Select,
+		Text: "Resume session",
+		Options: []tui.SelectOption{
+			{Label: "first", Value: "id-1"},
+			{Label: "second", Value: "id-2", Active: true},
+		},
+	}
+	cases := []struct {
+		in      string
+		want    string
+		invalid bool
+	}{
+		{in: "2\n", want: "id-2"},
+		{in: "0\n", invalid: true},
+		{in: "3\n", invalid: true},
+		{in: "abc\n", invalid: true},
+		{in: "\n", want: ""},
+		{in: "", want: ""},
+	}
+	for _, tc := range cases {
+		var out strings.Builder
+		got := askPlain(prompt, bufio.NewScanner(strings.NewReader(tc.in)), &out)
+		if tc.invalid {
+			if got == "" || got == "id-1" || got == "id-2" {
+				t.Fatalf("askPlain(%q) = %q, want non-empty invalid sentinel", tc.in, got)
+			}
+		} else if got != tc.want {
+			t.Fatalf("askPlain(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if !strings.Contains(out.String(), "1  first\n2  second · active\nResume session: ") {
+			t.Fatalf("unexpected plain select output: %q", out.String())
 		}
 	}
 }
@@ -1539,4 +1949,154 @@ func TestSkillCommandPublishesLateLiveSkills(t *testing.T) {
 	if !reflect.DeepEqual(published[len(published)-1], wantDeploy) {
 		t.Fatalf("expected chat() to publish late skills after turn, got %+v", published)
 	}
+}
+
+func TestUsageCommand(t *testing.T) {
+	t.Run("no authenticated providers", func(t *testing.T) {
+		var out strings.Builder
+		a := &app{ui: captureUI(&out)}
+		if handled, err := a.command(t.Context(), "/usage"); !handled || err != nil {
+			t.Fatalf("/usage = %v, %v", handled, err)
+		}
+		if !strings.Contains(out.String(), "No authenticated providers available.") {
+			t.Fatalf("unexpected output: %q", out.String())
+		}
+
+		out.Reset()
+		a.coord = session.New(map[string][]string{"empty": {}})
+		if handled, err := a.command(t.Context(), "/usage"); !handled || err != nil {
+			t.Fatalf("/usage empty = %v, %v", handled, err)
+		}
+		if !strings.Contains(out.String(), "No authenticated providers available.") {
+			t.Fatalf("unexpected empty-models output: %q", out.String())
+		}
+	})
+
+	t.Run("formats groups plan percentages reset times errors and notes", func(t *testing.T) {
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.Local)
+		sameDay := time.Date(2026, 12, 22, 17, 30, 0, 0, time.Local)
+		otherDay := time.Date(2026, 12, 27, 9, 15, 0, 0, time.Local)
+
+		got := formatUsage([]harness.ProviderUsage{
+			{
+				Provider: "codex",
+				Plan:     "plus",
+				Groups: []harness.UsageGroup{
+					{
+						Windows: []harness.UsageWindow{
+							{Label: "5h", UsedPercent: 16.4, ResetsAt: sameDay},
+							{Label: "weekly", UsedPercent: 42, ResetsAt: otherDay},
+						},
+					},
+				},
+			},
+			{
+				Provider: "claude",
+				Plan:     "pro",
+				Note:     "rate limits unavailable in this CLI version",
+			},
+			{
+				Provider: "agy",
+				Groups: []harness.UsageGroup{
+					{
+						Name: "Gemini Models",
+						Windows: []harness.UsageWindow{
+							{Label: "5h", UsedPercent: 25, ResetsAt: sameDay},
+						},
+					},
+					{
+						Name: "Claude and GPT models",
+						Windows: []harness.UsageWindow{
+							{Label: "5h", UsedPercent: 0},
+						},
+					},
+				},
+			},
+			{
+				Provider: "broken",
+				Err:      "connection timed out",
+			},
+		}, now)
+
+		want := strings.Join([]string{
+			"codex (plus)\n  5h: 16% used (84% left) · resets 17:30\n  weekly: 42% used (58% left) · resets Dec 27 09:15",
+			"claude (pro)\n  rate limits unavailable in this CLI version",
+			"agy\n  Gemini Models\n    5h: 25% used (75% left) · resets 17:30\n  Claude and GPT models\n    5h: 0% used (100% left)",
+			"broken\n  error: connection timed out",
+		}, "\n\n")
+		if got != want {
+			t.Fatalf("formatUsage mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("queries available providers and sets work state", func(t *testing.T) {
+		var out strings.Builder
+		var works []tui.Work
+		var gotNames []string
+		a := &app{
+			coord: session.New(map[string][]string{"codex": {"gpt"}, "claude": {"sonnet"}, "empty": {}}),
+			ui: tui.UI{
+				Emit: captureUI(&out).Emit,
+				Work: func(w tui.Work) { works = append(works, w) },
+			},
+			usage: func(ctx context.Context, names []string) []harness.ProviderUsage {
+				gotNames = slices.Clone(names)
+				return []harness.ProviderUsage{
+					{
+						Provider: "codex",
+						Plan:     "plus",
+						Groups: []harness.UsageGroup{
+							{Windows: []harness.UsageWindow{{Label: "5h", UsedPercent: 10}}},
+						},
+					},
+					{
+						Provider: "claude",
+						Err:      "timeout",
+					},
+				}
+			},
+		}
+		if handled, err := a.command(t.Context(), "/usage"); !handled || err != nil {
+			t.Fatalf("/usage = %v, %v", handled, err)
+		}
+		if !slices.Equal(gotNames, []string{"claude", "codex"}) {
+			t.Fatalf("queried providers = %v, want [claude codex]", gotNames)
+		}
+		if len(works) != 2 || works[0].Agent != "Usage" || works[0].Cancel == nil || works[1].Agent != "" {
+			t.Fatalf("unexpected work lifecycle: %+v", works)
+		}
+		if !strings.Contains(out.String(), "codex (plus)") || !strings.Contains(out.String(), "5h: 10% used (90% left)") || !strings.Contains(out.String(), "claude\n  error: timeout") {
+			t.Fatalf("unexpected output:\n%s", out.String())
+		}
+	})
+
+	t.Run("cancel via Work.Cancel", func(t *testing.T) {
+		var out strings.Builder
+		var works []tui.Work
+		a := &app{
+			coord: session.New(map[string][]string{"codex": {"gpt"}}),
+			ui: tui.UI{
+				Emit: captureUI(&out).Emit,
+				Work: func(w tui.Work) {
+					works = append(works, w)
+					if w.Cancel != nil {
+						w.Cancel()
+					}
+				},
+			},
+			usage: func(ctx context.Context, names []string) []harness.ProviderUsage {
+				<-ctx.Done()
+				return []harness.ProviderUsage{{Provider: "codex", Err: ctx.Err().Error()}}
+			},
+		}
+		if handled, err := a.command(t.Context(), "/usage"); !handled || err != nil {
+			t.Fatalf("/usage cancel = %v, %v", handled, err)
+		}
+		if len(works) != 2 || works[1].Cancel != nil {
+			t.Fatalf("work not cleared after cancel: %+v", works)
+		}
+		if strings.TrimSpace(out.String()) != "Usage check cancelled." {
+			t.Fatalf("unexpected cancel output: %q", out.String())
+		}
+	})
 }

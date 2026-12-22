@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -20,40 +19,42 @@ import (
 	"github.com/nushey/relay/internal/tui"
 )
 
-const instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. Set automatic=true and optional role (plan, implement, review) when you choose the model. Honor a user-specified destination exactly with automatic=false. Never launch background work. Queue at most one delegation per turn. When queued, end the turn immediately without editing, polling, or executing further tools. Relay runs it and returns its ID and state in this thread; read agent_result and report the outcome or ask the user when a decision or approval is needed.\n\n"
+const instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. Choose harness and model from list_models, or honor a user-specified target exactly. Never launch background work. Queue at most one delegation per turn. When queued, end the turn immediately without editing, polling, or executing further tools. Relay runs it and returns its ID and state in this thread; read agent_result and report the outcome or ask the user when a decision or approval is needed.\n\n"
 
 const principalPaused = "Orchestrator paused on quota. Use /retry to resend the pending input on the same thread, or /model CLI/model to continue on a new thread."
 const turnCancelled = "Turn cancelled."
 const delegatePaused = "Delegation paused on quota. Choose a target with /retry CLI/model."
 
 type app struct {
-	ask          func(tui.Prompt) string
-	ui           tui.UI
-	repo         string
-	branch       string
-	store        *session.Store
-	history      session.History
-	coord        *session.Coordinator
-	skills       map[string][]harness.Skill
-	agent        harness.Agent
-	agentMode    harness.Mode
-	activeWorker harness.Agent
-	fresh        bool
-	unproven     bool
-	turn         context.Context
-	liveModeMu   sync.Mutex
-	stateMu      sync.Mutex
-	inTurn       bool
-	pendingMode  harness.Mode
-	workMu       sync.Mutex
-	work         tui.Work
-	job          string
-	jobActivity  map[string][]tui.JobActivity
-	grants       map[string]bool
-	edits        bool
-	options      harness.Options
-	principal    func(context.Context, string, string, string) (harness.Agent, error)
-	subagent     func(context.Context, string, string, string) (harness.Agent, error)
+	ask           func(tui.Prompt) string
+	ui            tui.UI
+	repo          string
+	branch        string
+	store         *session.Store
+	history       session.History
+	coord         *session.Coordinator
+	skills        map[string][]harness.Skill
+	agent         harness.Agent
+	agentMode     harness.Mode
+	activeWorker  harness.Agent
+	fresh         bool
+	unproven      bool
+	turn          context.Context
+	liveModeMu    sync.Mutex
+	stateMu       sync.Mutex
+	inTurn        bool
+	pendingMode   harness.Mode
+	workMu        sync.Mutex
+	work          tui.Work
+	job           string
+	jobActivity   map[string][]tui.JobActivity
+	grants        map[string]bool
+	edits         bool
+	options       harness.Options
+	defaultTarget string
+	principal     func(context.Context, string, string, string) (harness.Agent, error)
+	subagent      func(context.Context, string, string, string) (harness.Agent, error)
+	usage         func(context.Context, []string) []harness.ProviderUsage
 }
 
 func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
@@ -87,23 +88,23 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 			}
 			return errors.New("no saved sessions in this project")
 		}
-		for i, h := range sessions {
-			a.system(fmt.Sprintf("%d  %s · %s · %d messages", i+1, h.Updated.Local().Format("2006-01-02 15:04"), formatTarget(h.Harness, h.Model, h.Observed), len(h.Entries)))
+		id := ask(tui.Prompt{Kind: tui.Select, Text: "Resume session", Options: sessionOptions(sessions, "")})
+		if ctx.Err() != nil || id == "" {
+			return nil
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(ask(tui.Prompt{Kind: tui.Question, Text: "Session to resume: "})))
-		if err != nil || n < 1 || n > len(sessions) {
+		idx := slices.IndexFunc(sessions, func(h session.History) bool { return h.ID == id })
+		if idx < 0 {
 			return errors.New("invalid session")
 		}
-		a.history = sessions[n-1]
-		for _, entry := range a.history.Entries {
-			a.ui.Entry(tuiRole(entry.Role), entry.Title, entry.Text)
-		}
-		if count := markInterrupted(&a.history); count > 0 {
-			if err := store.Save(&a.history); err != nil {
+		selected := sessions[idx]
+		interrupted := markInterrupted(&selected)
+		if interrupted > 0 {
+			if err := store.Save(&selected); err != nil {
 				return err
 			}
-			a.system(fmt.Sprintf("Warning: marked %d running job(s) as interrupted; check git status.", count))
 		}
+		a.history = selected
+		a.replayHistory(interrupted)
 		a.publishJobs()
 	} else if len(os.Args) == 2 {
 		requestedTarget = os.Args[1]
@@ -129,25 +130,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 	a.coord.Aliases = aliases
 	a.coord.Restore(&a.history)
 	a.publishModels()
-	a.coord.Defaults, err = store.Defaults()
-	if err != nil {
-		return err
-	}
-	if requestedTarget != "" {
-		if name, model, err := a.coord.Target(requestedTarget); err == nil {
-			a.history.Harness, a.history.Model = name, model
-		} else {
-			a.history.Harness, a.history.Model, _ = strings.Cut(requestedTarget, "/")
-		}
-	}
-	if a.history.Harness == "" {
-		for _, name := range harness.DefaultOrder() {
-			if len(models[name]) > 0 {
-				a.history.Harness = name
-				break
-			}
-		}
-	}
+	a.resolveStartupTarget(requestedTarget)
 	path, err := os.Executable()
 	if err != nil {
 		return err
@@ -158,11 +141,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 	}
 	defer stop()
 	a.options = harness.Options{Mode: a.options.Mode, Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, Approve: a.approve, Ask: a.questions, Notify: a.system, Progress: a.progress, Activity: a.activity}
-	if a.history.ID != "" && a.history.NativeID == "" {
-		a.system("No recoverable native session ID. History is loaded; use /model to start another thread.")
-	} else if err := a.open(ctx, a.history.Harness, a.history.Model, a.history.NativeID); err != nil {
-		a.fail(err.Error() + " · Use /model to start another thread.")
-	}
+	a.openSession(ctx)
 	defer func() {
 		if a.agent != nil {
 			a.agent.Close()
@@ -255,13 +234,200 @@ func (a *app) updateStatus() {
 	mode := a.options.Mode
 	pendingMode := a.pendingMode
 	target := formatTarget(a.history.Harness, a.history.Model, a.history.Observed)
+	defaultTarget := a.defaultTarget
 	branch := a.branch
 	a.stateMu.Unlock()
 	pending := ""
 	if pendingMode != "" && pendingMode != mode {
 		pending = string(pendingMode)
 	}
-	a.ui.SetStatus(tui.Status{Target: target, Repo: a.repo, Branch: branch, State: state, Mode: string(mode), PendingMode: pending})
+	a.ui.SetStatus(tui.Status{Target: target, DefaultTarget: defaultTarget, Repo: a.repo, Branch: branch, State: state, Mode: string(mode), PendingMode: pending})
+}
+
+func (a *app) setDefaultTarget(target string) {
+	a.stateMu.Lock()
+	a.defaultTarget = target
+	a.stateMu.Unlock()
+	a.updateStatus()
+}
+
+func (a *app) loadDefaultModel() string {
+	saved, err := a.store.DefaultModel()
+	if err != nil {
+		a.fail("Warning: could not read saved default model: " + err.Error())
+		return ""
+	}
+	return saved
+}
+
+func (a *app) resolveStartupTarget(requestedTarget string) {
+	a.setDefaultTarget(a.loadDefaultModel())
+	if requestedTarget != "" {
+		if name, model, err := a.coord.Target(requestedTarget); err == nil {
+			a.history.Harness, a.history.Model = name, model
+		} else {
+			a.history.Harness, a.history.Model, _ = strings.Cut(requestedTarget, "/")
+		}
+	} else if a.history.ID == "" && a.defaultTarget != "" {
+		if name, model, err := a.coord.Target(a.defaultTarget); err == nil {
+			a.history.Harness, a.history.Model = name, model
+		} else {
+			a.fail("Warning: default model " + a.defaultTarget + " unavailable; falling back.")
+		}
+	}
+	if a.history.Harness == "" {
+		models := a.coord.Models()
+		for _, name := range harness.DefaultOrder() {
+			if len(models[name]) > 0 {
+				a.history.Harness = name
+				break
+			}
+		}
+	}
+}
+
+func sessionOptions(sessions []session.History, activeID string) []tui.SelectOption {
+	opts := make([]tui.SelectOption, len(sessions))
+	for i, h := range sessions {
+		opts[i] = tui.SelectOption{
+			Label:  fmt.Sprintf("%s · %s · %d messages", h.Updated.Local().Format("2006-01-02 15:04"), formatTarget(h.Harness, h.Model, h.Observed), len(h.Entries)),
+			Value:  h.ID,
+			Active: activeID != "" && h.ID == activeID,
+		}
+	}
+	return opts
+}
+
+func (a *app) replayHistory(interrupted int) {
+	for _, entry := range a.history.Entries {
+		a.ui.Entry(tuiRole(entry.Role), entry.Title, entry.Text)
+	}
+	if interrupted > 0 {
+		a.system(fmt.Sprintf("Warning: marked %d running job(s) as interrupted; check git status.", interrupted))
+	}
+}
+
+func (a *app) openSession(ctx context.Context) {
+	if a.history.ID != "" && a.history.NativeID == "" {
+		a.system("No recoverable native session ID. History is loaded; use /model to start another thread.")
+	} else if err := a.open(ctx, a.history.Harness, a.history.Model, a.history.NativeID); err != nil {
+		a.fail(err.Error() + " · Use /model to start another thread.")
+	}
+}
+
+func (a *app) closeAgent() {
+	a.stateMu.Lock()
+	prev := a.agent
+	a.agent = nil
+	a.agentMode = ""
+	a.fresh = false
+	a.unproven = false
+	a.stateMu.Unlock()
+	if prev != nil {
+		prev.Close()
+	}
+}
+
+func (a *app) resetSessionState() {
+	a.stateMu.Lock()
+	a.grants = nil
+	a.edits = false
+	a.jobActivity = nil
+	a.job = ""
+	a.stateMu.Unlock()
+}
+
+func (a *app) resetSession(ctx context.Context) error {
+	a.liveModeMu.Lock()
+	defer a.liveModeMu.Unlock()
+	if a.coord != nil {
+		if err := a.coord.Reset(); err != nil {
+			return err
+		}
+	}
+	a.closeAgent()
+	a.stateMu.Lock()
+	curHarness, curModel := a.history.Harness, a.history.Model
+	a.history = session.History{Harness: curHarness, Model: curModel, Diffs: map[string]string{}}
+	a.stateMu.Unlock()
+	a.resetSessionState()
+	a.ui.Clear()
+	a.publishJobs()
+	if err := a.open(ctx, curHarness, curModel, ""); err != nil {
+		a.fail(err.Error() + " · Use /model to start another thread.")
+	}
+	a.refreshBranch(ctx)
+	a.updateStatus()
+	a.publishSkills()
+	a.system("Started a new session.")
+	return nil
+}
+
+func (a *app) resumeSession(ctx context.Context) error {
+	sessions, skipped, err := a.store.List()
+	if err != nil {
+		return err
+	}
+	for _, path := range skipped {
+		a.fail("Warning: skipped unreadable session file " + path)
+	}
+	if len(sessions) == 0 {
+		a.system("No saved sessions in this directory.")
+		return nil
+	}
+	a.stateMu.Lock()
+	activeID := a.history.ID
+	a.stateMu.Unlock()
+	id := a.ask(tui.Prompt{Kind: tui.Select, Text: "Resume session", Options: sessionOptions(sessions, activeID)})
+	if id == "" {
+		return nil
+	}
+	if id == activeID {
+		a.system("Session is already active.")
+		return nil
+	}
+	idx := slices.IndexFunc(sessions, func(h session.History) bool { return h.ID == id })
+	if idx < 0 {
+		return errors.New("invalid session")
+	}
+	selected := sessions[idx]
+	if selected.Diffs == nil {
+		selected.Diffs = map[string]string{}
+	}
+	interrupted := markInterrupted(&selected)
+	if interrupted > 0 {
+		if err := a.store.Save(&selected); err != nil {
+			return err
+		}
+	}
+	a.liveModeMu.Lock()
+	defer a.liveModeMu.Unlock()
+	if a.coord != nil {
+		if err := a.coord.Reset(); err != nil {
+			return err
+		}
+	}
+	a.closeAgent()
+	a.resetSessionState()
+	a.ui.Clear()
+	a.history = selected
+	a.replayHistory(interrupted)
+	if a.coord != nil {
+		a.coord.Restore(&a.history)
+	}
+	a.publishJobs()
+	a.openSession(ctx)
+	a.refreshBranch(ctx)
+	a.updateStatus()
+	a.publishSkills()
+	if a.coord != nil {
+		if a.coord.Principal != nil {
+			a.system(principalPaused)
+		} else if a.coord.Paused != nil {
+			a.system(delegatePaused)
+		}
+	}
+	return nil
 }
 
 func (a *app) modelList() []string {

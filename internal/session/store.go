@@ -126,26 +126,25 @@ func writeJSON(path string, value any) error {
 	return os.Rename(f.Name(), path)
 }
 
-func (s *Store) Defaults() (Preferences, error) {
-	rules := Preferences{}
+func (s *Store) DefaultModel() (string, error) {
+	var saved struct {
+		Model string `json:"model"`
+	}
 	raw, err := os.ReadFile(filepath.Join(s.root, "defaults.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return rules, nil
+		return "", nil
 	}
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	if err := json.Unmarshal(raw, &rules); err != nil {
-		return nil, err
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return "", err
 	}
-	if rules == nil {
-		rules = Preferences{}
-	}
-	return rules, nil
+	return saved.Model, nil
 }
 
-func (s *Store) SaveDefaults(rules Preferences) error {
-	return writeJSON(filepath.Join(s.root, "defaults.json"), rules)
+func (s *Store) SaveDefaultModel(target string) error {
+	return writeJSON(filepath.Join(s.root, "defaults.json"), map[string]string{"model": target})
 }
 
 func (s *Store) Mode() (string, error) {
@@ -203,6 +202,8 @@ func (s *Store) List() (list []History, skipped []string, err error) {
 }
 
 func (c *Coordinator) Restore(h *History) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.Paused, c.Principal, c.Handoff = h.Paused, h.Principal, h.Handoff
 	for _, j := range h.Jobs {
 		c.jobs[j.ID] = j

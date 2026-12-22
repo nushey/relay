@@ -67,7 +67,7 @@ func connect(t *testing.T, ch Channel) func(context.Context, string, any, any) e
 				gotProps = append(gotProps, k)
 			}
 			slices.Sort(gotProps)
-			if wantProps := []string{"automatic", "context", "harness", "model", "role", "task"}; !slices.Equal(gotProps, wantProps) {
+			if wantProps := []string{"context", "harness", "model", "task"}; !slices.Equal(gotProps, wantProps) {
 				t.Fatalf("delegate schema properties = %v, want %v", gotProps, wantProps)
 			}
 			if !slices.Equal(schema.Required, []string{"task"}) {

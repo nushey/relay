@@ -46,11 +46,32 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	if entries, _, err := b.List(); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
 	}
-	if err := a.SaveDefaults(Preferences{"*": "b/two", "review": "a/one"}); err != nil {
+	if target, err := b.DefaultModel(); err != nil || target != "" {
+		t.Fatal("default without a saved value", target, err)
+	}
+	if err := a.SaveDefaultModel("b/two"); err != nil {
 		t.Fatal(err)
 	}
-	if rules, err := b.Defaults(); err != nil || rules["*"] != "b/two" || rules["review"] != "a/one" {
-		t.Fatal(rules, err)
+	if target, err := b.DefaultModel(); err != nil || target != "b/two" {
+		t.Fatal(target, err)
+	}
+	if err := a.SaveDefaultModel(""); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := b.DefaultModel(); err != nil || target != "" {
+		t.Fatal("cleared default", target, err)
+	}
+	if err := os.WriteFile(filepath.Join(a.root, "defaults.json"), []byte(`{"*":"b/two","review":"a/one"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := b.DefaultModel(); err != nil || target != "" {
+		t.Fatal("legacy defaults map did not load as empty", target, err)
+	}
+	if err := os.WriteFile(filepath.Join(a.root, "defaults.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := b.DefaultModel(); err == nil || target != "" {
+		t.Fatal("corrupt default did not return an error", target, err)
 	}
 	if mode, err := b.Mode(); err != nil || mode != "" {
 		t.Fatal("mode without a saved value", mode, err)

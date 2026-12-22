@@ -23,6 +23,7 @@ type activityMsg struct {
 	done  bool
 }
 type jobsMsg []JobView
+type clearMsg struct{}
 type tickMsg time.Time
 type finishedMsg struct{}
 type questionMsg struct {
@@ -37,13 +38,21 @@ const (
 	Permission
 	Confirm
 	Question
+	Select
 )
+
+type SelectOption struct {
+	Label  string
+	Value  string
+	Active bool
+}
 
 type Prompt struct {
 	Kind    Kind
 	Text    string
 	Secret  bool
 	Session bool
+	Options []SelectOption
 }
 
 type Role int
@@ -70,12 +79,13 @@ type Entry struct {
 }
 
 type Status struct {
-	Target      string
-	Repo        string
-	Branch      string
-	State       string
-	Mode        string
-	PendingMode string
+	Target        string
+	DefaultTarget string
+	Repo          string
+	Branch        string
+	State         string
+	Mode          string
+	PendingMode   string
 }
 
 type Skill struct {
@@ -115,6 +125,7 @@ type UI struct {
 	Activity  func(id, label string, done bool)
 	Jobs      func([]JobView)
 	BindCycle func(func())
+	Reset     func()
 }
 
 func (u UI) Entry(role Role, title, text string) {
@@ -162,6 +173,12 @@ func (u UI) SetJobs(jobs []JobView) {
 func (u UI) SetCycleMode(fn func()) {
 	if u.BindCycle != nil {
 		u.BindCycle(fn)
+	}
+}
+
+func (u UI) Clear() {
+	if u.Reset != nil {
+		u.Reset()
 	}
 }
 
@@ -235,11 +252,13 @@ type CommandHint struct {
 }
 
 type Config struct {
-	PickTrigger  string
-	FormatPick   func(string) string
-	SkillTrigger string
-	FormatSkill  func(string) string
-	Commands     []CommandHint
+	PickTrigger    string
+	FormatPick     func(string) string
+	DefaultTrigger string
+	FormatDefault  func(string) string
+	SkillTrigger   string
+	FormatSkill    func(string) string
+	Commands       []CommandHint
 }
 
 type jobSpan struct {
@@ -249,39 +268,40 @@ type jobSpan struct {
 }
 
 type model struct {
-	ctx           context.Context
-	config        Config
-	events        <-chan tea.Msg
-	onCycleMode   func()
-	questions     []questionMsg
-	draft         input
-	reply         input
-	consent       string
-	entries       []Entry
-	status        Status
-	models        []string
-	skills        []Skill
-	work          Work
-	jobs          []JobView
-	selectedJobID string
-	jobCycleSteps int
-	jobScroll     int
-	jobBarRow     int
-	jobSpans      []jobSpan
-	stopping      bool
-	started       time.Time
-	now           time.Time
-	ticking       bool
-	picking       bool
-	pickingSkill  bool
-	filter        input
-	selection     int
-	cmdSelection  int
-	cmdDismissed  bool
-	width         int
-	height        int
-	scroll        int
-	markdown      markdownCache
+	ctx            context.Context
+	config         Config
+	events         <-chan tea.Msg
+	onCycleMode    func()
+	questions      []questionMsg
+	draft          input
+	reply          input
+	consent        string
+	entries        []Entry
+	status         Status
+	models         []string
+	skills         []Skill
+	work           Work
+	jobs           []JobView
+	selectedJobID  string
+	jobCycleSteps  int
+	jobScroll      int
+	jobBarRow      int
+	jobSpans       []jobSpan
+	stopping       bool
+	started        time.Time
+	now            time.Time
+	ticking        bool
+	picking        bool
+	pickingDefault bool
+	pickingSkill   bool
+	filter         input
+	selection      int
+	cmdSelection   int
+	cmdDismissed   bool
+	width          int
+	height         int
+	scroll         int
+	markdown       markdownCache
 }
 
 func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt) string, UI) error) error {
@@ -322,6 +342,7 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 				cycleFn = fn
 				cycleMu.Unlock()
 			},
+			Reset: func() { emit(clearMsg{}) },
 		}
 		err := run(ctx, ask, ui)
 		done <- err
@@ -382,12 +403,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.next()
 	case statusMsg:
 		m.status = Status{
-			Target:      safeText(msg.Target),
-			Repo:        safeText(msg.Repo),
-			Branch:      safeText(msg.Branch),
-			State:       safeText(msg.State),
-			Mode:        safeText(msg.Mode),
-			PendingMode: safeText(msg.PendingMode),
+			Target:        safeText(msg.Target),
+			DefaultTarget: safeText(msg.DefaultTarget),
+			Repo:          safeText(msg.Repo),
+			Branch:        safeText(msg.Branch),
+			State:         safeText(msg.State),
+			Mode:          safeText(msg.Mode),
+			PendingMode:   safeText(msg.PendingMode),
 		}
 		return m, m.next()
 	case activityMsg:
@@ -395,6 +417,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.next()
 	case jobsMsg:
 		m.setJobs(msg)
+		return m, m.next()
+	case clearMsg:
+		m.clear()
 		return m, m.next()
 	case modelsMsg:
 		list := make([]string, 0, len(msg))
@@ -406,9 +431,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.models = list
 		if len(m.models) == 0 {
 			m.picking = false
+			m.pickingDefault = false
 		}
 		if m.picking {
 			m.selection = max(0, min(m.selection, len(m.matches())-1))
+		}
+		if m.pickingDefault {
+			m.selection = max(0, min(m.selection, len(m.defaultMatches())-1))
 		}
 		return m, m.next()
 	case skillsMsg:
@@ -449,12 +478,31 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case questionMsg:
 		msg.prompt.Text = safeText(msg.prompt.Text)
+		if len(msg.prompt.Options) > 0 {
+			opts := make([]SelectOption, len(msg.prompt.Options))
+			for i, opt := range msg.prompt.Options {
+				opts[i] = SelectOption{
+					Label:  safeText(opt.Label),
+					Value:  opt.Value,
+					Active: opt.Active,
+				}
+			}
+			msg.prompt.Options = opts
+		}
 		m.questions = append(m.questions, msg)
 		if msg.prompt.Kind != Chat {
 			m.scroll = 0
 			m.selectedJobID = ""
 			m.jobCycleSteps = 0
 			m.jobScroll = 0
+		}
+		if msg.prompt.Kind == Select {
+			m.picking = false
+			m.pickingDefault = false
+			m.pickingSkill = false
+			if len(m.questions) == 1 {
+				m.initSelect()
+			}
 		}
 		return m, m.next()
 	case finishedMsg:
@@ -486,7 +534,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m, m.key(msg)
 	case tea.PasteMsg:
-		if m.picking || m.pickingSkill {
+		if m.picking || m.pickingDefault || m.pickingSkill || m.selecting() {
 			m.filter.insert(strings.ReplaceAll(safeText(msg.Content), "\n", " "))
 			m.selection = 0
 		} else if !m.permission() {
@@ -536,6 +584,34 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		m.answer("", RoleSystem, "Answer cancelled")
 		return nil
 	}
+	if m.selecting() {
+		matches := m.selectMatches()
+		switch key.String() {
+		case "up":
+			m.selection = max(0, m.selection-1)
+		case "down":
+			m.selection = max(0, min(len(matches)-1, m.selection+1))
+		case "home":
+			m.selection = 0
+		case "end":
+			m.selection = max(0, len(matches)-1)
+		case "enter":
+			if len(matches) > 0 {
+				chosen := matches[m.selection].Value
+				m.filter = input{}
+				m.selection = 0
+				m.answerQuiet(chosen)
+			}
+		case "esc":
+			m.filter = input{}
+			m.selection = 0
+			m.answerQuiet("")
+		default:
+			m.filter.key(key)
+			m.selection = 0
+		}
+		return nil
+	}
 	if m.picking {
 		matches := m.matches()
 		switch key.String() {
@@ -558,6 +634,34 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 			}
 		case "esc":
 			m.picking = false
+		default:
+			m.filter.key(key)
+			m.selection = 0
+		}
+		return nil
+	}
+	if m.pickingDefault {
+		matches := m.defaultMatches()
+		switch key.String() {
+		case "up":
+			m.selection = max(0, m.selection-1)
+		case "down":
+			m.selection = max(0, min(len(matches)-1, m.selection+1))
+		case "home":
+			m.selection = 0
+		case "end":
+			m.selection = max(0, len(matches)-1)
+		case "enter":
+			if len(matches) > 0 && m.chat() {
+				m.pickingDefault = false
+				command := matches[m.selection].value
+				if m.config.FormatDefault != nil {
+					command = m.config.FormatDefault(command)
+				}
+				m.answer(command, RoleUser, command)
+			}
+		case "esc":
+			m.pickingDefault = false
 		default:
 			m.filter.key(key)
 			m.selection = 0
@@ -673,6 +777,13 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 				m.pick()
 				return nil
 			}
+			if m.chat() && m.config.DefaultTrigger != "" && strings.TrimSpace(value) == m.config.DefaultTrigger && len(m.models) != 0 {
+				*editor = input{}
+				m.cmdDismissed = false
+				m.cmdSelection = 0
+				m.pickDefault()
+				return nil
+			}
 			if m.chat() && m.config.SkillTrigger != "" && strings.TrimSpace(value) == m.config.SkillTrigger && len(m.skills) != 0 {
 				*editor = input{}
 				m.cmdDismissed = false
@@ -709,7 +820,7 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *model) commandMatches() []CommandHint {
-	if !m.chat() || m.picking || m.pickingSkill || m.permission() || m.cmdDismissed || len(m.config.Commands) == 0 {
+	if !m.chat() || m.picking || m.pickingDefault || m.pickingSkill || m.permission() || m.cmdDismissed || len(m.config.Commands) == 0 {
 		return nil
 	}
 	text := string(m.draft.text)
@@ -735,16 +846,98 @@ func (m *model) cancellable() bool {
 
 func (m *model) pick() {
 	m.picking = true
+	m.pickingDefault = false
 	m.pickingSkill = false
 	m.filter = input{}
 	m.selection = max(0, slices.Index(m.models, m.status.Target))
 }
 
+func (m *model) pickDefault() {
+	m.pickingDefault = true
+	m.picking = false
+	m.pickingSkill = false
+	m.filter = input{}
+	m.selection = 0
+	if m.status.DefaultTarget != "" {
+		for i, item := range m.defaultMatches() {
+			if item.value == m.status.DefaultTarget {
+				m.selection = i
+				break
+			}
+		}
+	}
+}
+
 func (m *model) pickSkill() {
 	m.pickingSkill = true
 	m.picking = false
+	m.pickingDefault = false
 	m.filter = input{}
 	m.selection = 0
+}
+
+func (m *model) initSelect() {
+	m.filter = input{}
+	m.selection = 0
+	for i, opt := range m.questions[0].prompt.Options {
+		if opt.Active {
+			m.selection = i
+			return
+		}
+	}
+}
+
+func (m *model) clear() {
+	m.entries = nil
+	m.jobs = nil
+	m.selectedJobID = ""
+	m.jobCycleSteps = 0
+	m.jobScroll = 0
+	m.scroll = 0
+	m.jobBarRow = -1
+	m.jobSpans = nil
+	m.picking = false
+	m.pickingDefault = false
+	m.pickingSkill = false
+	m.filter = input{}
+	m.selection = 0
+	m.cmdSelection = 0
+	m.cmdDismissed = false
+}
+
+const clearDefaultLabel = "(clear default)"
+
+type defaultOption struct {
+	label string
+	value string
+}
+
+func (m *model) defaultMatches() []defaultOption {
+	filter := strings.ToLower(strings.TrimSpace(string(m.filter.text)))
+	var list []defaultOption
+	if m.status.DefaultTarget != "" && strings.Contains(strings.ToLower(clearDefaultLabel), filter) {
+		list = append(list, defaultOption{label: clearDefaultLabel, value: "-"})
+	}
+	for _, item := range m.models {
+		if strings.Contains(strings.ToLower(item), filter) {
+			list = append(list, defaultOption{label: item, value: item})
+		}
+	}
+	return list
+}
+
+func (m *model) selectMatches() []SelectOption {
+	if !m.selecting() {
+		return nil
+	}
+	filter := strings.ToLower(strings.TrimSpace(string(m.filter.text)))
+	var list []SelectOption
+	for _, opt := range m.questions[0].prompt.Options {
+		if strings.Contains(strings.ToLower(opt.Label), filter) {
+			list = append(list, opt)
+		}
+	}
+	return list
 }
 
 func (m *model) matches() []string {
@@ -789,6 +982,8 @@ func (m *model) chat() bool { return m.kind() == Chat }
 
 func (m *model) question() bool { return m.kind() == Question }
 
+func (m *model) selecting() bool { return m.kind() == Select }
+
 func (m *model) permission() bool { return m.kind() == Permission || m.kind() == Confirm }
 
 func (m *model) decide(choice string) {
@@ -801,10 +996,17 @@ func (m *model) decide(choice string) {
 
 func (m *model) answer(value string, role Role, label string) {
 	m.addEntry(Entry{Role: role, Text: label})
+	m.answerQuiet(value)
+}
+
+func (m *model) answerQuiet(value string) {
 	m.scroll = 0
 	m.consent = ""
 	m.questions[0].reply <- value
 	m.questions = m.questions[1:]
+	if m.selecting() {
+		m.initSelect()
+	}
 }
 
 func (m *model) addEntry(e Entry) {

@@ -4,10 +4,14 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"github.com/nushey/relay/internal/bridge"
-	"github.com/nushey/relay/internal/tui"
+	"io"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
+
+	"github.com/nushey/relay/internal/bridge"
+	"github.com/nushey/relay/internal/tui"
 )
 
 func main() {
@@ -18,11 +22,13 @@ func main() {
 		err = bridge.Serve(ctx)
 	} else if info, statErr := os.Stdin.Stat(); statErr == nil && info.Mode()&os.ModeCharDevice != 0 {
 		err = tui.Run(ctx, tui.Config{
-			PickTrigger:  "/model",
-			FormatPick:   func(target string) string { return "/model " + target },
-			SkillTrigger: "/skill",
-			FormatSkill:  func(name string) string { return "/" + name + " " },
-			Commands:     commandHints,
+			PickTrigger:    "/model",
+			FormatPick:     func(target string) string { return "/model " + target },
+			DefaultTrigger: "/default",
+			FormatDefault:  func(target string) string { return "/default " + target },
+			SkillTrigger:   "/skill",
+			FormatSkill:    func(name string) string { return "/" + name + " " },
+			Commands:       commandHints,
 		}, dialog)
 	} else {
 		input := bufio.NewScanner(os.Stdin)
@@ -36,14 +42,37 @@ func main() {
 			}
 		}}
 		err = dialog(ctx, func(prompt tui.Prompt) string {
-			fmt.Print(prompt.Text)
-			return readInput(input, prompt.Kind)
+			return askPlain(prompt, input, os.Stdout)
 		}, plain)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func askPlain(prompt tui.Prompt, input *bufio.Scanner, out io.Writer) string {
+	if prompt.Kind == tui.Select {
+		for i, opt := range prompt.Options {
+			label := opt.Label
+			if opt.Active {
+				label += " · active"
+			}
+			fmt.Fprintf(out, "%d  %s\n", i+1, label)
+		}
+		fmt.Fprint(out, prompt.Text+": ")
+		raw := strings.TrimSpace(readInput(input, prompt.Kind))
+		if raw == "" {
+			return ""
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > len(prompt.Options) {
+			return "\x00" + raw
+		}
+		return prompt.Options[n-1].Value
+	}
+	fmt.Fprint(out, prompt.Text)
+	return readInput(input, prompt.Kind)
 }
 
 func plainTitle(e tui.Entry) string {

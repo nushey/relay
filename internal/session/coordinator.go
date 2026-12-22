@@ -11,12 +11,10 @@ import (
 )
 
 type Request struct {
-	Role      string `json:"role,omitempty"`
-	Automatic bool   `json:"automatic,omitempty"`
-	Harness   string `json:"harness,omitempty"`
-	Model     string `json:"model,omitempty"`
-	Task      string `json:"task"`
-	Context   string `json:"context,omitempty"`
+	Harness string `json:"harness,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Task    string `json:"task"`
+	Context string `json:"context,omitempty"`
 }
 
 type JobState string
@@ -50,7 +48,6 @@ type Pause struct {
 }
 
 type Coordinator struct {
-	Defaults  Preferences
 	Paused    *Pause
 	Principal *Pause
 	Handoff   string
@@ -67,7 +64,23 @@ type Coordinator struct {
 var ErrPrincipal = errors.New("orchestrator paused on quota: use /retry to resend on the same thread or /model CLI/model to continue on a new thread")
 
 func New(models map[string][]string) *Coordinator {
-	return &Coordinator{models: models, jobs: make(map[string]Job), Defaults: Preferences{}}
+	return &Coordinator{models: models, jobs: make(map[string]Job)}
+}
+
+func (c *Coordinator) Reset() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.busy {
+		return errors.New("session busy")
+	}
+	clear(c.jobs)
+	c.Paused = nil
+	c.Principal = nil
+	c.Handoff = ""
+	c.pending = nil
+	c.current = ""
+	c.accepting = false
+	return nil
 }
 
 func (c *Coordinator) Models() map[string][]string { return c.models }
