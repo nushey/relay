@@ -69,7 +69,7 @@ func public(j session.Job, secret string) delegation {
 		return out
 	}
 	result := strings.TrimSpace(redact(j.Result))
-	if j.Error != "" {
+	if j.Error != "" && j.State != session.StateCompleted {
 		result = ""
 	}
 	return delegation{

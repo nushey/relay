@@ -123,7 +123,7 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 	case "/resume":
 		return true, a.resumeSession(ctx)
 	case "/clean":
-		removed := a.removeWorktrees(ctx, a.preservedWorktrees())
+		removed := a.removeWorktrees(ctx, a.cleanableWorktrees())
 		if removed == 0 {
 			a.system("No preserved worktrees to clean.")
 			return true, nil

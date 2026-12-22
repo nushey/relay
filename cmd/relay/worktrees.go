@@ -31,9 +31,10 @@ type batchData struct {
 }
 
 type writerTree struct {
-	wt      changes.Worktree
-	workDir string
-	err     error
+	wt       changes.Worktree
+	workDir  string
+	previous string
+	err      error
 }
 
 type writerResult struct {
@@ -42,6 +43,7 @@ type writerResult struct {
 	tree    *writerTree
 	capture changes.CaptureResult
 	keep    bool
+	reason  string
 }
 
 func (h batchHooks) Prepare(ctx context.Context, jobs []session.Job) (session.BatchPlan, error) {
@@ -84,12 +86,13 @@ func (h batchHooks) isolate(ctx context.Context, data *batchData, jobs []session
 		if job.Access == session.AccessRead {
 			continue
 		}
-		tree := &writerTree{}
+		tree := &writerTree{previous: job.WorktreePath}
 		data.writers[job.ID] = tree
 		switch {
 		case ctx.Err() != nil:
 			tree.err = ctx.Err()
 		case !approved:
+			a.coord.Deny(job.ID, "run worktree setup: "+cfg.Setup)
 			tree.err = errors.New("worktree setup was not approved")
 		default:
 			tree.err = a.provision(ctx, data, cfg, job, tree)
@@ -180,7 +183,9 @@ func (h batchHooks) Run(_ context.Context, plan session.BatchPlan, job session.J
 	}
 	result, observed, err := h.a.worker(h.ctx, job, task, tree)
 	if err == nil && !h.a.cancelled() {
-		err = changes.KeepWorktree(tree.wt.Dir)
+		if err = changes.KeepWorktree(tree.wt.Dir); err == nil {
+			h.a.coord.SetWorktree(job.ID, tree.wt.Dir)
+		}
 	}
 	return result, observed, err
 }
@@ -209,12 +214,19 @@ func (h batchHooks) Integrate(ctx context.Context, plan session.BatchPlan, jobs 
 		if r.job.State == session.StateIntegrating {
 			r.job.State = session.StateCompleted
 		}
+		if !r.keep {
+			r.job.WorktreePath = r.tree.previous
+		}
 		if r.keep {
 			r.job.WorktreePath = r.tree.wt.Dir
 			if err := changes.KeepWorktree(r.tree.wt.Dir); err != nil {
 				warnings = append(warnings, "Warning: could not mark preserved worktree: "+err.Error())
 			}
-			warnings = append(warnings, fmt.Sprintf("Job %s was not integrated; its worktree is preserved at %s (remove it with /clean).", r.job.ID, r.tree.wt.Dir))
+			reason, _, _ := strings.Cut(r.reason, "\n")
+			if reason != "" {
+				reason = " (" + reason + ")"
+			}
+			warnings = append(warnings, fmt.Sprintf("Job %s was not integrated%s; its worktree is preserved at %s (remove it with /clean).", r.job.ID, reason, r.tree.wt.Dir))
 		} else if err := changes.RemoveWorktree(ctx, data.root, r.tree.wt.Dir); err != nil {
 			warnings = append(warnings, "Warning: could not remove worktree: "+err.Error())
 		}
@@ -258,7 +270,7 @@ func driftWarning(before, after string, err error) string {
 }
 
 func (r *writerResult) reject(reason string, err error) {
-	r.keep = true
+	r.keep, r.reason = true, reason
 	r.job.Error = strings.TrimPrefix(r.job.Error+"\nnot integrated: "+reason, "\n")
 	if err != nil {
 		r.job.Error += ": " + err.Error()
@@ -349,6 +361,8 @@ func (a *app) merge(ctx context.Context, data *batchData, results []*writerResul
 		case len(conflicts) > 0:
 			r.keep, r.job.ConflictFiles = true, conflicts
 			warnings = append(warnings, fmt.Sprintf("Job %s conflicts in: %s", r.job.ID, strings.Join(conflicts, ", ")))
+		case errors.Is(err, changes.ErrCaseCollision):
+			r.reject("case collision", err)
 		case err != nil:
 			r.reject("merge failed", err)
 		default:
@@ -407,11 +421,12 @@ func (a *app) recoverWorktrees(h *session.History) {
 		if job.State != session.StateIntegrating {
 			continue
 		}
-		matches, _ := filepath.Glob(filepath.Join(a.store.WorktreesDir(), worktreeName(job.ID)+"*"))
-		for _, match := range matches {
-			if info, err := os.Lstat(match); err == nil && info.IsDir() {
-				h.Jobs[i].WorktreePath = match
-			}
+		if job.WorktreePath != "" {
+			continue
+		}
+		dir := filepath.Join(a.store.WorktreesDir(), worktreeName(job.ID))
+		if info, err := os.Lstat(dir); err == nil && info.IsDir() {
+			h.Jobs[i].WorktreePath = dir
 		}
 	}
 }
@@ -428,6 +443,35 @@ func (a *app) preservedWorktrees() []string {
 		}
 	}
 	return dirs
+}
+
+func (a *app) cleanableWorktrees() []string {
+	sessions, skipped, err := a.store.ListProject()
+	if err != nil || len(skipped) > 0 {
+		reason := strings.Join(skipped, ", ")
+		if err != nil {
+			reason = err.Error()
+		}
+		a.fail("Warning: kept orphaned worktrees because saved sessions could not be read: " + reason)
+		return a.sessionWorktrees()
+	}
+	var dirs, names []string
+	for _, h := range sessions {
+		if h.ID == a.history.ID {
+			continue
+		}
+		for _, job := range h.Jobs {
+			if job.WorktreePath != "" {
+				dirs = append(dirs, job.WorktreePath)
+			}
+			if job.State == session.StateIntegrating {
+				names = append(names, worktreeName(job.ID))
+			}
+		}
+	}
+	return slices.DeleteFunc(a.preservedWorktrees(), func(dir string) bool {
+		return slices.Contains(dirs, dir) || slices.Contains(names, filepath.Base(dir))
+	})
 }
 
 func (a *app) sessionWorktrees() []string {
@@ -461,7 +505,7 @@ func (a *app) removeWorktrees(ctx context.Context, dirs []string) int {
 		for i := range a.history.Jobs {
 			if a.history.Jobs[i].WorktreePath == dir {
 				a.history.Jobs[i].WorktreePath = ""
-				a.coord.ClearWorktree(a.history.Jobs[i].ID)
+				a.coord.SetWorktree(a.history.Jobs[i].ID, "")
 			}
 		}
 		a.stateMu.Unlock()

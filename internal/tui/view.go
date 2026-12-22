@@ -822,7 +822,7 @@ func (m *model) renderJobDetail(job JobView, width int) []string {
 			}
 		}
 	}
-	if len(job.Activity) == 0 && job.Result == "" && job.Error == "" && len(job.Denied) == 0 {
+	if len(job.Activity) == 0 && job.Result == "" && job.Error == "" && len(job.Denied) == 0 && len(job.ConflictFiles) == 0 && job.WorktreePath == "" && job.PatchPath == "" {
 		rows = append(rows, "")
 		rows = append(rows, styleMuted.Render("  Waiting for output…"))
 	}

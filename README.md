@@ -53,7 +53,7 @@ Ask for several tasks at once and the active model can delegate up to 8 of them 
 - **A single editing task** also runs in your project directory.
 - **Several editing tasks, or editing and read tasks together,** give each editor its own temporary Git worktree, starting from your current files, including uncommitted ones. Relay merges the results back as unstaged changes. Outside Git, or with Git older than 2.38, an editing task must run alone.
 
-If a task’s changes conflict with another task or with your own edits, or touch a submodule or nested repository, Relay leaves them out and keeps that worktree. `F3` shows its path. Ask the model to resolve it, then run `/clean`. `/new` and `/clear` also remove the worktrees of the current conversation.
+If a task’s changes conflict with another task or with your own edits, or touch a submodule or nested repository, Relay leaves them out and keeps that worktree. `F3` shows its path. Ask the model to resolve it, then run `/clean`. `/clean` removes the worktrees kept by the current conversation and orphaned ones that no saved conversation refers to; it never removes another conversation’s worktrees. `/new` and `/clear` also remove the worktrees of the current conversation.
 
 ### Prepare worktrees
 
@@ -75,7 +75,7 @@ config/*.local.json
 }
 ```
 
-`shared_dirs` are linked, not copied, so use them only for dependencies that tasks don’t modify. `setup` runs in each new worktree. Relay asks before running it in `ask` and `auto`, and asks again if the file changes. Only `yolo` runs it without asking.
+`shared_dirs` are linked, not copied, so use them only for dependencies that tasks don’t modify. `setup` runs in each new worktree and times out after 10 minutes. Relay asks before running it in `ask` and `auto`, and asks again if the file changes. Only `yolo` runs it without asking.
 
 ## Commands
 
@@ -94,7 +94,7 @@ Use a name from `/models` wherever you see `CLI/model`. To start with a specific
 | `/diff [id]` | Show Git changes for the project or a specific job. |
 | `/usage` | Check provider limits and reset times. |
 | `/retry [[job-id] CLI/model]` | Continue a task paused by a usage limit. |
-| `/clean` | Remove worktrees preserved from parallel tasks. |
+| `/clean` | Remove this conversation’s preserved worktrees and orphaned ones. |
 | `/help` | List the commands available in your installed version. |
 | `/exit` | Quit Relay. |
 
@@ -128,6 +128,8 @@ The first session starts in `ask`. Your selection applies to the active model an
 | `auto` | Each CLI decides when to ask for approval. |
 | `yolo` | Commands and edits run without approval, even outside the project. |
 
+> On native Windows, Claude Code doesn’t sandbox Bash in `yolo`, so a read task can change files through it. Relay warns after the batch if the working tree changed.
+>
 > **Your choice persists across all projects and sessions.** After using `yolo`, run `/mode ask` to restore approval prompts.
 
 In `ask`, Codex may run trusted commands without prompting and runs approved commands without a sandbox. Antigravity can edit project files without asking. Claude Code allows Relay’s read-only tools and follows your own rules for third-party MCP tools.

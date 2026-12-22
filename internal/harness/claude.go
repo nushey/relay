@@ -721,7 +721,11 @@ func claudeTurn(ctx context.Context, command claudeCommand, args []string, expec
 
 func claudeTurnWith(ctx context.Context, command claudeCommand, args []string, expected, task string, options Options, server string, launchedAsk bool, setActive func(*claudeActiveTurn)) (string, string, string, error) {
 	var text, observedModel, id string
-	err := claudeStream(ctx, command, options.WorkDir, args, options.Secret, func(in *json.Encoder, out *json.Decoder) error {
+	streamCtx, abort := context.WithCancelCause(ctx)
+	defer abort(nil)
+	err := claudeStream(streamCtx, command, options.WorkDir, args, options.Secret, func(in *json.Encoder, out *json.Decoder) error {
+		var permissions sync.WaitGroup
+		defer permissions.Wait()
 		active := &claudeActiveTurn{
 			in:          in,
 			launchedAsk: launchedAsk,
@@ -767,9 +771,12 @@ func claudeTurnWith(ctx context.Context, command claudeCommand, args []string, e
 					id = event.SessionID
 				}
 			case "control_request":
-				if err := claudePermissionWith(active.write, event, options, server); err != nil {
-					return err
-				}
+				request := event
+				permissions.Go(func() {
+					if err := claudePermissionWith(active.write, request, options, server); err != nil && !errors.Is(err, ErrLiveModeUnsupported) {
+						abort(err)
+					}
+				})
 			case "control_response":
 				var resp claudeControlResponse
 				if json.Unmarshal(event.Response, &resp) == nil && resp.RequestID != "" {
@@ -827,6 +834,9 @@ func claudeTurnWith(ctx context.Context, command claudeCommand, args []string, e
 			}
 		}
 	})
+	if cause := context.Cause(streamCtx); cause != nil && ctx.Err() == nil {
+		err = fmt.Errorf("Claude Code stream: %w", cause)
+	}
 	return text, observedModel, id, err
 }
 

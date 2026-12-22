@@ -754,6 +754,16 @@ func TestAgyReadOnly(t *testing.T) {
 		}
 	}
 
+	for _, kind := range []string{"execute", "other"} {
+		var out strings.Builder
+		asked := 0
+		a := &Agy{id: "s", process: &process[acpFrame]{input: json.NewEncoder(&out)}, options: Options{Mode: ModeYolo, ReadOnly: true, Approve: func(Permission) bool { asked++; return false }}}
+		params := json.RawMessage(`{"sessionId":"s","toolCall":{"kind":"` + kind + `"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
+		if err := a.answerRequest(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params}); err != nil || asked != 1 || !strings.Contains(out.String(), `"optionId":"no"`) {
+			t.Fatalf("%s reply = %s, asked = %d, %v", kind, out.String(), asked, err)
+		}
+	}
+
 	call := json.RawMessage(`{"kind":"execute","rawInput":{"CommandLine":"go test","Cwd":"/repo/pkg"}}`)
 	if got := agyRequest(call, "/repo").Grant; got != "Antigravity\x00pkg\x00go test" {
 		t.Fatalf("grant = %q", got)

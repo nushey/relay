@@ -749,3 +749,20 @@ func TestPrepareFailureFailsBatch(t *testing.T) {
 		t.Fatal(job)
 	}
 }
+
+func TestRetryKeepsPreservedPaths(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}, "b": {"two"}})
+	c.Restore(&History{
+		Jobs:       []Job{{ID: "job", Harness: "a", Model: "one", Task: "x", State: StatePaused, ConflictFiles: []string{"f"}, WorktreePath: "/wt/job", PatchPath: "/patches/job.patch"}},
+		PausedJobs: []Pause{{Input: "x", Job: "job"}},
+	})
+	turn := func(context.Context, string) (string, error) { return "", nil }
+	work := func(context.Context, Job, string) (string, string, error) { return "done", "", nil }
+	if _, err := c.Retry(t.Context(), "b/two", "", turn, work, func(Job) {}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := c.Lookup("job")
+	if err != nil || job.State != StateCompleted || job.WorktreePath != "/wt/job" || job.PatchPath != "/patches/job.patch" || job.ConflictFiles != nil {
+		t.Fatal(job, err)
+	}
+}

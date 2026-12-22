@@ -393,7 +393,7 @@ func restoreShared(run gitFunc, wt Worktree) error {
 		if _, err := run(nil, "rm", "-r", "-f", "-q", "--cached", "--ignore-unmatch", "--", ":(top,literal)"+shared); err != nil {
 			return err
 		}
-		base, err := run(nil, "ls-tree", "-r", "-z", "--full-tree", wt.BaseSHA, "--", shared)
+		base, err := run(nil, "ls-tree", "-r", "-z", "--full-tree", wt.BaseSHA, "--", ":(top,literal)"+shared)
 		if err != nil {
 			return err
 		}

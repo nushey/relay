@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -362,5 +363,18 @@ func TestBatchMetadataIsRedactedAndScoped(t *testing.T) {
 		if out["access"] != "write" || out["conflict_files"] == nil || (out["worktree_path"] != nil) != paths || (out["patch_path"] != nil) != paths {
 			t.Fatal(name, out)
 		}
+	}
+}
+
+func TestAgentResultKeepsCompletedResultWithLocalNotice(t *testing.T) {
+	c, ch := startChannel(t)
+	call := connect(t, ch)
+	c.Restore(&session.History{Jobs: []session.Job{{ID: "job", State: session.StateCompleted, Result: "findings", Error: "not integrated: synthetic raw detail", WorktreePath: "/wt/job"}}})
+	var result map[string]any
+	if err := call(t.Context(), "agent_result", query{ID: "job"}, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["result"] != "findings" || result["error"] != nil || result["worktree_path"] != "/wt/job" || strings.Contains(fmt.Sprint(result), "synthetic raw detail") {
+		t.Fatal(result)
 	}
 }

@@ -185,8 +185,29 @@ func (s *Store) Save(h *History) error {
 	return writeJSON(filepath.Join(s.dir, h.ID+".json"), h)
 }
 
-func (s *Store) List() (list []History, skipped []string, err error) {
-	files, err := os.ReadDir(s.dir)
+func (s *Store) ListProject() (list []History, skipped []string, err error) {
+	projects := filepath.Join(s.root, "projects")
+	dirs, err := os.ReadDir(projects)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, dir := range dirs {
+		if !dir.IsDir() {
+			continue
+		}
+		found, bad, err := listDir(filepath.Join(projects, dir.Name()))
+		if err != nil {
+			return nil, nil, err
+		}
+		list, skipped = append(list, found...), append(skipped, bad...)
+	}
+	return list, skipped, nil
+}
+
+func (s *Store) List() ([]History, []string, error) { return listDir(s.dir) }
+
+func listDir(dir string) (list []History, skipped []string, err error) {
+	files, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -194,7 +215,7 @@ func (s *Store) List() (list []History, skipped []string, err error) {
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		path := filepath.Join(s.dir, entry.Name())
+		path := filepath.Join(dir, entry.Name())
 		data, err := os.ReadFile(path)
 		var h History
 		if err != nil || json.Unmarshal(data, &h) != nil || h.ID == "" || entry.Name() != h.ID+".json" {

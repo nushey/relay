@@ -716,9 +716,8 @@ func (a *Agy) answerRequest(frame acpFrame) error {
 		permission.Grant, permission.Paths = "", nil
 	}
 	selected := reject
-	yolo := a.launchedYolo || a.options.Mode == ModeYolo
 	if !writes && request.SessionID == a.ID() && allow != "" &&
-		(yolo && kinds["allow_once"] != "" || a.options.approve(permission)) {
+		(a.launchedYolo && kinds["allow_once"] != "" || a.options.approve(permission)) {
 		selected = allow
 	}
 	outcome := map[string]string{"outcome": "cancelled"}

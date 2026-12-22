@@ -214,11 +214,11 @@ func (c *Coordinator) Attach(id, native string) (Job, error) {
 	return job, nil
 }
 
-func (c *Coordinator) ClearWorktree(id string) {
+func (c *Coordinator) SetWorktree(id, path string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if job, ok := c.jobs[id]; ok {
-		job.WorktreePath = ""
+		job.WorktreePath = path
 		c.jobs[id] = job
 	}
 }
@@ -308,7 +308,7 @@ func (c *Coordinator) RetryJob(ctx context.Context, id, target, handoff string, 
 		for _, id := range ids {
 			job := c.jobs[id]
 			job.Harness, job.Model, job.Native, job.Observed, job.Denied = name, model, "", "", nil
-			job.ConflictFiles, job.WorktreePath, job.PatchPath = nil, "", ""
+			job.ConflictFiles = nil
 			job.State = StateQueued
 			c.jobs[id] = job
 		}

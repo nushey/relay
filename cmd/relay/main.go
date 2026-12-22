@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -35,23 +36,49 @@ func main() {
 	} else {
 		input := bufio.NewScanner(os.Stdin)
 		input.Buffer(nil, 1<<20)
-		var output sync.Mutex
-		plain := tui.UI{Emit: func(e tui.Entry) {
-			output.Lock()
-			defer output.Unlock()
-			if title := plainTitle(e); title != "" {
-				fmt.Println(title)
-			}
-			if e.Text != "" {
-				fmt.Println(e.Text)
-			}
-		}}
-		err = dialog(ctx, plainAsk(input, os.Stdout), plain)
+		plain, out := plainOutput(os.Stdout)
+		err = dialog(ctx, plainAsk(input, out), plain)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+type lockedWriter struct {
+	mu  *sync.Mutex
+	out io.Writer
+}
+
+func (w lockedWriter) Write(data []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.out.Write(data)
+}
+
+func plainOutput(out io.Writer) (tui.UI, io.Writer) {
+	var mu sync.Mutex
+	return tui.UI{Emit: func(e tui.Entry) {
+		mu.Lock()
+		defer mu.Unlock()
+		if title := plainTitle(e); title != "" {
+			fmt.Fprintln(out, title)
+		}
+		if e.Text != "" {
+			fmt.Fprintln(out, e.Text)
+		}
+	}}, lockedWriter{&mu, out}
+}
+
+type flushingLines struct {
+	lineSource
+	pending *bytes.Buffer
+	out     io.Writer
+}
+
+func (f flushingLines) Scan() bool {
+	_, _ = f.pending.WriteTo(f.out)
+	return f.lineSource.Scan()
 }
 
 type lineSource interface {
@@ -100,7 +127,9 @@ func plainAsk(input lineSource, out io.Writer) func(tui.Prompt) string {
 			return ""
 		}
 		read()
-		return askPlain(prompt, &cancellableLines{done: ctx.Done(), lines: lines}, out)
+		var pending bytes.Buffer
+		defer func() { _, _ = pending.WriteTo(out) }()
+		return askPlain(prompt, flushingLines{&cancellableLines{done: ctx.Done(), lines: lines}, &pending, out}, &pending)
 	}
 }
 

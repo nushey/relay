@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -828,6 +830,13 @@ func TestWorktreeSetupApproval(t *testing.T) {
 				t.Fatalf("prompts=%d launched=%d jobs=%+v", prompts, launched, r.history.Jobs)
 			}
 			r.expectWorktrees(t, 0)
+			for _, task := range batch {
+				denied := r.job(t, task).Denied
+				looked, err := r.coord.Lookup(r.job(t, task).ID)
+				if err != nil || len(denied) != 1 || !strings.HasPrefix(denied[0], "run worktree setup: ") || !slices.Equal(looked.Denied, denied) {
+					t.Fatal(denied, looked.Denied, err)
+				}
+			}
 			replies = []string{"s"}
 			r.run(t, "granted")
 			r.run(t, "remembered")
@@ -894,4 +903,175 @@ func TestWorktreeResumeKeepsIntegratingAndPrunesOrphans(t *testing.T) {
 	if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("orphan survived", err)
 	}
+}
+
+func TestRecoverWorktreesIgnoresPrefixCollisions(t *testing.T) {
+	r := writerApp(t, nil)
+	for _, name := range []string{"job", "job-2", "abcdefghijkl-2"} {
+		if err := os.MkdirAll(filepath.Join(r.store.WorktreesDir(), name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := session.History{Jobs: []session.Job{
+		{ID: "job", State: session.StateIntegrating},
+		{ID: "abcdefghijklmnop", State: session.StateIntegrating},
+		{ID: "job-owner", State: session.StateIntegrating, WorktreePath: "/kept"},
+	}}
+	r.recoverWorktrees(&h)
+	if h.Jobs[0].WorktreePath != filepath.Join(r.store.WorktreesDir(), "job") || h.Jobs[1].WorktreePath != "" || h.Jobs[2].WorktreePath != "/kept" {
+		t.Fatalf("jobs = %+v", h.Jobs)
+	}
+}
+
+func TestCleanKeepsOtherSessionsWorktrees(t *testing.T) {
+	r := writerApp(t, nil)
+	dir := func(name string) string {
+		path := filepath.Join(r.store.WorktreesDir(), name)
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	current, other, integrating, elsewhere, orphan := dir("current"), dir("other"), dir("integrating-"), dir("elsewhere"), dir("orphan")
+	r.history = session.History{ID: "current-session", Jobs: []session.Job{{ID: "c", State: session.StateCompleted, WorktreePath: current}}}
+	save := func(store *session.Store, h session.History) {
+		if err := store.Save(&h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(r.store, r.history)
+	save(r.store, session.History{ID: "other-session", Jobs: []session.Job{
+		{ID: "o", State: session.StateCompleted, WorktreePath: other},
+		{ID: "integrating-job", State: session.StateIntegrating},
+	}})
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir("sub")
+	sub, err := session.OpenStore(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	save(sub, session.History{ID: "sub-session", Jobs: []session.Job{{ID: "s", State: session.StateCompleted, WorktreePath: elsewhere}}})
+	if sub.WorktreesDir() != r.store.WorktreesDir() {
+		t.Fatal("stores do not share worktrees", sub.WorktreesDir())
+	}
+	if _, err := r.command(t.Context(), "/clean"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{other, integrating, elsewhere} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal("removed another session's worktree", err, r.log())
+		}
+	}
+	for _, path := range []string{current, orphan} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("kept", path, err, r.log())
+		}
+	}
+	if r.history.Jobs[0].WorktreePath != "" {
+		t.Fatalf("job = %+v", r.history.Jobs[0])
+	}
+}
+
+func TestWorktreeApplyFailurePreservesWriters(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory the user cannot write")
+	}
+	var root string
+	arrive := barrier(3)
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		if err := arrive(); err != nil {
+			return "", err
+		}
+		switch task {
+		case "a":
+			return "done", put(options.WorkDir, "base.txt", "a\n")
+		case "b":
+			return "done", errors.Join(put(options.WorkDir, "ro/f.txt", "b\n"), os.Chmod(filepath.Join(root, "ro"), 0500))
+		default:
+			return "", errors.Join(errors.New("boom"), put(options.WorkDir, "c.txt", "c\n"))
+		}
+	}, []string{"a", "b", "c"})
+	commitFiles(t, map[string]string{"ro/f.txt": "f\n"})
+	root, _ = os.Getwd()
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(root, "ro"), 0700) })
+	before, err := os.ReadFile("base.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.run(t, "write")
+	expectFile(t, "base.txt", string(before))
+	expectFile(t, "ro/f.txt", "f\n")
+	for _, task := range []string{"a", "b", "c"} {
+		job := r.job(t, task)
+		if job.WorktreePath == "" {
+			t.Fatalf("job = %+v\n%s", job, r.log())
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(job.WorktreePath), filepath.Base(job.WorktreePath)+".keep")); err != nil {
+			entries, _ := os.ReadDir(r.store.WorktreesDir())
+			t.Fatal(err, entries)
+		}
+		r.expectPatch(t, job, "diff --git")
+	}
+	if !strings.Contains(r.returns[0], "Delegation is disabled") || !strings.Contains(r.returns[0], "not integrated (could not apply the merged changes)") {
+		t.Fatal(r.returns)
+	}
+	r.expectWorktrees(t, 3)
+}
+
+func TestWorktreeSetupFailure(t *testing.T) {
+	var launched atomic.Int32
+	r := writerApp(t, func(context.Context, harness.Options, string) (string, error) {
+		launched.Add(1)
+		return "done", nil
+	}, []string{"a", "b"})
+	r.options.Mode = harness.ModeYolo
+	commitFiles(t, map[string]string{".relay/worktree.json": `{"setup":"echo setup-broke > partial.txt && echo setup-output && exit 3"}`})
+	r.run(t, "write")
+	for _, task := range []string{"a", "b"} {
+		job := r.job(t, task)
+		if job.State != session.StateFailed || !strings.Contains(job.Error, "setup-output") || job.WorktreePath != "" {
+			t.Fatalf("job = %+v\n%s", job, r.log())
+		}
+		r.expectPatch(t, job, "setup-broke")
+	}
+	if _, err := os.Lstat("partial.txt"); launched.Load() != 0 || !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(launched.Load(), err)
+	}
+	r.expectWorktrees(t, 0)
+}
+
+func TestWorktreeRetryKeepsPreservedWorktree(t *testing.T) {
+	var mu sync.Mutex
+	attempts := map[string]int{}
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		name := taskName(task)
+		mu.Lock()
+		defer mu.Unlock()
+		if attempts[name]++; attempts[name] == 1 {
+			nested := filepath.Join(options.WorkDir, "nested")
+			err := errors.Join(exec.Command("git", "init", nested).Run(),
+				exec.Command("git", "-C", nested, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "x").Run())
+			return "", errors.Join(&harness.Error{Kind: harness.KindQuota}, err, put(options.WorkDir, name+".partial", "half\n"))
+		}
+		return "done", put(options.WorkDir, name+".txt", name+"\n")
+	}, []string{"a", "b"})
+	r.run(t, "write")
+	before := r.job(t, "a")
+	if before.State != session.StatePaused || before.WorktreePath == "" || before.PatchPath == "" {
+		t.Fatalf("job = %+v\n%s", before, r.log())
+	}
+	r.run(t, "/retry alt/x")
+	after := r.job(t, "a")
+	if after.State != session.StateCompleted || after.WorktreePath != before.WorktreePath || after.PatchPath == "" {
+		t.Fatalf("job = %+v\n%s", after, r.log())
+	}
+	expectFile(t, "a.txt", "a\n")
+	r.expectWorktrees(t, 2)
 }

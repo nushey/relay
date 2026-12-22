@@ -1604,3 +1604,13 @@ func TestParallelJobMetadataAndWorkers(t *testing.T) {
 		}
 	}
 }
+
+func TestJobDetailWithOnlyPreservationMetadataIsNotWaiting(t *testing.T) {
+	m := &model{ctx: t.Context(), width: 100, height: 40, jobBarRow: -1}
+	for _, job := range []JobView{{ConflictFiles: []string{"a"}}, {WorktreePath: "/wt/j"}, {PatchPath: "/p.patch"}} {
+		job.ID, job.State = "j", "completed"
+		if detail := strings.Join(m.renderJobDetail(job, 100), "\n"); strings.Contains(detail, "Waiting for output") {
+			t.Fatal(detail)
+		}
+	}
+}
