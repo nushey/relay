@@ -17,7 +17,7 @@ import (
 )
 
 const help = `/models · /model [CLI/model] · /default [CLI/model|-] · /new · /clear · /resume
-/mode [ask|auto|yolo] · /skill [filter] · /jobs · /diff [id] · /retry [CLI/model] · /usage · /help · /exit`
+/mode [ask|auto|yolo] · /skill [filter] · /jobs · /diff [id] · /retry [[job-id] CLI/model] · /usage · /help · /exit`
 
 var commandHints = []tui.CommandHint{
 	{Name: "/clear", Description: "Start a new conversation on the current model"},
@@ -62,7 +62,8 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		}
 		a.liveModeMu.Lock()
 		defer a.liveModeMu.Unlock()
-		a.history.Paused, a.history.Principal = c.Paused, c.Principal
+		state := c.Snapshot()
+		a.history.Paused, a.history.PausedJobs, a.history.Principal = state.Paused, state.PausedJobs, state.Principal
 		gitStatus, _ := changes.Status(ctx)
 		handoff := session.Handoff(&a.history, gitStatus)
 		if err = a.open(ctx, name, model, ""); err != nil {

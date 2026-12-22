@@ -248,3 +248,29 @@ func writePath(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestTreeSHAKeepsIndexAndHead(t *testing.T) {
+	initRepo(t)
+	if _, err := TreeSHA(t.Context()); err != nil {
+		t.Fatalf("unborn HEAD: %v", err)
+	}
+	writePath(t, "tracked.txt", "one\n")
+	runGit(t, "add", ".")
+	runGit(t, "commit", "-m", "baseline")
+	writePath(t, "tracked.txt", "two\n")
+	writePath(t, "new.txt", "new\n")
+	state := func() string { return runGit(t, "status", "--short") + runGit(t, "rev-parse", "HEAD") }
+	before := state()
+	first, err := TreeSHA(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePath(t, "tracked.txt", "six\n")
+	second, err := TreeSHA(t.Context())
+	if err != nil || second == first {
+		t.Fatalf("edit to a dirty file undetected: %s %s %v", first, second, err)
+	}
+	if after := state(); after != before {
+		t.Fatalf("repository mutated: %q -> %q", before, after)
+	}
+}

@@ -129,7 +129,7 @@ func fakeApp(t *testing.T, store *session.Store, history session.History, princi
 	a.coord = session.New(map[string][]string{"fake": {"m", "n"}, "alt": {"x"}})
 	a.coord.Restore(&a.history)
 	a.agent = &fakeAgent{id: "principal", model: "m", turn: func(input string) (string, error) { return principal(a, input) }}
-	a.subagent = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
+	a.subagent = func(_ harness.Options, _ context.Context, name, model, resume string) (harness.Agent, error) {
 		id := resume
 		if id == "" {
 			id = "native-9"
@@ -425,7 +425,7 @@ func TestNewAndClearResetSession(t *testing.T) {
 			a.grants = map[string]bool{"go test": true}
 			a.edits = true
 			a.jobActivity = map[string][]tui.JobActivity{"j1": {{ID: "a1", Label: "work", Done: true}}}
-			a.job = "j1"
+			a.activeWorkers = map[string]*workerSlot{"j1": {}}
 			a.coord.Handoff = "old handoff"
 			a.coord.Principal = &session.Pause{Input: "paused"}
 			a.history.Jobs = []session.Job{{ID: "j1", Harness: "fake", Model: "m", State: session.StateCompleted}}
@@ -470,8 +470,8 @@ func TestNewAndClearResetSession(t *testing.T) {
 			if a.history.ID != "" || len(a.history.Entries) != 0 || len(a.history.Jobs) != 0 || a.history.NativeID != "fresh-thread" {
 				t.Fatalf("history not reset: %+v", a.history)
 			}
-			if a.grants != nil || a.edits || a.jobActivity != nil || a.job != "" {
-				t.Fatalf("session state not cleared: grants=%v edits=%v activity=%v job=%q", a.grants, a.edits, a.jobActivity, a.job)
+			if a.grants != nil || a.edits || a.jobActivity != nil || a.activeWorkers != nil {
+				t.Fatalf("session state not cleared: grants=%v edits=%v activity=%v workers=%v", a.grants, a.edits, a.jobActivity, a.activeWorkers)
 			}
 			if a.coord.Principal != nil || a.coord.Paused != nil || a.coord.Handoff != "" {
 				t.Fatalf("coordinator not reset: principal=%v paused=%v handoff=%q", a.coord.Principal, a.coord.Paused, a.coord.Handoff)
@@ -1048,7 +1048,7 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	}
 
 	delegate = true
-	a.subagent = func(context.Context, string, string, string) (harness.Agent, error) {
+	a.subagent = func(_ harness.Options, _ context.Context, _, _, _ string) (harness.Agent, error) {
 		return &fakeAgent{id: "worker", started: func() { work.Cancel() }}, nil
 	}
 	if err := a.chat(t.Context(), "delegate"); err != nil {
@@ -1066,7 +1066,7 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 		t.Fatal(entries, err)
 	}
 
-	a.subagent = func(ctx context.Context, _, _, _ string) (harness.Agent, error) {
+	a.subagent = func(_ harness.Options, ctx context.Context, _, _, _ string) (harness.Agent, error) {
 		work.Cancel()
 		<-ctx.Done()
 		return (*fakeAgent)(nil), ctx.Err()
@@ -1125,9 +1125,9 @@ func TestSessionGrantsAndDenials(t *testing.T) {
 	}
 
 	reply = "n"
-	a.subagent = func(context.Context, string, string, string) (harness.Agent, error) {
+	a.subagent = func(options harness.Options, _ context.Context, _, _, _ string) (harness.Agent, error) {
 		return &fakeAgent{id: "worker", model: "m", turn: func(string) (string, error) {
-			a.approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
+			options.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
 			return "done", nil
 		}}, nil
 	}
@@ -1540,7 +1540,7 @@ func TestCycleModePendingAndAutoApply(t *testing.T) {
 			return "queued", err
 		}}, nil
 	}
-	a.subagent = func(_ context.Context, _, _, _ string) (harness.Agent, error) {
+	a.subagent = func(_ harness.Options, _ context.Context, _, _, _ string) (harness.Agent, error) {
 		workerModes = append(workerModes, a.options.Mode)
 		return &fakeAgent{id: "w1", model: "m", turn: func(string) (string, error) { return "worked", nil }}, nil
 	}
@@ -1582,11 +1582,11 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 			published = append(published, jobs)
 		},
 	}
-	a.subagent = func(context.Context, string, string, string) (harness.Agent, error) {
+	a.subagent = func(options harness.Options, _ context.Context, _, _, _ string) (harness.Agent, error) {
 		return &fakeAgent{id: "w1", model: "m", turn: func(string) (string, error) {
-			a.activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: false})
-			a.activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: true})
-			a.approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
+			options.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: false})
+			options.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: true})
+			options.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
 			return "done", nil
 		}}, nil
 	}
@@ -1730,10 +1730,11 @@ func TestSkillCommandListingFilteringAndPassthrough(t *testing.T) {
 }
 
 func TestLiveActivityRepeatedIDAppendsNewJobRow(t *testing.T) {
-	a := &app{job: "j1", ui: tui.UI{}}
-	a.activity(harness.ActivityEvent{ID: "t1", Label: "first call", Done: false})
-	a.activity(harness.ActivityEvent{ID: "t1", Label: "first call", Done: true})
-	a.activity(harness.ActivityEvent{ID: "t1", Label: "second call", Done: false})
+	a := &app{ui: tui.UI{}}
+	report := a.activityFor("j1")
+	report(harness.ActivityEvent{ID: "t1", Label: "first call", Done: false})
+	report(harness.ActivityEvent{ID: "t1", Label: "first call", Done: true})
+	report(harness.ActivityEvent{ID: "t1", Label: "second call", Done: false})
 	got := a.jobActivity["j1"]
 	if len(got) != 2 {
 		t.Fatalf("expected 2 job activity rows, got %+v", got)
@@ -1855,7 +1856,7 @@ func TestCrossProviderSubagentModeRollback(t *testing.T) {
 			},
 		}, nil
 	}
-	a.subagent = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+	a.subagent = func(_ harness.Options, _ context.Context, _, model, _ string) (harness.Agent, error) {
 		return &modeSetterAgent{
 			fakeAgent: fakeAgent{
 				id:    "w1",

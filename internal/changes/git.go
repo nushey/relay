@@ -132,6 +132,54 @@ func Contains(root, path string) bool {
 	return true
 }
 
+func TreeSHA(ctx context.Context) (string, error) {
+	root, err := Root(ctx)
+	if err != nil {
+		return "", err
+	}
+	out, err := git(ctx, root, "rev-parse", "--git-path", "index")
+	if err != nil {
+		return "", err
+	}
+	index := strings.TrimRight(out, "\r\n")
+	if !filepath.IsAbs(index) {
+		index = filepath.Join(root, index)
+	}
+	dir, err := os.MkdirTemp("", "relay-index-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	temp := filepath.Join(dir, "index")
+	if err := copyIndex(index, temp); err != nil {
+		return "", err
+	}
+	env := []string{"GIT_INDEX_FILE=" + temp}
+	if _, err := gitEnv(ctx, root, env, "add", "-A"); err != nil {
+		return "", err
+	}
+	tree, err := gitEnv(ctx, root, env, "write-tree")
+	return strings.TrimSpace(tree), err
+}
+
+func copyIndex(from, to string) error {
+	info, err := os.Stat(from)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(to, data, 0600); err != nil {
+		return err
+	}
+	return os.Chtimes(to, info.ModTime(), info.ModTime())
+}
+
 func DiffFrom(ctx context.Context, baseHead string) (string, error) {
 	root, err := Root(ctx)
 	if err != nil {
@@ -239,9 +287,13 @@ func newFile(name, content string) string {
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
+	return gitEnv(ctx, dir, nil, args...)
+}
+
+func gitEnv(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = append(append(os.Environ(), "GIT_OPTIONAL_LOCKS=0"), env...)
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
