@@ -25,7 +25,11 @@ func TestCodexAppServer(t *testing.T) {
 	})
 	t.Run("preserves events received before start acknowledgement", func(t *testing.T) {
 		var progress []string
-		c, err := startCodexTest(t, "early", Options{Progress: func(tool string) { progress = append(progress, tool) }})
+		var activities []ActivityEvent
+		c, err := startCodexTest(t, "early", Options{
+			Progress: func(tool string) { progress = append(progress, tool) },
+			Activity: func(e ActivityEvent) { activities = append(activities, e) },
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -36,6 +40,16 @@ func TestCodexAppServer(t *testing.T) {
 		}
 		if !reflect.DeepEqual(progress, []string{"Command: go vet [redacted]", ""}) {
 			t.Fatalf("progress = %q", progress)
+		}
+		wantAct := []ActivityEvent{
+			{ID: "c1", Label: "Command: go vet [redacted]", Done: false},
+			{ID: "c1", Label: "Command: go vet [redacted]", Done: true},
+		}
+		if !reflect.DeepEqual(activities, wantAct) {
+			t.Fatalf("activities = %+v, want %+v", activities, wantAct)
+		}
+		if err := c.SetMode(t.Context(), ModeAuto); !errors.Is(err, ErrLiveModeUnsupported) {
+			t.Fatalf("SetMode = %v, want ErrLiveModeUnsupported", err)
 		}
 	})
 	t.Run("continues the same thread after approval", func(t *testing.T) {
@@ -98,9 +112,28 @@ func TestCodexAppServer(t *testing.T) {
 		command, _ := codexTestCommand(t, "models")
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		models, err := codexModels(ctx, command)
-		if err != nil || !reflect.DeepEqual(models, []string{"model-one", "model-two"}) {
-			t.Fatalf("models = %v, %v", models, err)
+		models, skills, err := codexModels(ctx, command)
+		if err != nil || !reflect.DeepEqual(models, []string{"model-one", "model-two"}) || len(skills) != 0 {
+			t.Fatalf("models = %v, skills = %+v, %v", models, skills, err)
+		}
+	})
+	t.Run("discovers enabled skills alongside models and ignores skills/list error", func(t *testing.T) {
+		command, _ := codexTestCommand(t, "models-skills")
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		models, skills, err := codexModels(ctx, command)
+		wantSkills := []Skill{
+			{Name: "alpha", Description: "Short alpha"},
+			{Name: "beta", Description: "Long beta"},
+		}
+		if err != nil || !reflect.DeepEqual(models, []string{"model-one", "model-two"}) || !reflect.DeepEqual(skills, wantSkills) {
+			t.Fatalf("models = %v, skills = %+v, %v", models, skills, err)
+		}
+
+		errCmd, _ := codexTestCommand(t, "models-skills-error")
+		models, skills, err = codexModels(ctx, errCmd)
+		if err != nil || !reflect.DeepEqual(models, []string{"model-one", "model-two"}) || len(skills) != 0 {
+			t.Fatalf("models-skills-error: models = %v, skills = %+v, %v", models, skills, err)
 		}
 	})
 	t.Run("resumes a native thread with the session MCP", func(t *testing.T) {
@@ -128,7 +161,8 @@ func TestCodexAppServer(t *testing.T) {
 				t.Fatalf("native default model = %q", c.Model())
 			}
 			text, err := c.Turn(t.Context(), "delegate")
-			if !errors.Is(err, ErrCodexQuota) || !Quota(err) || !strings.Contains(err.Error(), "usage exhausted") || text != "partial work" {
+			var hErr *Error
+			if !errors.Is(err, ErrQuota) || !errors.As(err, &hErr) || hErr.Harness != "codex" || hErr.Kind != KindQuota || !Quota(err) || !strings.Contains(err.Error(), "usage exhausted") || text != "partial work" {
 				t.Fatalf("quota turn = %q, %v", text, err)
 			}
 			if c.ID() != "thread-1" {
@@ -305,7 +339,44 @@ func TestCodexProcess(t *testing.T) {
 		os.Exit(0)
 	}
 	reply(auth, map[string]any{"account": map[string]string{"type": "chatgpt"}})
-	if mode == "models" {
+	if mode == "usage" || mode == "usage-empty" || mode == "usage-error" {
+		req := read("account/rateLimits/read")
+		if string(req.Params) != `{}` {
+			os.Exit(2)
+		}
+		switch mode {
+		case "usage-empty":
+			reply(req, map[string]any{})
+		case "usage-error":
+			write(map[string]any{"id": req.ID, "error": map[string]any{"code": -32603, "message": "rate limits unavailable"}})
+		default:
+			reply(req, map[string]any{
+				"rateLimits": map[string]any{
+					"limitId":   "codex",
+					"limitName": "Codex",
+					"planType":  "pro",
+					"primary":   map[string]any{"usedPercent": 42.5, "windowDurationMins": 300, "resetsAt": 1766422800},
+					"secondary": map[string]any{"usedPercent": 115, "windowDurationMins": 10080, "resetsAt": 1766937600},
+				},
+				"rateLimitsByLimitId": map[string]any{
+					"codex": map[string]any{
+						"limitId":   "codex",
+						"limitName": "Codex",
+						"planType":  "pro",
+						"primary":   map[string]any{"usedPercent": 42.5, "windowDurationMins": 300, "resetsAt": 1766422800},
+					},
+					"codex_spark": map[string]any{
+						"limitId":   "codex_spark",
+						"limitName": "Codex Spark",
+						"primary":   map[string]any{"usedPercent": -5, "windowDurationMins": 1440},
+						"secondary": map[string]any{"usedPercent": 10, "windowDurationMins": 90},
+					},
+				},
+			})
+		}
+		os.Exit(0)
+	}
+	if mode == "models" || mode == "models-skills" || mode == "models-skills-error" {
 		first := read("model/list")
 		if string(first.Params) != `{"includeHidden":false}` {
 			os.Exit(2)
@@ -324,6 +395,27 @@ func TestCodexProcess(t *testing.T) {
 			map[string]any{"id": "model-two"},
 			map[string]any{},
 		}})
+		if mode == "models-skills" || mode == "models-skills-error" {
+			req := read("skills/list")
+			var params struct {
+				CWDs []string `json:"cwds"`
+			}
+			if err := json.Unmarshal(req.Params, &params); err != nil || len(params.CWDs) != 1 || params.CWDs[0] == "" {
+				os.Exit(2)
+			}
+			if mode == "models-skills-error" {
+				write(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
+			} else {
+				reply(req, map[string]any{"data": []any{
+					map[string]any{"skills": []any{
+						map[string]any{"name": "beta", "description": "Long beta", "enabled": true},
+						map[string]any{"name": "disabled", "description": "Skip", "enabled": false},
+						map[string]any{"name": "alpha", "description": "Long alpha", "shortDescription": "Short\n  alpha"},
+						map[string]any{"name": "alpha", "description": "Duplicate"},
+					}},
+				}})
+			}
+		}
 		os.Exit(0)
 	}
 	method := "thread/start"
@@ -533,5 +625,101 @@ func TestCodexModes(t *testing.T) {
 	}
 	if c, err := startCodexTest(t, "permissive", Options{Mode: ModeAsk}); err == nil || !strings.Contains(err.Error(), "did not apply the ask mode") {
 		t.Fatal(c, err)
+	}
+}
+
+func TestCodexUsage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	t.Run("parses rateLimits and deduplicates rateLimitsByLimitId", func(t *testing.T) {
+		cmd, _ := codexTestCommand(t, "usage")
+		got := codexUsage(ctx, cmd)
+		want := ProviderUsage{
+			Provider: "codex",
+			Plan:     "pro",
+			Groups: []UsageGroup{
+				{
+					Name: "Codex",
+					Windows: []UsageWindow{
+						{Label: "5h", UsedPercent: 42.5, ResetsAt: time.Unix(1766422800, 0).UTC()},
+						{Label: "weekly", UsedPercent: 100, ResetsAt: time.Unix(1766937600, 0).UTC()},
+					},
+				},
+				{
+					Name: "Codex Spark",
+					Windows: []UsageWindow{
+						{Label: "1d", UsedPercent: 0},
+						{Label: "90m", UsedPercent: 10},
+					},
+				},
+			},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("usage = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("reports note when no limits returned", func(t *testing.T) {
+		cmd, _ := codexTestCommand(t, "usage-empty")
+		got := codexUsage(ctx, cmd)
+		if got.Err != "" || got.Note == "" || len(got.Groups) != 0 {
+			t.Fatalf("usage = %+v", got)
+		}
+	})
+
+	t.Run("reports RPC and auth errors", func(t *testing.T) {
+		errCmd, _ := codexTestCommand(t, "usage-error")
+		if got := codexUsage(ctx, errCmd); !strings.Contains(got.Err, "rate limits unavailable") {
+			t.Fatalf("usage-error = %+v", got)
+		}
+		authCmd, _ := codexTestCommand(t, "apiKey")
+		if got := codexUsage(ctx, authCmd); !strings.Contains(got.Err, "ChatGPT sign-in") {
+			t.Fatalf("apiKey usage = %+v", got)
+		}
+	})
+}
+
+func TestUsageAll(t *testing.T) {
+	if got := usageAll(t.Context(), providers, nil); got != nil {
+		t.Fatalf("nil names = %+v, want nil", got)
+	}
+	release := make(chan struct{})
+	started := make(chan string, 2)
+	list := []provider{
+		{name: "codex", usage: func(context.Context) ProviderUsage {
+			started <- "codex"
+			<-release
+			return ProviderUsage{Plan: "pro"}
+		}},
+		{name: "claude", usage: func(context.Context) ProviderUsage {
+			t.Error("claude should not be queried")
+			return ProviderUsage{}
+		}},
+		{name: "agy", usage: func(context.Context) ProviderUsage {
+			started <- "agy"
+			<-release
+			return ProviderUsage{Err: "boom"}
+		}},
+	}
+	done := make(chan []ProviderUsage, 1)
+	go func() {
+		done <- usageAll(t.Context(), list, []string{"agy", "codex", "agy"})
+	}()
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("providers did not start in parallel")
+		}
+	}
+	close(release)
+	got := <-done
+	want := []ProviderUsage{
+		{Provider: "codex", Plan: "pro"},
+		{Provider: "agy", Err: "boom"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("usageAll = %+v, want %+v", got, want)
 	}
 }

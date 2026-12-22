@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -134,6 +136,93 @@ func TestOutsideRepository(t *testing.T) {
 	if _, err := DiffFrom(t.Context(), ""); !errors.Is(err, ErrOutsideRepository) {
 		t.Fatalf("DiffFrom err = %v", err)
 	}
+}
+
+func TestContains(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	t.Chdir(root)
+	writePath(t, "inside.txt", "ok\n")
+	if !Contains(root, "inside.txt") {
+		t.Fatal("expected relative in-repo file to be contained")
+	}
+	if !Contains(root, filepath.Join(root, "inside.txt")) {
+		t.Fatal("expected absolute in-repo file to be contained")
+	}
+	if !Contains(root, filepath.Join(root, "missing", "dir", "file.txt")) {
+		t.Fatal("expected missing-leaf path inside root to be contained")
+	}
+	if Contains(root, "") {
+		t.Fatal("expected empty path to be rejected")
+	}
+	if Contains(root, filepath.Join(outside, "escape.txt")) {
+		t.Fatal("expected outside path to be rejected")
+	}
+	if Contains(root, filepath.Join("..", "escape.txt")) {
+		t.Fatal("expected parent-relative escape to be rejected")
+	}
+	t.Run("symlink escape", func(t *testing.T) {
+		link := filepath.Join(root, "link-out")
+		if err := os.Symlink(outside, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if Contains(root, filepath.Join(link, "file.txt")) {
+			t.Fatal("expected symlink escape to be rejected")
+		}
+	})
+	t.Run("broken symlink", func(t *testing.T) {
+		broken := filepath.Join(root, "broken-link")
+		if err := os.Symlink(filepath.Join(outside, "nonexistent"), broken); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if Contains(root, broken) {
+			t.Fatal("expected broken symlink to be rejected")
+		}
+	})
+	if runtime.GOOS == "windows" {
+		junction := filepath.Join(root, "junction")
+		if err := exec.Command("cmd", "/c", "mklink", "/J", junction, outside).Run(); err != nil {
+			t.Fatal(err)
+		}
+		if Contains(root, filepath.Join(junction, "file.txt")) {
+			t.Fatal("expected Windows junction escape to be rejected")
+		}
+	}
+}
+
+func TestBranch(t *testing.T) {
+	t.Run("outside repository", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		if got := Branch(t.Context()); got != "" {
+			t.Fatalf("Branch() outside repo = %q, want empty", got)
+		}
+	})
+
+	t.Run("normal branch and detached head", func(t *testing.T) {
+		initRepo(t)
+		initial := Branch(t.Context())
+		if initial == "" || strings.HasPrefix(initial, "@") {
+			t.Fatalf("unborn Branch() = %q, want branch name", initial)
+		}
+		writePath(t, "file.txt", "hello\n")
+		runGit(t, "add", "file.txt")
+		runGit(t, "commit", "-m", "initial")
+
+		runGit(t, "checkout", "-b", "feat/header-branch")
+		if got := Branch(t.Context()); got != "feat/header-branch" {
+			t.Fatalf("Branch() = %q, want feat/header-branch", got)
+		}
+
+		head, err := Head(t.Context())
+		if err != nil || head == "" {
+			t.Fatalf("Head() = %q, %v", head, err)
+		}
+		runGit(t, "checkout", "--detach", "HEAD")
+		got := Branch(t.Context())
+		if !strings.HasPrefix(got, "@") || !strings.HasPrefix(head, got[1:]) {
+			t.Fatalf("detached Branch() = %q, want prefix @ matching head %q", got, head)
+		}
+	})
 }
 
 func initRepo(t *testing.T) {

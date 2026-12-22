@@ -1,146 +1,113 @@
 <p align="center">
-  <img src="logo.png" alt="Relay" width="300">
+  <img src="images/logo-min.png" alt="" width="96">
 </p>
 
-<p align="center">
-  A minimal terminal chat for multi-model workflows across your local <strong>Codex</strong>, <strong>Claude Code</strong>, and <strong>Antigravity (<code>agy</code>)</strong> subscriptions.
-</p>
+<h1 align="center">Relay</h1>
 
-Relay keeps you in one shared workspace and conversation while letting you either switch the active orchestrator directly (`/model` or `F2`) or delegate a single-turn task to another model over Relay's internal MCP server. Each CLI keeps its own authentication, rules, skills, and MCP servers, and one permission mode (`/mode`) applies to all of them—Relay never stores API keys, copies credentials, or edits permanent CLI configs.
+<p align="center"><strong>One terminal. Multiple models. One conversation.</strong></p>
 
-## Prerequisites
+Relay is a terminal chat for **Codex**, **Claude Code**, and **Antigravity**. Switch models mid-conversation or delegate a task to another model in the same project. Each CLI keeps your existing login, rules, skills, and MCP servers.
 
-- Go 1.26+ (to build from source)
-- Git (optional; enables `/diff` and repository-wide locking)
-- Authenticated local CLI subscriptions on `PATH`:
-  - `codex login`
-  - `claude auth login`
-  - `agy login`
+![Relay running Claude Code with the model, permission mode, and available commands visible](images/terminal-screenshot.png)
 
-To delegate between providers, at least two CLIs must be logged in.
+## Installation
 
-## Install and Update
+Install at least one supported CLI, make sure it’s on your `PATH`, and sign in with `codex login`, `claude auth login`, or `agy login`. To delegate across providers, sign in to both. Git is optional and enables `/diff`.
 
-No local clone required. Session history, `defaults.json`, and `mode.json` live outside the binary, so updating keeps your data intact.
+### Option 1 · Go
 
-### Option 1: Prebuilt binary (no Go required)
-
-**Windows (PowerShell)**
-
-```powershell
-$dir = "$env:LOCALAPPDATA\Programs\relay"
-New-Item -ItemType Directory -Force $dir | Out-Null
-Invoke-WebRequest "https://github.com/nushey/relay/releases/latest/download/relay-windows-amd64.exe" -OutFile "$dir\relay.exe"
-# Add $dir to your user PATH once if it isn't already there:
-[Environment]::SetEnvironmentVariable("Path", "$([Environment]::GetEnvironmentVariable('Path', 'User'));$dir", "User")
-```
-
-To **update** on Windows, re-run the `Invoke-WebRequest` command (close any running `relay.exe` first). Verify optionally against `checksums.txt` from the release with `Get-FileHash "$dir\relay.exe" -Algorithm SHA256`.
-
-**Linux**
-
-```sh
-curl -fsSL https://github.com/nushey/relay/releases/latest/download/relay-linux-amd64 -o /tmp/relay
-chmod +x /tmp/relay
-sudo mv /tmp/relay /usr/local/bin/relay   # or mv /tmp/relay ~/.local/bin/relay
-```
-
-To **update** on Linux, re-run the same three commands. Verify optionally with:
-
-```sh
-curl -fsSLO https://github.com/nushey/relay/releases/latest/download/checksums.txt
-sha256sum -c checksums.txt --ignore-missing
-```
-
-### Option 2: `go install` (requires Go 1.26+, no clone)
-
-Install or update on both Windows and Linux with the same command:
+Use Go 1.26 or later to install or update Relay.
 
 ```sh
 go install github.com/nushey/relay/cmd/relay@latest
 ```
 
-Make sure `%USERPROFILE%\go\bin` (Windows) or `~/go/bin` (Linux) is on your `PATH`.
+Add Go’s binary directory to your `PATH`. Run `go env GOBIN` to find it. If the output is empty, use the `bin` folder under `go env GOPATH` (usually `%USERPROFILE%\go\bin` on Windows or `~/go/bin` on Linux).
 
-Release binaries are published automatically on `v*` tags via GitHub Actions. On Windows, `relay.exe` embeds the `logo-min.png` icon from `cmd/relay/rsrc_windows_amd64.syso`.
+### Option 2 · Download a binary
 
-### Run
+Choose your platform from the [latest release](https://github.com/nushey/relay/releases/latest).
 
-Open any project directory and run:
+| Platform | File | Setup |
+| --- | --- | --- |
+| Windows x64 | `relay-windows-amd64.exe` | Rename it to `relay.exe`. Create `%LOCALAPPDATA%\Programs\relay`, move the file there, and add the folder to your user `Path`. |
+| Linux x64 | `relay-linux-amd64` | From the download directory, run `install -Dm755 relay-linux-amd64 ~/.local/bin/relay`. Add `~/.local/bin` to your `PATH`. |
 
-```sh
-relay                # start with the first available CLI
-relay CLI/model      # start with a specific orchestrator target (e.g. relay codex/gpt-6.3-astra)
-relay resume         # reopen a saved session for the current project
-```
+### Check your PATH and start Relay
+
+1. Open a new terminal. Run `Get-Command relay` in PowerShell or `command -v relay` on Linux. The result should point to the binary you installed.
+2. Run `relay` in your project directory. Without a saved default, Relay tries Codex, then Claude Code, then Antigravity.
+3. Type `/models` to see what’s available. Press `F2` to switch models.
+
+If you’re using Codex and signed in to Claude Code, try delegating a review.
+
+> Ask Claude Code to review my uncommitted changes for bugs. Report what it finds without editing any files.
+
+Press `F3` to follow the review. The result comes back to the same conversation.
 
 ## Commands
 
-| Command | Effect |
+Use a name from `/models` wherever you see `CLI/model`. To start with a specific model, run `relay CLI/model` in your terminal. Inside Relay, type `/` to browse commands.
+
+| Command | Purpose |
 | --- | --- |
-| `/models` | List discovered `CLI/model` targets across authenticated harnesses. |
-| `/model [CLI/model]` | Switch the active orchestrator (accepts a bare model name when unambiguous). With no argument, opens the same model picker as **`F2`**; without an interactive terminal, prints the current orchestrator. |
-| `/default plan\|implement\|review\|* CLI/model` | Set a flat global default target for a role or fallback (`*`). Pass `-` to remove a default. With no arguments, lists configured defaults. |
-| `/mode [ask\|auto\|yolo]` | Show or change the permission mode for the orchestrator and later subagents, keeping the conversation. See [Permissions](#permissions). |
-| `/jobs` | List delegated jobs with ID, target, state, observed model, and result/error. |
-| `/diff [id]` | Show current Git status/diff plus changes during the last turn, or changes recorded for delegation `id`. |
-| `/retry` | When the **orchestrator** is paused on quota, resend the pending input on the same thread (or use `/model CLI/model` to continue on a new thread). |
-| `/retry CLI/model` | When a **subagent** is paused on quota, continue it on a new thread with the short handoff summary. |
-| `/help` | Show the command summary. |
+| `/models` | List available models by CLI. |
+| `/model [CLI/model]` | Pick a model or switch directly by name. |
+| `/default [CLI/model]` | Set the startup model for all projects. Use `/default -` to clear it. |
+| `/new`, `/clear` | Start a fresh conversation on the current model. |
+| `/resume` | Reopen a saved conversation for this directory. |
+| `/mode [mode]` | Show the current mode or set it to `ask`, `auto`, or `yolo`. |
+| `/skill [filter]` | Find a skill from the active CLI and insert it into your prompt. |
+| `/jobs` | Check the status and results of delegated tasks. |
+| `/diff [id]` | Show Git changes for the project or a specific job. |
+| `/usage` | Check provider limits and reset times. |
+| `/retry [CLI/model]` | Continue a task paused by a usage limit. |
+| `/help` | List the commands available in your installed version. |
 | `/exit` | Quit Relay. |
 
-**Keys:** `F2` opens the model picker (type to filter, `Esc` closes it), `Esc` cancels the running turn, `PgUp`/`PgDn` scrolls history, `y`/`s`/`n` + `Enter` answers permission prompts (`Esc` or empty `Enter` denies), and `Ctrl+C` exits.
+## Keyboard shortcuts
 
-Cancelling stops the orchestrator or subagent and the commands it started. Files it already changed stay changed. The next message continues the same thread, and a cancelled delegation is recorded as `cancelled`.
+| Shortcut | Action |
+| --- | --- |
+| `Enter` | Send a message or confirm a selection. |
+| `Shift+Enter` or `Ctrl+J` | Insert a line break. |
+| `F2` | Open the model picker. Type to filter. |
+| `F3` | Open, cycle through, or close delegated task details. |
+| `Shift+Tab` | Cycle through permission modes. |
+| `↑` / `↓` | Navigate a list, move between draft lines, or scroll the chat. |
+| `PgUp` / `PgDn` | Scroll one page at a time. |
+| `Ctrl+W` or `Ctrl+Backspace` | Delete the previous word. |
+| `Ctrl+Delete` | Delete the next word. |
+| `Ctrl+U` | Clear the input. |
+| `Esc` | Close a menu or panel, deny a prompt, or stop the running task. |
+| `Ctrl+C` | Quit Relay. |
 
-## How Delegation Works
+## Permission modes
 
-Relay exposes a session-scoped internal MCP server over stdio (`relay mcp`) with four tools: `list_models`, `delegate`, `agent_status`, and `agent_result`.
+The first session starts in `ask`. Your selection applies to the active model and delegated tasks. A pending change in the header takes effect on the next turn.
 
-1. Ask in chat to delegate (optionally naming a target model) or let the orchestrator choose from `list_models` and `/default`.
-2. Target resolution follows: explicit chat request > flat global `/default <role|*>` > orchestrator choice. If an explicitly requested model is unavailable, Relay reports an error without silent substitution.
-3. The orchestrator calls `delegate` and ends its turn. Relay records `baseHead`, runs the subagent as a single turn in the shared working tree, computes the diff against `baseHead` (`git status --short`, `git log --oneline <baseHead>..HEAD`, `git diff <baseHead>`), and returns the job ID and status to the orchestrator.
-4. The orchestrator reads `agent_result` and reports the plain-text outcome or asks you when a decision is needed.
+| Mode | What happens |
+| --- | --- |
+| `ask` | Relay requests approval for commands and edits, with the exceptions below. |
+| `auto` | Each CLI decides when to ask for approval. |
+| `yolo` | Commands and edits run without approval, even outside the project. |
 
-**Single shared writer:** Relay uses no Git worktrees. A project lock (`active.lock`) prevents two Relay sessions from writing to the same repository at the same time, and only one agent (orchestrator or subagent) runs per turn.
+> **Your choice persists across all projects and sessions.** After using `yolo`, run `/mode ask` to restore approval prompts.
 
-## Permissions
+In `ask`, Codex may run trusted commands without prompting and runs approved commands without a sandbox. Antigravity can edit project files without asking. Claude Code allows Relay’s read-only tools and follows your own rules for third-party MCP tools.
 
-`/mode` sets one permission mode for every CLI. The header always shows it, the first run uses `ask`, and the last selected mode is restored in every project.
+At an approval prompt, press `y` to allow once, `s` to allow for this session when offered, or `n` to deny. Press `Enter` to confirm. Session approval covers the exact command or **all file edits inside the project**.
 
-| Mode | Effect | Claude Code | Codex | Antigravity |
-| --- | --- | --- | --- | --- |
-| `ask` | Commands and file edits need your approval, even when the CLI's own configuration allows them. | `manual` plus `ask` rules for shell and edit tools | `untrusted`, no sandbox | `default` |
-| `auto` | Each CLI decides what needs your approval. | `auto` | `on-request`, automatic reviewer, `workspace-write` sandbox | `auto` |
-| `yolo` | Commands and file edits run without approval. | `bypassPermissions` | `never`, no sandbox | `--dangerously-skip-permissions` |
+## Sessions and recovery
 
-> **`yolo` lets the orchestrator and subagents run any command with your user account, inside or outside the project.** It stays active in later sessions and other projects until you select another mode.
+| Situation | What to do |
+| --- | --- |
+| Reopen a conversation | Run `relay resume` from the same directory or use `/resume` in chat. |
+| A task stopped unexpectedly | Run `git status` to check for partial changes. Cancelling a task leaves existing edits in place. |
+| The active model hit a limit | Use `/retry` after the limit resets, or `/model CLI/model` to continue on another model. |
+| A delegated task hit a limit | Use `/retry CLI/model` to send the pending task to another model. |
+| The original CLI thread is unavailable | Use `/model` to start a new thread with the saved conversation visible. |
 
-Relay passes the mode when it starts or resumes a thread and never edits CLI configuration. If a CLI or model does not accept a mode, Relay reports it instead of using a more permissive one. Claude Code reports its mode only when a turn starts, so that error appears on the next message.
+When you switch models, Relay passes a short summary of recent goals, delegated work, and Git status to the new model. Keep secrets out of chat. Relay doesn’t redact them from summaries.
 
-A prompt shows who asks, the action, and the command or path:
-
-- **Allow once** approves that request.
-- **Allow for this session** approves the exact same command, or any file edit inside the project, until Relay closes. It is offered only for those requests and is not saved.
-- **Deny** rejects it. Actions denied to a subagent are listed for the orchestrator as `denied_actions` in `agent_result`.
-
-Limits in `ask`:
-
-- **Claude Code:** Relay's read-only MCP tools run without a prompt. Third-party MCP tools follow your own Claude Code rules.
-- **Codex:** Approved commands run without a sandbox, so your approval is the only barrier. Codex may run commands it considers safe, such as reads, without a prompt. `delegate` asks for approval.
-- **Antigravity:** Its `default` mode edits files inside the project without a prompt. Shell commands do prompt.
-
-## Sessions, Quota Pauses, and Handoffs
-
-- **Persistence:** Conversations, job records, and diffs are saved outside the project in `%APPDATA%\relay` (Windows) or `$XDG_CONFIG_HOME/relay` / `~/.config/relay` (Linux). Global defaults and the permission mode live in `defaults.json` and `mode.json` in that same directory.
-- **Resume:** `relay resume` reloads a project's session history. If any job was saved in the `running` state, Relay marks it `interrupted` and prints a one-line non-blocking warning so you can check `git status`. An unreadable session file is skipped with a warning and left untouched.
-- **Quota pauses:** If the orchestrator or a subagent hits a quota limit, Relay stops without switching providers silently and keeps the pending input/task. Resume with `/retry` (or `/model CLI/model`) for the orchestrator, or `/retry CLI/model` for a subagent.
-- **Handoffs:** Switching orchestrators with `/model` or retrying a paused subagent passes a short (~25-line) plain summary of recent goals, recent delegation outcomes, and `git status --short`. Relay does **not** perform automated regex secret redaction—avoid pasting secrets or credentials into chat.
-
-## Verification
-
-```sh
-go test ./...
-go vet ./...
-go build ./cmd/relay
-```
+Relay saves conversations, jobs, and diffs outside your project in `%APPDATA%\relay` on Windows or `$XDG_CONFIG_HOME/relay` (usually `~/.config/relay`) on Linux.

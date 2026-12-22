@@ -17,12 +17,29 @@ import (
 	"github.com/nushey/relay/internal/changes"
 )
 
+type Role string
+
+const (
+	RoleSystem       Role = "system"
+	RoleUser         Role = "user"
+	RoleOrchestrator Role = "orchestrator"
+	RoleSubagent     Role = "subagent"
+	RoleError        Role = "error"
+	RoleDiff         Role = "diff"
+)
+
+type Entry struct {
+	Role  Role   `json:"role"`
+	Title string `json:"title,omitempty"`
+	Text  string `json:"text,omitempty"`
+}
+
 type History struct {
 	ID                       string
 	Updated                  time.Time
 	Harness, Model, NativeID string
 	Observed                 string
-	Messages                 []string
+	Entries                  []Entry
 	Goals                    []string
 	Jobs                     []Job
 	Diffs                    map[string]string
@@ -109,37 +126,42 @@ func writeJSON(path string, value any) error {
 	return os.Rename(f.Name(), path)
 }
 
-func (s *Store) Defaults() (Preferences, error) {
-	rules := Preferences{}
+func (s *Store) DefaultModel() (string, error) {
+	var saved struct {
+		Model string `json:"model"`
+	}
 	raw, err := os.ReadFile(filepath.Join(s.root, "defaults.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return rules, nil
+		return "", nil
 	}
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	if err := json.Unmarshal(raw, &rules); err != nil {
-		return nil, err
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return "", err
 	}
-	if rules == nil {
-		rules = Preferences{}
-	}
-	return rules, nil
+	return saved.Model, nil
 }
 
-func (s *Store) SaveDefaults(rules Preferences) error {
-	return writeJSON(filepath.Join(s.root, "defaults.json"), rules)
+func (s *Store) SaveDefaultModel(target string) error {
+	return writeJSON(filepath.Join(s.root, "defaults.json"), map[string]string{"model": target})
 }
 
-func (s *Store) Mode() string {
+func (s *Store) Mode() (string, error) {
 	var saved struct {
 		Mode string `json:"mode"`
 	}
 	raw, err := os.ReadFile(filepath.Join(s.root, "mode.json"))
-	if err != nil || json.Unmarshal(raw, &saved) != nil {
-		return ""
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
 	}
-	return saved.Mode
+	if err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return "", err
+	}
+	return saved.Mode, nil
 }
 
 func (s *Store) SaveMode(mode string) error {
@@ -180,6 +202,8 @@ func (s *Store) List() (list []History, skipped []string, err error) {
 }
 
 func (c *Coordinator) Restore(h *History) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.Paused, c.Principal, c.Handoff = h.Paused, h.Principal, h.Handoff
 	for _, j := range h.Jobs {
 		c.jobs[j.ID] = j

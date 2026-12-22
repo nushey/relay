@@ -1,18 +1,18 @@
 package harness
 
 import (
+	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
-
-var ErrCodexQuota = errors.New("Codex quota exhausted")
 
 var codexPolicies = map[Mode]struct{ approval, reviewer, sandbox, applied string }{
 	ModeAsk:  {"untrusted", "user", "danger-full-access", "dangerFullAccess"},
@@ -53,10 +53,6 @@ type codexTurn struct {
 	} `json:"error"`
 }
 
-func StartCodex(ctx context.Context, executable, endpoint, secret, model string, approve func(Permission) bool) (*Codex, error) {
-	return OpenCodex(ctx, Options{Executable: executable, Endpoint: endpoint, Secret: secret, Approve: approve}, model, "")
-}
-
 func OpenCodex(ctx context.Context, options Options, model, resume string) (*Codex, error) {
 	return openCodex(ctx, exec.CommandContext, options, model, resume)
 }
@@ -78,7 +74,7 @@ func startCodex(ctx context.Context, command func(context.Context, string, ...st
 	if err != nil {
 		return nil, err
 	}
-	c := &Codex{process: p, options: options, progress: tracker{report: options.Progress, secret: options.Secret}}
+	c := &Codex{process: p, options: options, progress: tracker{report: options.Progress, activity: options.Activity, secret: options.Secret}}
 	if err := c.initialize(ctx); err != nil {
 		c.Close()
 		if strings.Contains(p.stderr.String(), "failed to initialize sqlite state runtime") {
@@ -107,7 +103,7 @@ func (c *Codex) initialize(ctx context.Context) error {
 		return err
 	}
 	if account.Account.Type != "chatgpt" {
-		return errors.New("Codex requires an active ChatGPT sign-in")
+		return harnessError("codex", KindAuth, "Codex requires an active ChatGPT sign-in", nil)
 	}
 	return nil
 }
@@ -121,11 +117,11 @@ func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, res
 		params["excludeTurns"] = true
 	}
 	if executable != "" {
-		server := "mcp_servers.relay_" + strings.ToLower(rand.Text())
+		server := "mcp_servers." + relayServerName()
 		params["config"] = map[string]any{server: map[string]any{
 			"command":  executable,
 			"args":     []string{"mcp"},
-			"env":      map[string]string{"RELAY_ENDPOINT": endpoint, "RELAY_SECRET": c.options.Secret},
+			"env":      mcpEnvMap(Options{Endpoint: endpoint, Secret: c.options.Secret}),
 			"required": true,
 		}}
 	}
@@ -151,16 +147,16 @@ func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, res
 		return err
 	}
 	if resume != "" && thread.Thread.ID != resume {
-		return fmt.Errorf("%w: Codex did not return the requested thread ID", ErrSessionNotFound)
+		return harnessError("codex", KindSessionNotFound, "Codex did not return the requested thread ID", nil)
 	}
 	if thread.Thread.ID == "" {
-		return errors.New("Codex did not return a thread ID")
+		return harnessError("codex", KindProtocol, "Codex did not return a thread ID", nil)
 	}
 	if model != "" && thread.Model != "" && thread.Model != model {
 		return fmt.Errorf("Codex selected %q for requested model %q", thread.Model, model)
 	}
 	if managed && (string(thread.Approval) != strconv.Quote(policy.approval) || thread.Reviewer != policy.reviewer || thread.Sandbox.Type != policy.applied) {
-		return c.options.Mode.rejected("Codex", fmt.Sprintf("%s, %s, %s", thread.Approval, thread.Reviewer, thread.Sandbox.Type))
+		return c.options.Mode.rejected("codex", "Codex", fmt.Sprintf("%s, %s, %s", thread.Approval, thread.Reviewer, thread.Sandbox.Type))
 	}
 	c.threadID = thread.Thread.ID
 	c.model = thread.Model
@@ -175,14 +171,23 @@ func (c *Codex) Model() string {
 	return c.model
 }
 
+func (c *Codex) SetMode(context.Context, Mode) error {
+	return ErrLiveModeUnsupported
+}
+
 func CodexModels(ctx context.Context) ([]string, error) {
+	models, _, err := codexModels(ctx, exec.CommandContext)
+	return models, err
+}
+
+func codexDiscover(ctx context.Context) ([]string, []Skill, error) {
 	return codexModels(ctx, exec.CommandContext)
 }
 
-func codexModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) ([]string, error) {
+func codexModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) ([]string, []Skill, error) {
 	c, err := startCodex(ctx, command, Options{})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer c.Close()
 
@@ -201,7 +206,7 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 			NextCursor string `json:"nextCursor"`
 		}
 		if err := c.call(ctx, "model/list", params, &page); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, entry := range page.Data {
 			if entry.Hidden || (len(entry.InputModalities) > 0 && !slices.Contains(entry.InputModalities, "text")) {
@@ -217,14 +222,144 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 			}
 		}
 		if page.NextCursor == "" {
-			return models, nil
+			break
 		}
 		if cursors[page.NextCursor] {
-			return nil, errors.New("Codex repeated a model list cursor")
+			return nil, nil, errors.New("Codex repeated a model list cursor")
 		}
 		cursors[page.NextCursor] = true
 		params["cursor"] = page.NextCursor
 	}
+	var skills []Skill
+	if cwd, err := os.Getwd(); err == nil {
+		var res struct {
+			Data []struct {
+				Skills []struct {
+					Name             string `json:"name"`
+					Description      string `json:"description"`
+					ShortDescription string `json:"shortDescription"`
+					Enabled          *bool  `json:"enabled"`
+				} `json:"skills"`
+			} `json:"data"`
+		}
+		if err := c.call(ctx, "skills/list", map[string]any{"cwds": []string{cwd}}, &res); err == nil {
+			seenSkill := make(map[string]bool)
+			for _, group := range res.Data {
+				for _, s := range group.Skills {
+					if s.Enabled != nil && !*s.Enabled {
+						continue
+					}
+					name := cleanSkillText(s.Name)
+					if name == "" || seenSkill[name] {
+						continue
+					}
+					seenSkill[name] = true
+					skills = append(skills, Skill{
+						Name:        name,
+						Description: cmp.Or(cleanSkillText(s.ShortDescription), cleanSkillText(s.Description)),
+					})
+				}
+			}
+			slices.SortFunc(skills, func(a, b Skill) int { return cmp.Compare(a.Name, b.Name) })
+		}
+	}
+	return models, skills, nil
+}
+
+type codexRateWindow struct {
+	UsedPercent        float64 `json:"usedPercent"`
+	WindowDurationMins int     `json:"windowDurationMins"`
+	ResetsAt           int64   `json:"resetsAt"`
+}
+
+type codexRateLimit struct {
+	LimitID   string           `json:"limitId"`
+	LimitName string           `json:"limitName"`
+	PlanType  string           `json:"planType"`
+	Primary   *codexRateWindow `json:"primary"`
+	Secondary *codexRateWindow `json:"secondary"`
+}
+
+func (r codexRateLimit) windows() []UsageWindow {
+	var out []UsageWindow
+	for _, item := range []struct {
+		fallback string
+		w        *codexRateWindow
+	}{
+		{"primary", r.Primary},
+		{"secondary", r.Secondary},
+	} {
+		if item.w == nil {
+			continue
+		}
+		var resets time.Time
+		if item.w.ResetsAt > 0 {
+			resets = time.Unix(item.w.ResetsAt, 0).UTC()
+		}
+		out = append(out, UsageWindow{
+			Label:       cmp.Or(formatWindowMinutes(item.w.WindowDurationMins), item.fallback),
+			UsedPercent: clampPercent(item.w.UsedPercent),
+			ResetsAt:    resets,
+		})
+	}
+	return out
+}
+
+func codexUsageProbe(ctx context.Context) ProviderUsage {
+	return codexUsage(ctx, exec.CommandContext)
+}
+
+func codexUsage(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) ProviderUsage {
+	u := ProviderUsage{Provider: "codex"}
+	c, err := startCodex(ctx, command, Options{})
+	if err != nil {
+		u.Err = err.Error()
+		return u
+	}
+	defer c.Close()
+
+	var res struct {
+		RateLimits          *codexRateLimit           `json:"rateLimits"`
+		RateLimitsByLimitID map[string]codexRateLimit `json:"rateLimitsByLimitId"`
+	}
+	if err := c.call(ctx, "account/rateLimits/read", map[string]any{}, &res); err != nil {
+		u.Err = err.Error()
+		return u
+	}
+	seen := map[string]bool{}
+	add := func(fallbackID string, rl codexRateLimit) {
+		id := cmp.Or(rl.LimitID, fallbackID)
+		if id != "" {
+			if seen[id] {
+				return
+			}
+			seen[id] = true
+		}
+		if u.Plan == "" && rl.PlanType != "" {
+			u.Plan = rl.PlanType
+		}
+		if ws := rl.windows(); len(ws) > 0 {
+			u.Groups = append(u.Groups, UsageGroup{
+				Name:    cmp.Or(rl.LimitName, id),
+				Windows: ws,
+			})
+		}
+	}
+	if res.RateLimits != nil {
+		add("", *res.RateLimits)
+	}
+	keys := make([]string, 0, len(res.RateLimitsByLimitID))
+	for k := range res.RateLimitsByLimitID {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		add(k, res.RateLimitsByLimitID[k])
+	}
+	if len(u.Groups) == 0 {
+		u.Note = "no usage limits reported"
+	}
+	return u
 }
 
 func (c *Codex) Turn(ctx context.Context, input string) (string, error) {
@@ -253,7 +388,7 @@ func (c *Codex) turn(ctx, wait context.Context, input string) (string, error) {
 		return "", err
 	}
 	if started.Turn.ID == "" {
-		return "", errors.New("Codex did not return a turn ID")
+		return "", harnessError("codex", KindProtocol, "Codex did not return a turn ID", nil)
 	}
 	stop := context.AfterFunc(ctx, func() {
 		c.family.hold()
@@ -319,11 +454,11 @@ func (c *Codex) turn(ctx, wait context.Context, input string) (string, error) {
 				switch string(event.Turn.Error.Info) {
 				case `"usageLimitExceeded"`, `"rateLimitExceeded"`, `"sessionBudgetExceeded"`, `"apiKeySpendLimitExceeded"`,
 					`"projectSpendLimitExceeded"`, `"organizationSpendLimitExceeded"`, `"gatewaySpendLimitExceeded"`:
-					return text, fmt.Errorf("%w: %s", ErrCodexQuota, c.redact(event.Turn.Error.Message))
+					return text, harnessError("codex", KindQuota, "Codex quota exhausted: "+c.redact(event.Turn.Error.Message), nil)
 				}
-				return text, fmt.Errorf("Codex turn %s: %s", event.Turn.Status, c.redact(event.Turn.Error.Message))
+				return text, harnessError("codex", KindProtocol, fmt.Sprintf("Codex turn %s: %s", event.Turn.Status, c.redact(event.Turn.Error.Message)), nil)
 			}
-			return text, fmt.Errorf("Codex turn %s", event.Turn.Status)
+			return text, harnessError("codex", KindProtocol, fmt.Sprintf("Codex turn %s", event.Turn.Status), nil)
 		}
 	}
 }
@@ -350,11 +485,11 @@ func (c *Codex) call(ctx context.Context, method string, params, result any) err
 			continue
 		}
 		if message.Error != nil {
-			err := fmt.Errorf("Codex %s (%d): %s", method, message.Error.Code, c.redact(message.Error.Message))
+			msg := fmt.Sprintf("Codex %s (%d): %s", method, message.Error.Code, c.redact(message.Error.Message))
 			if message.Error.Code == -32600 && strings.Contains(message.Error.Message, "no rollout found") {
-				return fmt.Errorf("%w: %w", ErrSessionNotFound, err)
+				return harnessError("codex", KindSessionNotFound, msg, errors.New(msg))
 			}
-			return err
+			return harnessError("codex", KindProtocol, msg, nil)
 		}
 		if result == nil {
 			return nil

@@ -34,8 +34,8 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	defer release()
 	h := &History{
 		NativeID:  "native",
-		Messages:  []string{"chat"},
-		Jobs:      []Job{{ID: "job", State: "completed", Result: "ok"}},
+		Entries:   []Entry{{Role: RoleUser, Text: "chat"}, {Role: RoleSubagent, Title: "[job] a/m · completed", Text: "ok"}},
+		Jobs:      []Job{{ID: "job", State: StateCompleted, Result: "ok"}},
 		Paused:    &Pause{Input: "paused", Job: "job"},
 		Principal: &Pause{Input: "pending", Job: "job"},
 		Handoff:   "facts",
@@ -46,24 +46,54 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	if entries, _, err := b.List(); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
 	}
-	if err := a.SaveDefaults(Preferences{"*": "b/two", "review": "a/one"}); err != nil {
+	if target, err := b.DefaultModel(); err != nil || target != "" {
+		t.Fatal("default without a saved value", target, err)
+	}
+	if err := a.SaveDefaultModel("b/two"); err != nil {
 		t.Fatal(err)
 	}
-	if rules, err := b.Defaults(); err != nil || rules["*"] != "b/two" || rules["review"] != "a/one" {
-		t.Fatal(rules, err)
+	if target, err := b.DefaultModel(); err != nil || target != "b/two" {
+		t.Fatal(target, err)
 	}
-	if mode := b.Mode(); mode != "" {
-		t.Fatal("mode without a saved value", mode)
+	if err := a.SaveDefaultModel(""); err != nil {
+		t.Fatal(err)
 	}
-	if err := a.SaveMode("yolo"); err != nil || b.Mode() != "yolo" {
-		t.Fatal(b.Mode(), err)
+	if target, err := b.DefaultModel(); err != nil || target != "" {
+		t.Fatal("cleared default", target, err)
 	}
-	if err := os.WriteFile(filepath.Join(a.root, "mode.json"), []byte("{"), 0600); err != nil || b.Mode() != "" {
-		t.Fatal("corrupt mode was used", b.Mode(), err)
+	if err := os.WriteFile(filepath.Join(a.root, "defaults.json"), []byte(`{"*":"b/two","review":"a/one"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := b.DefaultModel(); err != nil || target != "" {
+		t.Fatal("legacy defaults map did not load as empty", target, err)
+	}
+	if err := os.WriteFile(filepath.Join(a.root, "defaults.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := b.DefaultModel(); err == nil || target != "" {
+		t.Fatal("corrupt default did not return an error", target, err)
+	}
+	if mode, err := b.Mode(); err != nil || mode != "" {
+		t.Fatal("mode without a saved value", mode, err)
+	}
+	if err := a.SaveMode("yolo"); err != nil {
+		t.Fatal(err)
+	}
+	if mode, err := b.Mode(); err != nil || mode != "yolo" {
+		t.Fatal(mode, err)
+	}
+	if err := os.WriteFile(filepath.Join(a.root, "mode.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if mode, err := b.Mode(); err == nil || mode != "" {
+		t.Fatal("corrupt mode did not return an error", mode, err)
 	}
 	entries, _, err := a.List()
 	if err != nil || len(entries) != 1 || entries[0].NativeID != "native" {
 		t.Fatal(entries, err)
+	}
+	if !slices.Equal(entries[0].Entries, h.Entries) {
+		t.Fatalf("entries round-trip = %+v, want %+v", entries[0].Entries, h.Entries)
 	}
 	c := New(nil)
 	c.Restore(&entries[0])
@@ -192,7 +222,7 @@ func TestHistoryKeptByStartDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := legacy.Save(&History{ID: "legacy", Messages: []string{"old"}}); err != nil {
+	if err := legacy.Save(&History{ID: "legacy", Entries: []Entry{{Role: RoleSystem, Text: "old"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if entries, _, err := open(t, dir).List(); err != nil || len(entries) != 1 || entries[0].ID != "legacy" {

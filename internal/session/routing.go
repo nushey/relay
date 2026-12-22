@@ -10,16 +10,6 @@ import (
 
 var ErrQuota = errors.New("quota exhausted; choose a target to continue")
 
-type Preferences map[string]string
-
-func ValidDefaultKey(key string) bool {
-	switch key {
-	case "plan", "implement", "review", "*":
-		return true
-	}
-	return false
-}
-
 func (c *Coordinator) Available(name, model string) bool {
 	return slices.Contains(c.models[name], model) || slices.Contains(c.Aliases[name], model)
 }
@@ -50,18 +40,8 @@ func (c *Coordinator) Target(value string) (string, string, error) {
 }
 
 func (c *Coordinator) resolve(r Request) (string, string, error) {
-	if r.Automatic || r.Model == "" {
-		if r.Role != "" {
-			if value := c.Defaults[r.Role]; value != "" {
-				return c.Target(value)
-			}
-		}
-		if value := c.Defaults["*"]; value != "" {
-			return c.Target(value)
-		}
-	}
 	if r.Model == "" {
-		return "", "", errors.New("no target specified and no default configured")
+		return "", "", errors.New("no target specified")
 	}
 	if r.Harness == "" {
 		return c.Target(r.Model)
