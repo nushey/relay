@@ -74,6 +74,10 @@ func (m *model) View() tea.View {
 		}
 	}
 
+	if m.quitArmed {
+		hints = "Press Ctrl+C again to quit"
+	}
+
 	screen := []string{m.renderHeader(width)}
 	if height >= 6 {
 		screen = append(screen, styleBorderDim.Render(strings.Repeat("─", width)))
@@ -453,8 +457,9 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 		}
 		bodyWidth := max(1, innerWidth-2)
 		wrapped, curRow, curCol := wrapInput(shown, in.pos, bodyWidth)
-		start := max(0, curRow-2)
-		end := min(len(wrapped), start+3)
+		maxRows := max(3, height/3)
+		start := max(0, curRow-maxRows+1)
+		end := min(len(wrapped), start+maxRows)
 		rows := append([]string{}, promptRows...)
 		for i := start; i < end; i++ {
 			prefix := "  "

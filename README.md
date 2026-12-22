@@ -74,13 +74,16 @@ Use a name from `/models` wherever you see `CLI/model`. To start with a specific
 | `F2` | Open the model picker. Type to filter. |
 | `F3` | Open, cycle through, or close delegated task details. |
 | `Shift+Tab` | Cycle through permission modes. |
-| `↑` / `↓` | Navigate a list, move between draft lines, or scroll the chat. |
+| `↑` / `↓` | Navigate a list, move between draft lines, or recall sent prompts from the first or last line. In job details, approvals, and questions, scroll. |
+| `Ctrl+←` / `Ctrl+→` | Move by word. |
 | `PgUp` / `PgDn` | Scroll one page at a time. |
-| `Ctrl+W` or `Ctrl+Backspace` | Delete the previous word. |
+| `Ctrl+W`, `Ctrl+Backspace`, or `Alt+Backspace` | Delete the previous word. |
 | `Ctrl+Delete` | Delete the next word. |
 | `Ctrl+U` | Clear the input. |
 | `Esc` | Close a menu or panel, deny a prompt, or stop the running task. |
-| `Ctrl+C` | Quit Relay. |
+| `Ctrl+C` | Clear the input or stop the running task. Press again to quit. |
+| `Shift` + drag | Select text to copy. |
+| `Ctrl` + click | Open a link. Some terminals need `Ctrl+Shift`. |
 
 ## Permission modes
 
@@ -108,6 +111,6 @@ At an approval prompt, press `y` to allow once, `s` to allow for this session wh
 | A delegated task hit a limit | Use `/retry CLI/model` to send the pending task to another model. |
 | The original CLI thread is unavailable | Use `/model` to start a new thread with the saved conversation visible. |
 
-When you switch models, Relay passes a short summary of recent goals, delegated work, and Git status to the new model. Keep secrets out of chat. Relay doesn’t redact them from summaries.
+When you switch models or retry a delegation on another model, Relay sends the new model your first request, your last three messages with the replies to them, recent delegated work, pending items, and Git status. This can send one provider’s replies to another. Keep secrets out of chat. Relay doesn’t redact them.
 
 Relay saves conversations, jobs, and diffs outside your project in `%APPDATA%\relay` on Windows or `$XDG_CONFIG_HOME/relay` (usually `~/.config/relay`) on Linux.
