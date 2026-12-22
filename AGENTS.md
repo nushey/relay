@@ -12,7 +12,8 @@
 
 - Maintain a single Go binary for Windows and Linux using Bubble Tea v2 with `lipgloss` v2 for the TUI and `relay mcp` for the internal stdio MCP server.
 - Keep session state, target resolution, and turn serialization in `internal/session`. Route both terminal and MCP actions through the same coordinator. Isolate CLI commands, protocols, and capabilities inside `internal/harness`.
-- Use authenticated local subscriptions for Claude Code, Codex, and Antigravity (`agy`). Preserve each CLI's native rules, skills, permissions, and MCP servers. Do not copy installations, store credentials, use API keys, or edit permanent CLI configs.
+- Use authenticated local subscriptions for Claude Code, Codex, and Antigravity (`agy`). Preserve each CLI's native rules, skills, and MCP servers. Do not copy installations, store credentials, use API keys, or edit permanent CLI configs.
+- Apply the global `/mode` (`ask`, `auto`, `yolo`; `ask` by default) to the orchestrator and subagents through launch flags and protocol parameters only. Report a mode that a CLI does not apply, and never fall back to a more permissive one.
 - Discover models from each harness. Resolve targets as: explicit request > flat global `/default` (`plan`, `implement`, `review`, `*`) > orchestrator choice. Pause on quota exhaustion until the user decides how to continue.
 - Allow one writer per project (including the orchestrator) in the shared working tree without Git worktrees, guarded by `active.lock`. Track diffs against `baseHead`.
 
