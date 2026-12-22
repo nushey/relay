@@ -63,6 +63,50 @@ func TestModelPickerUsesStructuredModels(t *testing.T) {
 	}
 }
 
+func typeText(m *model, text string) {
+	for _, r := range text {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+}
+
+func TestModelCommandOpensFilterablePicker(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.Update(modelsMsg{"claude/model-one", "codex/model-two", "codex/other"})
+	answer := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, answer})
+	typeText(m, "/model")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.picking || len(m.draft.text) != 0 || len(answer) != 0 {
+		t.Fatal("/model did not open the picker", m.picking, string(m.draft.text))
+	}
+	typeText(m, "CODEX")
+	if view := m.View().Content; strings.Contains(view, "claude/model-one") || !strings.Contains(view, "codex/other") || !strings.Contains(view, "CODEX") {
+		t.Fatal(view)
+	}
+	typeText(m, "zz")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.picking || len(answer) != 0 || !strings.Contains(m.View().Content, "No matching models") {
+		t.Fatal("empty filter result was selectable")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-answer; got != "/model codex/other" {
+		t.Fatalf("chosen command = %q", got)
+	}
+
+	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, answer})
+	m.Update(tea.PasteMsg{Content: "unsent draft"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
+	typeText(m, "two")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.picking || string(m.draft.text) != "unsent draft" || len(answer) != 0 {
+		t.Fatal("closing the picker changed the draft", string(m.draft.text))
+	}
+}
+
 func TestOutputIsSanitizedAndScrolls(t *testing.T) {
 	m := &model{width: 50, height: 8}
 	m.Update(entryMsg{Role: RoleSystem, Text: "older\n\x1b]52;c;payload\x07\x1b[2J\nmiddle\nlater\nnewest"})

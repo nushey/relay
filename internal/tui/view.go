@@ -204,16 +204,21 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 		return frameBox(title, []string{body}, width, styleBorderAmber, styleAmberBold), hints, 0, -1
 
 	case m.picking:
-		hints := "↑/↓ Navigate · Enter Select · Esc Cancel"
-		title := fmt.Sprintf("Switch model (%d/%d)", m.selection+1, len(m.models))
+		hints := "Type to filter · ↑/↓ Navigate · Enter Select · Esc Cancel"
+		matches := m.matches()
+		title := fmt.Sprintf("Switch model (%d/%d)", min(m.selection+1, len(matches)), len(matches))
 		limit := min(6, max(1, height/3))
 		start := 0
 		if m.selection >= limit {
 			start = m.selection - limit + 1
 		}
-		var rows []string
-		for i := start; i < min(len(m.models), start+limit); i++ {
-			item := m.models[i]
+		filter, _, column := wrapInput(m.filter.text, m.filter.pos, max(1, innerWidth-9))
+		rows := []string{styleDim.Render("Filter ") + styleBright.Render(filter[0])}
+		if len(matches) == 0 {
+			rows = append(rows, styleMuted.Render(clip("No matching models", innerWidth)))
+		}
+		for i := start; i < min(len(matches), start+limit); i++ {
+			item := matches[i]
 			active := item == m.status.Target
 			prefix := "  "
 			itemStyle := stylePrimary
@@ -236,9 +241,9 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 			rows = append(rows, line)
 		}
 		if !framed {
-			return rows, hints, 0, -1
+			return rows, hints, min(width-1, 7+column), 0
 		}
-		return frameBox(title, rows, width, styleBorderLime, styleBrand), hints, 0, -1
+		return frameBox(title, rows, width, styleBorderLime, styleBrand), hints, min(width-2, 9+column), 1
 
 	default:
 		hints := "PgUp/PgDn Scroll · Ctrl+C Quit"

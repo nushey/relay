@@ -128,6 +128,7 @@ type model struct {
 	status    Status
 	models    []string
 	picking   bool
+	filter    input
 	selection int
 	width     int
 	height    int
@@ -223,10 +224,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.models = list
 		if len(m.models) == 0 {
 			m.picking = false
-			m.selection = 0
-		} else if m.selection >= len(m.models) {
-			m.selection = len(m.models) - 1
 		}
+		m.selection = max(0, min(m.selection, len(m.matches())-1))
 		return m, m.next()
 	case questionMsg:
 		msg.prompt.Text = safeText(msg.prompt.Text)
@@ -243,7 +242,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m, m.key(msg)
 	case tea.PasteMsg:
-		if !m.permission() && !m.picking {
+		if m.picking {
+			m.filter.insert(strings.ReplaceAll(safeText(msg.Content), "\n", " "))
+			m.selection = 0
+		} else if !m.permission() {
 			m.editor().insert(safeInput(msg.Content))
 		}
 	}
@@ -279,23 +281,27 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if m.picking {
+		matches := m.matches()
 		switch key.String() {
 		case "up":
 			m.selection = max(0, m.selection-1)
 		case "down":
-			m.selection = min(len(m.models)-1, m.selection+1)
+			m.selection = max(0, min(len(matches)-1, m.selection+1))
 		case "home":
 			m.selection = 0
 		case "end":
-			m.selection = max(0, len(m.models)-1)
+			m.selection = max(0, len(matches)-1)
 		case "enter":
-			m.picking = false
-			if len(m.models) > 0 && m.chat() {
-				command := "/model " + m.models[m.selection]
+			if len(matches) > 0 && m.chat() {
+				m.picking = false
+				command := "/model " + matches[m.selection]
 				m.answer(command, RoleUser, command)
 			}
 		case "esc":
 			m.picking = false
+		default:
+			m.filter.key(key)
+			m.selection = 0
 		}
 		return nil
 	}
@@ -306,13 +312,17 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 			if len(m.models) == 0 {
 				m.addEntry(Entry{Role: RoleSystem, Text: "No models available."})
 			} else {
-				m.picking = true
-				m.selection = max(0, slices.Index(m.models, m.status.Target))
+				m.pick()
 			}
 		}
 	case "enter":
 		if len(m.questions) != 0 {
 			value := string(editor.text)
+			if m.chat() && strings.TrimSpace(value) == "/model" && len(m.models) != 0 {
+				*editor = input{}
+				m.pick()
+				return nil
+			}
 			if !m.chat() || strings.TrimSpace(value) != "" {
 				*editor = input{}
 				role, label := RoleUser, value
@@ -329,6 +339,23 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		editor.key(key)
 	}
 	return nil
+}
+
+func (m *model) pick() {
+	m.picking = true
+	m.filter = input{}
+	m.selection = max(0, slices.Index(m.models, m.status.Target))
+}
+
+func (m *model) matches() []string {
+	filter := strings.ToLower(strings.TrimSpace(string(m.filter.text)))
+	var list []string
+	for _, item := range m.models {
+		if strings.Contains(strings.ToLower(item), filter) {
+			list = append(list, item)
+		}
+	}
+	return list
 }
 
 func (m *model) editor() *input {

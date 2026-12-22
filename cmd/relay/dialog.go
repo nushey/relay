@@ -20,7 +20,7 @@ import (
 
 const instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. Set automatic=true and optional role (plan, implement, review) when you choose the model. Honor a user-specified destination exactly with automatic=false. Never launch background work. Queue at most one delegation per turn. When queued, end the turn immediately without editing, polling, or executing further tools. Relay runs it and returns its ID and state in this thread; read agent_result and report the outcome or ask the user when a decision or approval is needed.\n\n"
 
-const help = `/models · /model CLI/model · /default [plan|implement|review|*] CLI/model|-
+const help = `/models · /model [CLI/model] · /default [plan|implement|review|*] CLI/model|-
 /jobs · /diff [id] · /retry [CLI/model] · /help · /exit`
 
 var commands = []string{"/model", "/models", "/default", "/jobs", "/diff", "/retry", "/help", "/exit"}
