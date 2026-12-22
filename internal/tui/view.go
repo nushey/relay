@@ -102,10 +102,14 @@ func (m *model) renderHeader(width int) string {
 	badgeText, badgeStyled := m.statusBadge()
 	badgeWidth := cells(badgeText) + 1
 	right := badgeStyled + " "
+	if m.status.Mode != "" {
+		right = modeStyle(m.status.Mode).Render(m.status.Mode) + "  " + right
+		badgeWidth += cells(m.status.Mode) + 2
+	}
 
 	avail := width - leftWidth - badgeWidth
 	if avail < 1 {
-		return clip(" "+mark, width)
+		return clip(" "+strings.TrimLeft(m.status.Mode+" "+mark, " "), width)
 	}
 
 	meta := ""
@@ -127,6 +131,16 @@ func (m *model) renderHeader(width int) string {
 	return left + meta + strings.Repeat(" ", gap) + right
 }
 
+func modeStyle(mode string) lipgloss.Style {
+	switch mode {
+	case "yolo":
+		return styleErrorLabel
+	case "auto":
+		return styleAmberBold
+	}
+	return styleMuted
+}
+
 func (m *model) statusBadge() (string, string) {
 	switch {
 	case m.kind() == Permission:
@@ -142,6 +156,11 @@ func (m *model) statusBadge() (string, string) {
 		return text, styleAmberBold.Render(text)
 	case m.chat():
 		return "● Ready", styleBrand.Render("● Ready")
+	case m.stopping:
+		return "◌ Cancelling…", styleAmberBold.Render("◌ Cancelling…")
+	case m.work.Cancel != nil:
+		text := "◌ Working " + m.elapsed()
+		return text, styleOrchLabel.Render(text)
 	default:
 		return "◌ Working…", styleOrchLabel.Render("◌ Working…")
 	}
@@ -178,42 +197,55 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 	switch {
 	case m.permission():
 		title := "Permission"
-		allowLabel, denyLabel := "Allow", "Deny"
-		hints := "y Allow · n Deny · Enter Confirm · Esc Deny"
+		choices := [][2]string{{"y", "Allow once"}, {"n", "Deny"}}
+		if m.questions[0].prompt.Session {
+			choices = [][2]string{{"y", "Allow once"}, {"s", "Allow for this session"}, {"n", "Deny"}}
+		}
 		if m.kind() == Confirm {
 			title = "Confirmation"
-			allowLabel, denyLabel = "Yes", "No"
-			hints = "y Yes · n No · Enter Confirm · Esc No"
+			choices = [][2]string{{"y", "Yes"}, {"n", "No"}}
 		}
-		allowPill := styleMuted.Render("[y] " + allowLabel)
-		denyPill := styleMuted.Render("[n] " + denyLabel)
-		state := styleDim.Render("Default: " + denyLabel)
-		switch m.consent {
-		case "y":
-			allowPill = styleBrand.Render("[y] " + allowLabel)
-			state = styleBrand.Render("Selected: " + allowLabel)
-		case "n":
-			denyPill = styleErrorLabel.Render("[n] " + denyLabel)
-			state = styleErrorLabel.Render("Selected: " + denyLabel)
+		denied := choices[len(choices)-1][1]
+		var pills, keys []string
+		state, plain := styleDim.Render("Default: "+denied), denied+" by default"
+		for _, choice := range choices {
+			style := styleMuted
+			if m.consent == choice[0] {
+				style, plain = styleBrand, choice[1]
+				if choice[0] == "n" {
+					style = styleErrorLabel
+				}
+				state = style.Render("Selected")
+			}
+			pills = append(pills, style.Render("["+choice[0]+"] "+choice[1]))
+			keys = append(keys, choice[0]+" "+choice[1])
 		}
-		body := allowPill + "   " + denyPill + "   " + state
+		hints := strings.Join(keys, " · ") + " · Enter Confirm · Esc " + denied
 		if !framed {
-			plain := title + " · " + map[string]string{"y": allowLabel, "n": denyLabel, "": denyLabel + " by default"}[m.consent]
-			return []string{styleAmberBold.Render(clip(plain, width))}, hints, 0, -1
+			return []string{styleAmberBold.Render(clip(title+" · "+plain, width))}, hints, 0, -1
 		}
-		return frameBox(title, []string{body}, width, styleBorderAmber, styleAmberBold), hints, 0, -1
+		rows := []string{strings.Join(append(pills, state), "   ")}
+		if lipgloss.Width(rows[0]) > innerWidth {
+			rows = append(pills, state)
+		}
+		return frameBox(title, rows, width, styleBorderAmber, styleAmberBold), hints, 0, -1
 
 	case m.picking:
-		hints := "↑/↓ Navigate · Enter Select · Esc Cancel"
-		title := fmt.Sprintf("Switch model (%d/%d)", m.selection+1, len(m.models))
+		hints := "Type to filter · ↑/↓ Navigate · Enter Select · Esc Cancel"
+		matches := m.matches()
+		title := fmt.Sprintf("Switch model (%d/%d)", min(m.selection+1, len(matches)), len(matches))
 		limit := min(6, max(1, height/3))
 		start := 0
 		if m.selection >= limit {
 			start = m.selection - limit + 1
 		}
-		var rows []string
-		for i := start; i < min(len(m.models), start+limit); i++ {
-			item := m.models[i]
+		filter, _, column := wrapInput(m.filter.text, m.filter.pos, max(1, innerWidth-9))
+		rows := []string{styleDim.Render("Filter ") + styleBright.Render(filter[0])}
+		if len(matches) == 0 {
+			rows = append(rows, styleMuted.Render(clip("No matching models", innerWidth)))
+		}
+		for i := start; i < min(len(matches), start+limit); i++ {
+			item := matches[i]
 			active := item == m.status.Target
 			prefix := "  "
 			itemStyle := stylePrimary
@@ -236,15 +268,29 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 			rows = append(rows, line)
 		}
 		if !framed {
-			return rows, hints, 0, -1
+			return rows, hints, min(width-1, 7+column), 0
 		}
-		return frameBox(title, rows, width, styleBorderLime, styleBrand), hints, 0, -1
+		return frameBox(title, rows, width, styleBorderLime, styleBrand), hints, min(width-2, 9+column), 1
 
 	default:
 		hints := "PgUp/PgDn Scroll · Ctrl+C Quit"
 		title := ""
 		borderStyle := styleBorderDim
 		promptStyle := styleDim
+		if m.cancellable() {
+			hints = "Esc Cancel turn · " + hints
+		}
+		if m.work.Cancel != nil {
+			title = m.work.Agent
+			if m.work.Tool != "" {
+				title += " · " + m.work.Tool
+			}
+			if framed {
+				title = clip(title, max(1, width-6))
+			} else {
+				hints = title + " · " + hints
+			}
+		}
 		if m.chat() {
 			hints = "F2 Model · /help Commands · PgUp/PgDn Scroll · Ctrl+C Quit"
 			if m.status.State != "" {
@@ -367,7 +413,13 @@ func (m *model) rows() []string {
 		default:
 			labelStyle, label, bodyStyle := roleStyle(entry.Role)
 			rows = append(rows, roleHeader(labelStyle, label, entry.Title, width))
-			if entry.Text != "" {
+			switch {
+			case entry.Text == "":
+			case entry.Role == RoleOrchestrator || entry.Role == RoleSubagent:
+				for _, line := range m.markdown.render(entry.Text, bodyWidth) {
+					rows = append(rows, "  "+line)
+				}
+			default:
 				for _, line := range wrapWords(entry.Text, bodyWidth) {
 					rows = append(rows, "  "+bodyStyle.Render(line))
 				}

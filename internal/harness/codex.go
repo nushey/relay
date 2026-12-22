@@ -1,34 +1,34 @@
 package harness
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 )
 
 var ErrCodexQuota = errors.New("Codex quota exhausted")
 
+var codexPolicies = map[Mode]struct{ approval, reviewer, sandbox, applied string }{
+	ModeAsk:  {"untrusted", "user", "danger-full-access", "dangerFullAccess"},
+	ModeAuto: {"on-request", "auto_review", "workspace-write", "workspaceWrite"},
+	ModeYolo: {"never", "user", "danger-full-access", "dangerFullAccess"},
+}
+
 type Codex struct {
-	cmd      *exec.Cmd
-	cancel   context.CancelFunc
-	close    sync.Once
-	input    *json.Encoder
-	output   *json.Decoder
+	*process[codexMessage]
 	options  Options
 	threadID string
 	model    string
 	nextID   int
 	early    []codexMessage
+	progress tracker
+	edits    map[string][]string
 }
 
 type codexMessage struct {
@@ -44,17 +44,6 @@ type codexRPCError struct {
 	Message string `json:"message"`
 }
 
-type codexDiagnostics struct {
-	sqliteFailed bool
-}
-
-func (d *codexDiagnostics) Write(line []byte) (int, error) {
-	if bytes.Contains(line, []byte("failed to initialize sqlite state runtime")) {
-		d.sqliteFailed = true
-	}
-	return len(line), nil
-}
-
 type codexTurn struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
@@ -64,7 +53,7 @@ type codexTurn struct {
 	} `json:"error"`
 }
 
-func StartCodex(ctx context.Context, executable, endpoint, secret, model string, approve func(string) bool) (*Codex, error) {
+func StartCodex(ctx context.Context, executable, endpoint, secret, model string, approve func(Permission) bool) (*Codex, error) {
 	return OpenCodex(ctx, Options{Executable: executable, Endpoint: endpoint, Secret: secret, Approve: approve}, model, "")
 }
 
@@ -85,37 +74,14 @@ func openCodex(ctx context.Context, command func(context.Context, string, ...str
 }
 
 func startCodex(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options) (*Codex, error) {
-	processCtx, cancel := context.WithCancel(ctx)
-	cmd := command(processCtx, "codex", "app-server", "--stdio")
-	var diagnostics codexDiagnostics
-	cmd.Stderr = &diagnostics
-	cmd.WaitDelay = 5 * time.Second
-	stdin, err := cmd.StdinPipe()
+	p, err := startProcess[codexMessage](ctx, command, "Codex", options.Secret, "codex", "app-server", "--stdio")
 	if err != nil {
-		cancel()
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		_ = stdin.Close()
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		cancel()
-		_ = stdin.Close()
-		_ = stdout.Close()
-		return nil, fmt.Errorf("start Codex: %w", err)
-	}
-	context.AfterFunc(processCtx, func() {
-		_ = stdin.Close()
-		_ = stdout.Close()
-	})
-
-	c := &Codex{cmd: cmd, cancel: cancel, input: json.NewEncoder(stdin), output: json.NewDecoder(stdout), options: options}
+	c := &Codex{process: p, options: options, progress: tracker{report: options.Progress, secret: options.Secret}}
 	if err := c.initialize(ctx); err != nil {
 		c.Close()
-		if diagnostics.sqliteFailed {
+		if strings.Contains(p.stderr.String(), "failed to initialize sqlite state runtime") {
 			return nil, errors.New("Codex App Server could not initialize SQLite. Check write access to the Codex state directory")
 		}
 		return nil, err
@@ -166,11 +132,20 @@ func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, res
 	if model != "" {
 		params["model"] = model
 	}
+	policy, managed := codexPolicies[c.options.Mode]
+	if managed {
+		params["approvalPolicy"], params["approvalsReviewer"], params["sandbox"] = policy.approval, policy.reviewer, policy.sandbox
+	}
 	var thread struct {
 		Thread struct {
 			ID string `json:"id"`
 		} `json:"thread"`
-		Model string `json:"model"`
+		Model    string          `json:"model"`
+		Approval json.RawMessage `json:"approvalPolicy"`
+		Reviewer string          `json:"approvalsReviewer"`
+		Sandbox  struct {
+			Type string `json:"type"`
+		} `json:"sandbox"`
 	}
 	if err := c.call(ctx, method, params, &thread); err != nil {
 		return err
@@ -184,6 +159,9 @@ func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, res
 	if model != "" && thread.Model != "" && thread.Model != model {
 		return fmt.Errorf("Codex selected %q for requested model %q", thread.Model, model)
 	}
+	if managed && (string(thread.Approval) != strconv.Quote(policy.approval) || thread.Reviewer != policy.reviewer || thread.Sandbox.Type != policy.applied) {
+		return c.options.Mode.rejected("Codex", fmt.Sprintf("%s, %s, %s", thread.Approval, thread.Reviewer, thread.Sandbox.Type))
+	}
 	c.threadID = thread.Thread.ID
 	c.model = thread.Model
 	return nil
@@ -195,13 +173,6 @@ func (c *Codex) ID() string {
 
 func (c *Codex) Model() string {
 	return c.model
-}
-
-func (c *Codex) Close() {
-	c.close.Do(func() {
-		c.cancel()
-		_ = c.cmd.Wait()
-	})
 }
 
 func CodexModels(ctx context.Context) ([]string, error) {
@@ -260,8 +231,17 @@ func (c *Codex) Turn(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	stop := context.AfterFunc(ctx, c.cancel)
-	defer stop()
+	wait, done := grace(ctx)
+	defer done()
+	text, err := c.turn(ctx, wait, input)
+	if ctx.Err() != nil {
+		c.Close()
+		return text, ctx.Err()
+	}
+	return text, err
+}
+
+func (c *Codex) turn(ctx, wait context.Context, input string) (string, error) {
 	var started struct {
 		Turn codexTurn `json:"turn"`
 	}
@@ -269,19 +249,26 @@ func (c *Codex) Turn(ctx context.Context, input string) (string, error) {
 		"threadId": c.threadID,
 		"input":    []map[string]string{{"type": "text", "text": input}},
 	}
-	if err := c.call(ctx, "turn/start", params, &started); err != nil {
+	if err := c.call(wait, "turn/start", params, &started); err != nil {
 		return "", err
 	}
 	if started.Turn.ID == "" {
 		return "", errors.New("Codex did not return a turn ID")
 	}
+	stop := context.AfterFunc(ctx, func() {
+		c.family.hold()
+		_ = c.send(map[string]any{"id": "relay-interrupt", "method": "turn/interrupt", "params": map[string]string{
+			"threadId": c.threadID, "turnId": started.Turn.ID,
+		}})
+	})
+	defer stop()
 	var answer []string
 	for {
 		var message codexMessage
 		if len(c.early) != 0 {
 			message, c.early = c.early[0], c.early[1:]
 		} else {
-			m, err := c.receive(ctx)
+			m, err := c.receive(wait)
 			if err != nil {
 				return strings.Join(answer, "\n\n"), fmt.Errorf("Codex turn ended without confirmation: %w", err)
 			}
@@ -381,16 +368,11 @@ func (c *Codex) call(ctx context.Context, method string, params, result any) err
 
 func (c *Codex) receive(ctx context.Context) (codexMessage, error) {
 	for {
-		var message codexMessage
-		if err := c.output.Decode(&message); err != nil {
-			if ctx.Err() != nil {
-				return message, ctx.Err()
-			}
-			if errors.Is(err, io.EOF) {
-				return message, errors.New("Codex process closed its output")
-			}
-			return message, fmt.Errorf("read Codex output: %w", err)
+		message, err := c.process.receive(ctx)
+		if err != nil {
+			return message, err
 		}
+		c.track(message)
 		if len(message.ID) == 0 || message.Method == "" {
 			return message, nil
 		}
@@ -400,24 +382,101 @@ func (c *Codex) receive(ctx context.Context) (codexMessage, error) {
 	}
 }
 
+type codexItem struct {
+	ID      string `json:"id"`
+	Type    string `json:"type"`
+	Command string `json:"command"`
+	Actions []struct {
+		Command string `json:"command"`
+	} `json:"commandActions"`
+	Changes []struct {
+		Path string `json:"path"`
+		Kind struct {
+			Move string `json:"move_path"`
+		} `json:"kind"`
+	} `json:"changes"`
+	Server string `json:"server"`
+	Tool   string `json:"tool"`
+	Query  string `json:"query"`
+}
+
+func (i codexItem) command() string {
+	if len(i.Actions) == 1 && i.Actions[0].Command != "" {
+		return i.Actions[0].Command
+	}
+	return i.Command
+}
+
+func (i codexItem) paths() []string {
+	var paths []string
+	for _, change := range i.Changes {
+		paths = append(paths, change.Path)
+		if change.Kind.Move != "" {
+			paths = append(paths, change.Kind.Move)
+		}
+	}
+	return paths
+}
+
+func (c *Codex) track(message codexMessage) {
+	if message.Method != "item/started" && message.Method != "item/completed" {
+		return
+	}
+	var event struct {
+		ThreadID string    `json:"threadId"`
+		Item     codexItem `json:"item"`
+	}
+	if json.Unmarshal(message.Params, &event) != nil || event.ThreadID != c.threadID {
+		return
+	}
+	item := event.Item
+	if message.Method == "item/completed" {
+		c.progress.finish(item.ID)
+		delete(c.edits, item.ID)
+		return
+	}
+	switch item.Type {
+	case "commandExecution":
+		c.progress.start(item.ID, "Command: "+item.command())
+	case "fileChange":
+		if c.edits == nil {
+			c.edits = map[string][]string{}
+		}
+		c.edits[item.ID] = item.paths()
+		c.progress.start(item.ID, "Edit: "+strings.Join(item.paths(), ", "))
+	case "mcpToolCall":
+		c.progress.start(item.ID, "MCP: "+item.Server+"/"+item.Tool)
+	case "webSearch":
+		c.progress.start(item.ID, "Web search: "+item.Query)
+	}
+}
+
 func (c *Codex) answerRequest(message codexMessage) error {
 	reply := map[string]any{"id": message.ID}
 	switch message.Method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		request, err := c.permission(message)
+		if err != nil {
+			return err
+		}
 		decision := "decline"
-		if c.options.Approve != nil && c.options.Approve(c.redact(message.Method+" "+string(message.Params))) {
+		if c.options.approve(request) {
 			decision = "accept"
 		}
 		reply["result"] = map[string]string{"decision": decision}
 	case "item/permissions/requestApproval":
 		var request struct {
 			Permissions json.RawMessage `json:"permissions"`
+			Reason      string          `json:"reason"`
 		}
 		if err := json.Unmarshal(message.Params, &request); err != nil {
 			return fmt.Errorf("decode Codex permissions request: %w", err)
 		}
 		granted := json.RawMessage(`{}`)
-		if len(request.Permissions) > 0 && c.options.Approve != nil && c.options.Approve(c.redact(message.Method+" "+string(message.Params))) {
+		if len(request.Permissions) > 0 && c.options.approve(Permission{
+			Action: "get additional permissions for this turn",
+			Detail: withReason(toolPermission("", request.Permissions).Detail, request.Reason),
+		}) {
 			granted = request.Permissions
 		}
 		reply["result"] = map[string]any{"permissions": granted, "scope": "turn"}
@@ -457,9 +516,23 @@ func (c *Codex) answerRequest(message codexMessage) error {
 		var request struct {
 			ServerName string `json:"serverName"`
 			Message    string `json:"message"`
+			Meta       struct {
+				Kind  string          `json:"codex_approval_kind"`
+				Tool  string          `json:"tool_name"`
+				Input json.RawMessage `json:"tool_params"`
+			} `json:"_meta"`
 		}
 		if err := json.Unmarshal(message.Params, &request); err != nil {
 			return fmt.Errorf("decode Codex elicitation request: %w", err)
+		}
+		if request.Meta.Kind == "mcp_tool_call" {
+			tool := strings.Trim(request.ServerName+"/"+request.Meta.Tool, "/")
+			result := map[string]any{"action": "decline", "content": nil, "_meta": nil}
+			if c.options.approve(toolPermission(tool, request.Meta.Input)) {
+				result["action"], result["content"] = "accept", map[string]any{}
+			}
+			reply["result"] = result
+			break
 		}
 		if c.options.Notify != nil {
 			c.options.Notify(c.redact(fmt.Sprintf("Codex MCP server %s requested input that Relay cannot collect: %s", request.ServerName, request.Message)))
@@ -471,16 +544,50 @@ func (c *Codex) answerRequest(message codexMessage) error {
 	return c.send(reply)
 }
 
-func (c *Codex) send(message map[string]any) error {
-	if err := c.input.Encode(message); err != nil {
-		return fmt.Errorf("write Codex request: %w", err)
+func (c *Codex) permission(message codexMessage) (Permission, error) {
+	var request struct {
+		codexItem
+		ItemID     string `json:"itemId"`
+		Kind       string `json:"kind"`
+		ApprovalID string `json:"approvalId"`
+		Directory  string `json:"cwd"`
+		Reason     string `json:"reason"`
+		GrantRoot  string `json:"grantRoot"`
+		Network    *struct {
+			Host string `json:"host"`
+		} `json:"networkApprovalContext"`
 	}
-	return nil
+	if err := json.Unmarshal(message.Params, &request); err != nil {
+		return Permission{}, fmt.Errorf("decode Codex approval request: %w", err)
+	}
+	var p Permission
+	switch paths := c.edits[request.ItemID]; {
+	case message.Method == "item/fileChange/requestApproval" && len(paths) != 0:
+		p = editPermission(paths)
+		if request.GrantRoot != "" {
+			p.Detail += "\nAlso allows later writes under " + request.GrantRoot
+			p.Paths = nil
+		}
+	case request.Network != nil:
+		p = Permission{Action: "access the network", Detail: strings.TrimSpace(request.Network.Host + "\n" + request.Command)}
+	case request.Command != "" && (request.Kind == "" || request.Kind == "command"):
+		p = commandPermission(request.Command, "Codex", request.Directory)
+		if inner := request.command(); strings.Contains(request.Command, inner) {
+			p.Detail = inner
+		}
+		if request.ApprovalID != "" {
+			p.Grant = ""
+		}
+	default:
+		p = toolPermission(message.Method, message.Params)
+	}
+	p.Detail = withReason(p.Detail, request.Reason)
+	return p, nil
 }
 
-func (c *Codex) redact(message string) string {
-	if c.options.Secret == "" {
-		return message
+func withReason(detail, reason string) string {
+	if reason == "" {
+		return detail
 	}
-	return strings.ReplaceAll(message, c.options.Secret, "[redacted]")
+	return detail + "\nReason: " + reason
 }

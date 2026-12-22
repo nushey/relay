@@ -6,7 +6,7 @@
   A minimal terminal chat for multi-model workflows across your local <strong>Codex</strong>, <strong>Claude Code</strong>, and <strong>Antigravity (<code>agy</code>)</strong> subscriptions.
 </p>
 
-Relay keeps you in one shared workspace and conversation while letting you either switch the active orchestrator directly (`/model` or `F2`) or delegate a single-turn task to another model over Relay's internal MCP server. Each CLI keeps its own authentication, rules, skills, permissions, and MCP servers—Relay never stores API keys, copies credentials, or edits permanent CLI configs.
+Relay keeps you in one shared workspace and conversation while letting you either switch the active orchestrator directly (`/model` or `F2`) or delegate a single-turn task to another model over Relay's internal MCP server. Each CLI keeps its own authentication, rules, skills, and MCP servers, and one permission mode (`/mode`) applies to all of them—Relay never stores API keys, copies credentials, or edits permanent CLI configs.
 
 ## Prerequisites
 
@@ -21,7 +21,7 @@ To delegate between providers, at least two CLIs must be logged in.
 
 ## Install and Update
 
-No local clone required. Session history and `defaults.json` live outside the binary, so updating keeps your data intact.
+No local clone required. Session history, `defaults.json`, and `mode.json` live outside the binary, so updating keeps your data intact.
 
 ### Option 1: Prebuilt binary (no Go required)
 
@@ -79,8 +79,9 @@ relay resume         # reopen a saved session for the current project
 | Command | Effect |
 | --- | --- |
 | `/models` | List discovered `CLI/model` targets across authenticated harnesses. |
-| `/model CLI/model` | Switch the active orchestrator (accepts a bare model name when unambiguous). With no argument, shows the current orchestrator. Press **`F2`** to open the interactive model picker. |
+| `/model [CLI/model]` | Switch the active orchestrator (accepts a bare model name when unambiguous). With no argument, opens the same model picker as **`F2`**; without an interactive terminal, prints the current orchestrator. |
 | `/default plan\|implement\|review\|* CLI/model` | Set a flat global default target for a role or fallback (`*`). Pass `-` to remove a default. With no arguments, lists configured defaults. |
+| `/mode [ask\|auto\|yolo]` | Show or change the permission mode for the orchestrator and later subagents, keeping the conversation. See [Permissions](#permissions). |
 | `/jobs` | List delegated jobs with ID, target, state, observed model, and result/error. |
 | `/diff [id]` | Show current Git status/diff plus changes during the last turn, or changes recorded for delegation `id`. |
 | `/retry` | When the **orchestrator** is paused on quota, resend the pending input on the same thread (or use `/model CLI/model` to continue on a new thread). |
@@ -88,7 +89,9 @@ relay resume         # reopen a saved session for the current project
 | `/help` | Show the command summary. |
 | `/exit` | Quit Relay. |
 
-**Keys:** `F2` switches the orchestrator model, `PgUp`/`PgDn` scrolls history, `y`/`n` + `Enter` answers permission prompts (`Esc` or empty `Enter` denies), and `Ctrl+C` exits.
+**Keys:** `F2` opens the model picker (type to filter, `Esc` closes it), `Esc` cancels the running turn, `PgUp`/`PgDn` scrolls history, `y`/`s`/`n` + `Enter` answers permission prompts (`Esc` or empty `Enter` denies), and `Ctrl+C` exits.
+
+Cancelling stops the orchestrator or subagent and the commands it started. Files it already changed stay changed. The next message continues the same thread, and a cancelled delegation is recorded as `cancelled`.
 
 ## How Delegation Works
 
@@ -101,16 +104,36 @@ Relay exposes a session-scoped internal MCP server over stdio (`relay mcp`) with
 
 **Single shared writer:** Relay uses no Git worktrees. A project lock (`active.lock`) prevents two Relay sessions from writing to the same repository at the same time, and only one agent (orchestrator or subagent) runs per turn.
 
-## MCP Permission Behavior
+## Permissions
 
-- **Claude Code:** Read-only Relay MCP tools (`list_models`, `agent_status`, `agent_result`) are auto-allowed only for the current session's random `relay_<rand>` server via `--allowedTools`. `delegate`, file edits, shell commands, and third-party MCP servers still prompt normally.
-- **Antigravity (`agy`):** ACP v1 does not expose a scoped per-tool allow flag or canonical MCP server/tool identifier in permission requests (only a global `--dangerously-skip-permissions` flag, which Relay never uses). Relay keeps interactive `y/N` approval prompts for Antigravity tool calls.
-- **Codex:** Session-injected MCP tools run without per-tool stalls; file edits and shell commands still follow Codex's native approval prompts.
+`/mode` sets one permission mode for every CLI. The header always shows it, the first run uses `ask`, and the last selected mode is restored in every project.
+
+| Mode | Effect | Claude Code | Codex | Antigravity |
+| --- | --- | --- | --- | --- |
+| `ask` | Commands and file edits need your approval, even when the CLI's own configuration allows them. | `manual` plus `ask` rules for shell and edit tools | `untrusted`, no sandbox | `default` |
+| `auto` | Each CLI decides what needs your approval. | `auto` | `on-request`, automatic reviewer, `workspace-write` sandbox | `auto` |
+| `yolo` | Commands and file edits run without approval. | `bypassPermissions` | `never`, no sandbox | `--dangerously-skip-permissions` |
+
+> **`yolo` lets the orchestrator and subagents run any command with your user account, inside or outside the project.** It stays active in later sessions and other projects until you select another mode.
+
+Relay passes the mode when it starts or resumes a thread and never edits CLI configuration. If a CLI or model does not accept a mode, Relay reports it instead of using a more permissive one. Claude Code reports its mode only when a turn starts, so that error appears on the next message.
+
+A prompt shows who asks, the action, and the command or path:
+
+- **Allow once** approves that request.
+- **Allow for this session** approves the exact same command, or any file edit inside the project, until Relay closes. It is offered only for those requests and is not saved.
+- **Deny** rejects it. Actions denied to a subagent are listed for the orchestrator as `denied_actions` in `agent_result`.
+
+Limits in `ask`:
+
+- **Claude Code:** Relay's read-only MCP tools run without a prompt. Third-party MCP tools follow your own Claude Code rules.
+- **Codex:** Approved commands run without a sandbox, so your approval is the only barrier. Codex may run commands it considers safe, such as reads, without a prompt. `delegate` asks for approval.
+- **Antigravity:** Its `default` mode edits files inside the project without a prompt. Shell commands do prompt.
 
 ## Sessions, Quota Pauses, and Handoffs
 
-- **Persistence:** Conversations, job records, and diffs are saved outside the project in `%APPDATA%\relay` (Windows) or `$XDG_CONFIG_HOME/relay` / `~/.config/relay` (Linux). Global defaults live in `defaults.json` in that same directory.
-- **Resume:** `relay resume` reloads a project's session history. If any job was saved in the `running` state, Relay marks it `interrupted` and prints a one-line non-blocking warning so you can check `git status`.
+- **Persistence:** Conversations, job records, and diffs are saved outside the project in `%APPDATA%\relay` (Windows) or `$XDG_CONFIG_HOME/relay` / `~/.config/relay` (Linux). Global defaults and the permission mode live in `defaults.json` and `mode.json` in that same directory.
+- **Resume:** `relay resume` reloads a project's session history. If any job was saved in the `running` state, Relay marks it `interrupted` and prints a one-line non-blocking warning so you can check `git status`. An unreadable session file is skipped with a warning and left untouched.
 - **Quota pauses:** If the orchestrator or a subagent hits a quota limit, Relay stops without switching providers silently and keeps the pending input/task. Resume with `/retry` (or `/model CLI/model`) for the orchestrator, or `/retry CLI/model` for a subagent.
 - **Handoffs:** Switching orchestrators with `/model` or retrying a paused subagent passes a short (~25-line) plain summary of recent goals, recent delegation outcomes, and `git status --short`. Relay does **not** perform automated regex secret redaction—avoid pasting secrets or credentials into chat.
 

@@ -1,6 +1,7 @@
 package changes
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+)
+
+const (
+	maxUntrackedFile  = 256 << 10
+	maxUntrackedTotal = 1 << 20
 )
 
 var ErrOutsideRepository = errors.New("outside a Git repository")
@@ -112,7 +118,61 @@ func DiffFrom(ctx context.Context, baseHead string) (string, error) {
 		}
 		section(&b, "Staged", strings.TrimRight(staged, "\r\n"))
 	}
+	files, err := git(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return "", err
+	}
+	section(&b, "Untracked", untracked(root, files))
 	return strings.TrimRight(b.String(), "\n"), nil
+}
+
+func untracked(root, files string) string {
+	var entries []string
+	total := 0
+	for _, name := range strings.Split(strings.TrimRight(files, "\x00"), "\x00") {
+		if name == "" {
+			continue
+		}
+		path := filepath.Join(root, name)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			entries = append(entries, name+" (not a readable file)")
+			continue
+		}
+		if info.Size() > maxUntrackedFile || total+int(info.Size()) > maxUntrackedTotal {
+			entries = append(entries, fmt.Sprintf("%s (too large, %d bytes)", name, info.Size()))
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			entries = append(entries, name+" (not a readable file)")
+			continue
+		}
+		if bytes.IndexByte(data, 0) >= 0 {
+			entries = append(entries, fmt.Sprintf("%s (binary, %d bytes)", name, len(data)))
+			continue
+		}
+		total += len(data)
+		entries = append(entries, newFile(name, string(data)))
+	}
+	return strings.Join(entries, "\n")
+}
+
+func newFile(name, content string) string {
+	header := fmt.Sprintf("diff --git a/%s b/%s\nnew file", name, name)
+	if content == "" {
+		return header
+	}
+	body, terminated := strings.CutSuffix(content, "\n")
+	lines := strings.Split(body, "\n")
+	text := fmt.Sprintf("%s\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n+%s", header, name, len(lines), strings.Join(lines, "\n+"))
+	if !terminated {
+		text += "\n\\ No newline at end of file"
+	}
+	return text
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {

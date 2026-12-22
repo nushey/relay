@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -19,15 +20,16 @@ type Request struct {
 }
 
 type Job struct {
-	ID       string `json:"id"`
-	Harness  string `json:"harness"`
-	Model    string `json:"model,omitempty"`
-	Observed string `json:"observed_model,omitempty"`
-	State    string `json:"state"`
-	Result   string `json:"result,omitempty"`
-	Error    string `json:"error,omitempty"`
-	Task     string `json:"task,omitempty"`
-	Native   string `json:"native_id,omitempty"`
+	ID       string   `json:"id"`
+	Harness  string   `json:"harness"`
+	Model    string   `json:"model,omitempty"`
+	Observed string   `json:"observed_model,omitempty"`
+	State    string   `json:"state"`
+	Result   string   `json:"result,omitempty"`
+	Error    string   `json:"error,omitempty"`
+	Task     string   `json:"task,omitempty"`
+	Native   string   `json:"native_id,omitempty"`
+	Denied   []string `json:"denied_actions,omitempty"`
 }
 
 type Pause struct {
@@ -40,6 +42,7 @@ type Coordinator struct {
 	Paused    *Pause
 	Principal *Pause
 	Handoff   string
+	Aliases   map[string][]string
 	models    map[string][]string
 	mu        sync.Mutex
 	jobs      map[string]Job
@@ -92,6 +95,15 @@ func (c *Coordinator) Attach(id, native string) (Job, error) {
 	job.Native = native
 	c.jobs[id] = job
 	return job, nil
+}
+
+func (c *Coordinator) Deny(id, action string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if job, ok := c.jobs[id]; ok {
+		job.Denied = append(slices.Clip(job.Denied), action)
+		c.jobs[id] = job
+	}
 }
 
 func (c *Coordinator) Lookup(id string) (Job, error) {
@@ -147,7 +159,7 @@ func (c *Coordinator) Retry(ctx context.Context, target, handoff string, turn Tu
 		if !ok || job.State != "paused" {
 			return "", "", errors.New("no paused delegation")
 		}
-		job.Harness, job.Model, job.Native, job.Observed = name, model, "", ""
+		job.Harness, job.Model, job.Native, job.Observed, job.Denied = name, model, "", "", nil
 		c.jobs[job.ID] = job
 		c.current = job.ID
 		c.pending = &Request{Harness: name, Model: model, Task: job.Task}
@@ -195,7 +207,9 @@ func (c *Coordinator) run(ctx context.Context, start func() (string, string, err
 		if err != nil {
 			c.pending = nil
 			job.State = "cancelled"
-			job.Error = err.Error()
+			if !errors.Is(err, context.Canceled) {
+				job.Error = err.Error()
+			}
 			c.jobs[job.ID] = job
 			c.mu.Unlock()
 			show(job)
@@ -217,6 +231,8 @@ func (c *Coordinator) run(ctx context.Context, start func() (string, string, err
 		job = c.jobs[job.ID]
 		job.Observed, job.Error, job.Result = observed, "", result
 		switch {
+		case ctx.Err() != nil:
+			job.State = "cancelled"
 		case errors.Is(err, ErrQuota):
 			job.State = "paused"
 			job.Error = err.Error()
@@ -256,7 +272,10 @@ func (c *Coordinator) ask(ctx context.Context, turn Turn, input, job string) (st
 		c.Principal = &Pause{Input: input, Job: job}
 		return answer, err
 	}
-	c.Principal, c.Handoff = nil, ""
+	c.Principal = nil
+	if ctx.Err() == nil {
+		c.Handoff = ""
+	}
 	return answer, err
 }
 

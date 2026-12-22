@@ -4,8 +4,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestDraftAndPermissionRemainSeparate(t *testing.T) {
@@ -60,6 +63,50 @@ func TestModelPickerUsesStructuredModels(t *testing.T) {
 	}
 	if got := string(m.draft.text); got != "preserved draft" {
 		t.Fatalf("draft = %q", got)
+	}
+}
+
+func typeText(m *model, text string) {
+	for _, r := range text {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+}
+
+func TestModelCommandOpensFilterablePicker(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.Update(modelsMsg{"claude/model-one", "codex/model-two", "codex/other"})
+	answer := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, answer})
+	typeText(m, "/model")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.picking || len(m.draft.text) != 0 || len(answer) != 0 {
+		t.Fatal("/model did not open the picker", m.picking, string(m.draft.text))
+	}
+	typeText(m, "CODEX")
+	if view := m.View().Content; strings.Contains(view, "claude/model-one") || !strings.Contains(view, "codex/other") || !strings.Contains(view, "CODEX") {
+		t.Fatal(view)
+	}
+	typeText(m, "zz")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.picking || len(answer) != 0 || !strings.Contains(m.View().Content, "No matching models") {
+		t.Fatal("empty filter result was selectable")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-answer; got != "/model codex/other" {
+		t.Fatalf("chosen command = %q", got)
+	}
+
+	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, answer})
+	m.Update(tea.PasteMsg{Content: "unsent draft"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
+	typeText(m, "two")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.picking || string(m.draft.text) != "unsent draft" || len(answer) != 0 {
+		t.Fatal("closing the picker changed the draft", string(m.draft.text))
 	}
 }
 
@@ -173,7 +220,13 @@ func TestHeaderMarksAndRoles(t *testing.T) {
 		t.Fatalf("missing compact mark in narrow view:\n%s", narrowView)
 	}
 
-	m.width = 80
+	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "yolo"})
+	for _, width := range []int{8, 16, 24, 40, 80} {
+		m.width = width
+		if header := m.renderHeader(width); !strings.Contains(header, "yolo") || lipgloss.Width(header) > width {
+			t.Fatalf("header at width %d: %q", width, header)
+		}
+	}
 	m.Update(entryMsg{Role: RoleUser, Text: "Run checks"})
 	m.Update(entryMsg{Role: RoleOrchestrator, Title: "claude/sonnet", Text: "Delegating now."})
 	m.Update(entryMsg{Role: RoleSubagent, Title: "[j1] codex/gpt", Text: "Tests pass."})
@@ -184,6 +237,127 @@ func TestHeaderMarksAndRoles(t *testing.T) {
 	for _, want := range []string{"You", "Orchestrator", "Subagent", "Error", "Diff", "+new", "-old"} {
 		if !strings.Contains(full, want) {
 			t.Fatalf("missing %q in rendered entries:\n%s", want, full)
+		}
+	}
+}
+
+func TestEscapeCancelsWork(t *testing.T) {
+	cancelled := 0
+	m := &model{width: 80, height: 24}
+	press := func() { m.Update(tea.KeyPressMsg{Code: tea.KeyEscape}) }
+	m.Update(workMsg{Cancel: func() { cancelled++ }})
+	reply := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow?"}, reply})
+	press()
+	if got := <-reply; got != "n" || cancelled != 0 {
+		t.Fatal("Esc on a permission cancelled the turn", got, cancelled)
+	}
+	m.Update(questionMsg{Prompt{Kind: Question, Text: "Which?"}, reply})
+	press()
+	if got := <-reply; got != "" || cancelled != 0 {
+		t.Fatal("Esc on a question cancelled the turn", got, cancelled)
+	}
+	m.Update(tea.PasteMsg{Content: "draft"})
+	if !strings.Contains(m.View().Content, "Esc Cancel turn") {
+		t.Fatal(m.View().Content)
+	}
+	press()
+	press()
+	if cancelled != 1 || !strings.Contains(m.View().Content, "Cancelling") || string(m.draft.text) != "draft" {
+		t.Fatal("Esc did not cancel once", cancelled, m.View().Content)
+	}
+	m.Update(workMsg{})
+	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, reply})
+	press()
+	if cancelled != 1 || strings.Contains(m.View().Content, "Cancel") {
+		t.Fatal(m.View().Content)
+	}
+}
+
+func TestWorkShowsAgentToolAndElapsedTime(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	cancel := func() {}
+	if _, cmd := m.Update(workMsg{Agent: "Orchestrator · claude/one", Cancel: cancel}); cmd == nil || !m.ticking {
+		t.Fatal("clock not started")
+	}
+	m.Update(tickMsg(m.started.Add(65 * time.Second)))
+	m.Update(workMsg{Agent: "Subagent · codex/two", Tool: "Command: go test ./... " + strings.Repeat("long ", 40), Cancel: cancel})
+	view := m.View().Content
+	for _, want := range []string{"Working 1m5s", "Subagent · codex/two · Command: go test ./..."} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q:\n%s", want, view)
+		}
+	}
+	m.Update(workMsg{})
+	if _, cmd := m.Update(tickMsg(time.Now())); cmd != nil || m.ticking {
+		t.Fatal("clock kept running without work")
+	}
+	m.Update(workMsg{Cancel: cancel})
+	if m.elapsed() != "0s" {
+		t.Fatal("clock not reset", m.elapsed())
+	}
+}
+
+func TestSessionGrantIsOfferedOnlyWhenAvailable(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	reply := make(chan string, 1)
+	press := func(r rune) { m.Update(tea.KeyPressMsg{Code: r, Text: string(r)}) }
+	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow?", Session: true}, reply})
+	if view := m.View().Content; !strings.Contains(view, "Allow once") || !strings.Contains(view, "Allow for this session") || !strings.Contains(view, "Deny") {
+		t.Fatal(view)
+	}
+	press('s')
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-reply; got != "s" {
+		t.Fatalf("session grant = %q", got)
+	}
+	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow?"}, reply})
+	if view := m.View().Content; !strings.Contains(view, "Allow once") || strings.Contains(view, "[s]") {
+		t.Fatal(view)
+	}
+	press('s')
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-reply; got != "n" {
+		t.Fatalf("unavailable session grant = %q", got)
+	}
+}
+
+func TestAgentRepliesRenderMarkdown(t *testing.T) {
+	text := "## Header\n\nSome **bold** text.\n\n```go\nfunc main() { println(\"a very long line that does not fit in a narrow terminal\") }\n```"
+	for _, width := range []int{80, 24} {
+		m := &model{width: width, height: 40}
+		m.addEntry(Entry{Role: RoleOrchestrator, Text: text})
+		rows := m.rows()
+		plain := ansi.Strip(strings.Join(rows, "\n"))
+		if strings.Contains(plain, "##") || strings.Contains(plain, "**") || strings.Contains(plain, "```") {
+			t.Fatalf("width %d kept markdown syntax:\n%s", width, plain)
+		}
+		if !strings.Contains(plain, "Header") || !strings.Contains(plain, "bold") || !strings.Contains(plain, "println") {
+			t.Fatalf("width %d lost content:\n%s", width, plain)
+		}
+		for _, row := range rows {
+			if lipgloss.Width(row) > width {
+				t.Fatalf("width %d row overflows: %q", width, ansi.Strip(row))
+			}
+		}
+	}
+}
+
+func TestUserTextStaysLiteral(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.addEntry(Entry{Role: RoleUser, Text: "keep **this**"})
+	if plain := ansi.Strip(strings.Join(m.rows(), "\n")); !strings.Contains(plain, "keep **this**") {
+		t.Fatalf("user text changed:\n%s", plain)
+	}
+}
+
+func TestMarkdownCannotEmitEncodedEscapes(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.addEntry(Entry{Role: RoleOrchestrator, Text: "a &#27;]52;c;eA==&#7; b &#x1b;[2J [x](http://e.test/&#27;) `&#27;`\n\n<span>&#27;</span> <span>&amp;#27;]52;d</span>\n\n<div>&amp;#27;]52;e</div>"})
+	out := strings.Join(m.rows(), "\n")
+	for _, bad := range []string{"\x1b]52", "\x1b[2J", "\x07e", "eA==\x07"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("decoded escape reached the terminal: %q", out)
 		}
 	}
 }

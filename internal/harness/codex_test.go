@@ -24,7 +24,8 @@ func TestCodexAppServer(t *testing.T) {
 		}
 	})
 	t.Run("preserves events received before start acknowledgement", func(t *testing.T) {
-		c, err := startCodexTest(t, "early", Options{})
+		var progress []string
+		c, err := startCodexTest(t, "early", Options{Progress: func(tool string) { progress = append(progress, tool) }})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -33,11 +34,14 @@ func TestCodexAppServer(t *testing.T) {
 		if err != nil || answer != "immediate" {
 			t.Fatalf("early answer = %q, %v", answer, err)
 		}
+		if !reflect.DeepEqual(progress, []string{"Command: go vet [redacted]", ""}) {
+			t.Fatalf("progress = %q", progress)
+		}
 	})
 	t.Run("continues the same thread after approval", func(t *testing.T) {
 		var approval string
-		c, err := startCodexTest(t, "chatgpt", Options{Approve: func(prompt string) bool {
-			approval = prompt
+		c, err := startCodexTest(t, "chatgpt", Options{Approve: func(request Permission) bool {
+			approval = request.Action + ": " + request.Detail
 			return false
 		}})
 		if err != nil {
@@ -55,7 +59,7 @@ func TestCodexAppServer(t *testing.T) {
 				t.Fatalf("Turn(%q) = %q, %v", input, answer, err)
 			}
 		}
-		if !strings.Contains(approval, "check the project") || strings.Contains(approval, "bridge-secret") {
+		if approval != "run a command: check the project\nReason: [redacted]" {
 			t.Fatalf("approval = %q", approval)
 		}
 		if c.Model() != "reported-model" {
@@ -79,8 +83,15 @@ func TestCodexAppServer(t *testing.T) {
 		defer c.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := c.Turn(ctx, "delegate"); err == nil || !strings.Contains(err.Error(), "without confirmation") {
+		if !c.Alive() {
+			t.Fatal("process reported dead before the turn")
+		}
+		_, err = c.Turn(ctx, "delegate")
+		if err == nil || !strings.Contains(err.Error(), "without confirmation") || !strings.Contains(err.Error(), "key [redacted]\nlast diagnostic") || len(err.Error()) > 1000 {
 			t.Fatalf("turn error = %v", err)
+		}
+		if c.Alive() {
+			t.Fatal("dead process reported alive")
 		}
 	})
 	t.Run("discovers visible text models without opening a thread", func(t *testing.T) {
@@ -141,8 +152,8 @@ func TestCodexAppServer(t *testing.T) {
 		var asked [][]Question
 		var notices, approvals []string
 		options := Options{
-			Approve: func(prompt string) bool {
-				approvals = append(approvals, prompt)
+			Approve: func(request Permission) bool {
+				approvals = append(approvals, request.Detail)
 				return false
 			},
 			Ask: func(questions []Question) (map[string][]string, bool) {
@@ -181,9 +192,35 @@ func TestCodexAppServer(t *testing.T) {
 			t.Fatalf("notices = %q", notices)
 		}
 	})
+	t.Run("waits for the interrupt and ends the process", func(t *testing.T) {
+		c, err := startCodexTest(t, "cancel", Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(100*time.Millisecond, cancel)
+		start := time.Now()
+		text, err := c.Turn(ctx, "delegate")
+		if !errors.Is(err, context.Canceled) || text != "partial" || time.Since(start) >= cancelGrace || c.Alive() || c.ID() != "thread-1" {
+			t.Fatalf("cancelled turn = %q, %v after %s, alive = %t", text, err, time.Since(start), c.Alive())
+		}
+	})
+	for _, mode := range []string{"cancel-child", "stuck"} {
+		t.Run("leaves no command running when cancelled: "+mode, func(t *testing.T) {
+			cancelWithChild(t, func(ctx context.Context) error {
+				c, err := startCodexTest(t, mode, Options{})
+				if err != nil {
+					return err
+				}
+				_, err = c.Turn(ctx, "delegate")
+				return err
+			})
+		})
+	}
 	t.Run("cancels questions without a callback", func(t *testing.T) {
 		var out strings.Builder
-		c := &Codex{input: json.NewEncoder(&out)}
+		c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}}
 		err := c.answerRequest(codexMessage{ID: json.RawMessage(`"q"`), Method: "item/tool/requestUserInput", Params: json.RawMessage(`{"questions":[{"id":"a","question":"?"}]}`)})
 		if err != nil || out.String() != `{"error":{"code":-32800,"message":"The user cancelled the request"},"id":"q"}`+"\n" {
 			t.Fatalf("reply = %s, %v", out.String(), err)
@@ -328,6 +365,20 @@ func TestCodexProcess(t *testing.T) {
 			os.Exit(2)
 		}
 	}
+	if strings.HasPrefix(mode, "policy:") {
+		var policy map[string]any
+		_ = json.Unmarshal(thread.Params, &policy)
+		if got := fmt.Sprint(policy["approvalPolicy"], " ", policy["approvalsReviewer"], " ", policy["sandbox"]); got != strings.TrimPrefix(mode, "policy:") {
+			fmt.Fprintln(os.Stderr, "unexpected policy", got)
+			os.Exit(2)
+		}
+		applied := map[string]string{"read-only": "readOnly", "workspace-write": "workspaceWrite", "danger-full-access": "dangerFullAccess"}
+		reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model",
+			"approvalPolicy": policy["approvalPolicy"], "approvalsReviewer": policy["approvalsReviewer"], "sandbox": map[string]string{"type": applied[fmt.Sprint(policy["sandbox"])]}})
+	} else if mode == "permissive" {
+		reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model",
+			"approvalPolicy": "never", "approvalsReviewer": "user", "sandbox": map[string]string{"type": "dangerFullAccess"}})
+	}
 	reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model"})
 
 	for i, text := range []string{"delegate", "read result"} {
@@ -344,13 +395,34 @@ func TestCodexProcess(t *testing.T) {
 		}
 		turnID := fmt.Sprintf("turn-%d", i)
 		if mode == "early" || mode == "resume" {
+			item := map[string]any{"type": "commandExecution", "id": "c1", "command": "pwsh -Command 'go vet bridge-secret'", "commandActions": []map[string]string{{"type": "unknown", "command": "go vet bridge-secret"}}}
+			notify("item/started", map[string]any{"threadId": "other-thread", "turnId": turnID, "item": item})
+			notify("item/started", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": item})
+			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": item})
 			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "immediate"}})
 			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
 			reply(start, map[string]any{"turn": map[string]string{"id": turnID}})
 			os.Exit(0)
 		}
 		reply(start, map[string]any{"turn": map[string]string{"id": turnID, "status": "inProgress"}})
+		if mode == "stuck" {
+			hangWithChild()
+		}
+		if mode == "cancel" || mode == "cancel-child" {
+			if mode == "cancel-child" {
+				startChild()
+			}
+			interrupt := read("turn/interrupt")
+			if string(interrupt.Params) != `{"threadId":"thread-1","turnId":"turn-0"}` {
+				os.Exit(2)
+			}
+			reply(interrupt, map[string]any{})
+			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "partial"}})
+			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "interrupted"}})
+			continue
+		}
 		if mode == "exit" {
+			fmt.Fprint(os.Stderr, strings.Repeat("old ", 1000)+"key bridge-secret\nlast diagnostic")
 			os.Exit(7)
 		}
 		if mode == "quota" || mode == "spend" {
@@ -409,4 +481,57 @@ func TestCodexProcess(t *testing.T) {
 		notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
 	}
 	os.Exit(0)
+}
+
+func TestCodexRequestsAreReadable(t *testing.T) {
+	const edit = "item/fileChange/requestApproval"
+	const command = "item/commandExecution/requestApproval"
+	c := &Codex{threadID: "thread-1"}
+	c.track(codexMessage{Method: "item/started", Params: json.RawMessage(`{"threadId":"thread-1","item":{"id":"e1","type":"fileChange","changes":[{"path":"/p/a.go","kind":{"type":"update","move_path":"/p/b.go"}}]}}`)})
+	for _, test := range []struct {
+		method, params string
+		want           Permission
+	}{
+		{edit, `{"itemId":"e1"}`, Permission{Action: "edit files", Detail: "/p/a.go\n/p/b.go", Paths: []string{"/p/a.go", "/p/b.go"}}},
+		{edit, `{"itemId":"e1","grantRoot":"/p"}`, Permission{Action: "edit files", Detail: "/p/a.go\n/p/b.go\nAlso allows later writes under /p"}},
+		{edit, `{"itemId":"e2"}`, Permission{Action: "use the tool " + edit, Detail: "{\n  \"itemId\": \"e2\"\n}"}},
+		{command, `{"itemId":"c1","kind":"command","command":"pwsh -Command 'go test'","cwd":"/p","commandActions":[{"type":"unknown","command":"go test"}]}`,
+			Permission{Action: "run a command", Detail: "go test", Grant: "Codex\x00/p\x00pwsh -Command 'go test'"}},
+		{command, `{"command":"rm x","commandActions":[{"type":"unknown","command":"go test"}],"approvalId":"retry"}`, Permission{Action: "run a command", Detail: "rm x"}},
+		{command, `{"command":"curl x","networkApprovalContext":{"host":"example.com"}}`, Permission{Action: "access the network", Detail: "example.com\ncurl x"}},
+		{command, `{"kind":"writeStdin","command":"y"}`, Permission{Action: "use the tool " + command, Detail: "{\n  \"kind\": \"writeStdin\",\n  \"command\": \"y\"\n}"}},
+	} {
+		if got, err := c.permission(codexMessage{Method: test.method, Params: json.RawMessage(test.params)}); err != nil || !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s = %+v, %v", test.params, got, err)
+		}
+	}
+	for allow, want := range map[bool]string{
+		true:  `{"id":1,"result":{"_meta":null,"action":"accept","content":{}}}`,
+		false: `{"id":1,"result":{"_meta":null,"action":"decline","content":null}}`,
+	} {
+		var out strings.Builder
+		var asked Permission
+		c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}, options: Options{Approve: func(p Permission) bool { asked = p; return allow }}}
+		err := c.answerRequest(codexMessage{ID: json.RawMessage(`1`), Method: "mcpServer/elicitation/request", Params: json.RawMessage(`{"serverName":"relay_x","message":"Allow?","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"delegate","tool_params":{"task":"x"}}}`)})
+		if err != nil || out.String() != want+"\n" || asked.Action != "use the tool relay_x/delegate" || !strings.Contains(asked.Detail, `"task": "x"`) || asked.Grant != "" {
+			t.Fatalf("reply = %s, permission = %+v, %v", out.String(), asked, err)
+		}
+	}
+}
+
+func TestCodexModes(t *testing.T) {
+	for mode, policy := range map[Mode]string{
+		ModeAsk:  "untrusted user danger-full-access",
+		ModeAuto: "on-request auto_review workspace-write",
+		ModeYolo: "never user danger-full-access",
+	} {
+		c, err := startCodexTest(t, "policy:"+policy, Options{Mode: mode})
+		if err != nil {
+			t.Fatal(mode, err)
+		}
+		c.Close()
+	}
+	if c, err := startCodexTest(t, "permissive", Options{Mode: ModeAsk}); err == nil || !strings.Contains(err.Error(), "did not apply the ask mode") {
+		t.Fatal(c, err)
+	}
 }
