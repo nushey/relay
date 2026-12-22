@@ -45,6 +45,8 @@ type History struct {
 	Diffs                    map[string]string
 	TurnDiff                 string
 	Paused                   *Pause
+	PausedJobs               []Pause  `json:",omitempty"`
+	Batch                    []string `json:",omitempty"`
 	Principal                *Pause
 	Handoff                  string
 }
@@ -109,6 +111,10 @@ func (s *Store) Lock() (func(), error) {
 	}
 	return func() { f.Close() }, nil
 }
+
+func (s *Store) WorktreesDir() string { return filepath.Join(s.project, "wt") }
+
+func (s *Store) PatchesDir() string { return filepath.Join(s.project, "patches") }
 
 func writeJSON(path string, value any) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "save-")
@@ -204,7 +210,17 @@ func (s *Store) List() (list []History, skipped []string, err error) {
 func (c *Coordinator) Restore(h *History) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.Paused, c.Principal, c.Handoff = h.Paused, h.Principal, h.Handoff
+	c.Principal, c.Handoff = h.Principal, h.Handoff
+	c.PausedJobs, c.Batch = slices.Clone(h.PausedJobs), slices.Clone(h.Batch)
+	if len(c.PausedJobs) == 0 && h.Paused != nil {
+		c.PausedJobs = []Pause{*h.Paused}
+	}
+	if len(c.Batch) == 0 {
+		for _, pause := range c.PausedJobs {
+			c.Batch = append(c.Batch, pause.Job)
+		}
+	}
+	c.syncPaused()
 	for _, j := range h.Jobs {
 		c.jobs[j.ID] = j
 	}
