@@ -67,7 +67,7 @@ func connect(t *testing.T, ch Channel) func(context.Context, string, any, any) e
 				gotProps = append(gotProps, k)
 			}
 			slices.Sort(gotProps)
-			if wantProps := []string{"context", "harness", "model", "task"}; !slices.Equal(gotProps, wantProps) {
+			if wantProps := []string{"access", "context", "harness", "model", "task"}; !slices.Equal(gotProps, wantProps) {
 				t.Fatalf("delegate schema properties = %v, want %v", gotProps, wantProps)
 			}
 			if !slices.Equal(schema.Required, []string{"task"}) {
@@ -286,5 +286,81 @@ func TestResultOverMCPHidesNativeIDAndSecret(t *testing.T) {
 	clear(out)
 	if err := call(t.Context(), "agent_status", query{ID: "j1"}, &out); err != nil || out["denied_actions"] != nil {
 		t.Fatal(out, err)
+	}
+}
+
+func TestParallelBatchOverMCP(t *testing.T) {
+	c, ch := startChannel(t)
+	call := connect(t, ch)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	request := func(access string) delegateRequest {
+		return delegateRequest{Model: "candidate", Task: "review", Access: access}
+	}
+	var ids []string
+	turn := func(ctx context.Context, input string) (string, error) {
+		if ids != nil {
+			for _, id := range ids {
+				if !strings.Contains(input, id) {
+					t.Fatal(input)
+				}
+			}
+			return "done", nil
+		}
+		for _, access := range []string{"admin", "read", "write"} {
+			var job delegation
+			err := call(ctx, "delegate", request(access), &job)
+			if access != "read" {
+				if access == "admin" && err == nil {
+					t.Fatal("invalid access accepted")
+				}
+				continue
+			}
+			if err != nil || job.Access != "read" {
+				t.Fatal(job, err)
+			}
+			ids = append(ids, job.ID)
+		}
+		if ch.call(ctx, "delegate", request("write"), &delegation{}) == nil {
+			t.Fatal("mixed batch accepted without worktrees")
+		}
+		for len(ids) < 8 {
+			var job delegation
+			if err := call(ctx, "delegate", request("read"), &job); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, job.ID)
+		}
+		if err := ch.call(ctx, "delegate", request("read"), &delegation{}); err == nil || !strings.Contains(err.Error(), "batch is full") {
+			t.Fatal(err)
+		}
+		return "", nil
+	}
+	work := func(context.Context, session.Job, string) (string, string, error) { return "ok", "", nil }
+	if answer, err := c.Chat(ctx, "start", turn, work, func(session.Job) {}); err != nil || answer != "done" || len(ids) != 8 {
+		t.Fatal(answer, err, ids)
+	}
+}
+
+func TestBatchMetadataIsRedactedAndScoped(t *testing.T) {
+	c, ch := startChannel(t)
+	call := connect(t, ch)
+	leak := "native-9 " + ch.Secret
+	c.Restore(&session.History{Jobs: []session.Job{{
+		ID: "j1", State: session.StateCompleted, Native: "native-9", Observed: leak, Access: session.AccessWrite,
+		ConflictFiles: []string{leak}, WorktreePath: "/wt/" + leak, PatchPath: "/patches/" + leak,
+	}}})
+	for name, paths := range map[string]bool{"agent_result": true, "agent_status": false} {
+		var out map[string]any
+		if err := call(t.Context(), name, query{ID: "j1"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(out)
+		if err != nil || strings.Contains(string(raw), "native-9") || strings.Contains(string(raw), ch.Secret) {
+			t.Fatal(string(raw), err)
+		}
+		if out["access"] != "write" || out["conflict_files"] == nil || (out["worktree_path"] != nil) != paths || (out["patch_path"] != nil) != paths {
+			t.Fatal(name, out)
+		}
 	}
 }
