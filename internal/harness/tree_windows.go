@@ -1,12 +1,28 @@
 package harness
 
 import (
+	"context"
 	"os/exec"
 	"sync"
+	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+const reapLimit = 5 * time.Second
+
+type jobAccounting struct {
+	userTime, kernelTime, periodUserTime, periodKernelTime int64
+	pageFaults, processes, active, terminated              uint32
+}
+
+func shellCommand(ctx context.Context, command string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "cmd")
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd /S /C "` + command + `"`}
+	return cmd
+}
 
 type tree struct {
 	mu   sync.Mutex
@@ -24,6 +40,13 @@ func trackTree(cmd *exec.Cmd) *tree {
 func (t *tree) started() {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
+		return
+	}
+	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
+		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE},
+	}
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+		_ = windows.CloseHandle(job)
 		return
 	}
 	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(t.cmd.Process.Pid))
@@ -65,11 +88,22 @@ func (t *tree) kill() error {
 func (t *tree) release() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	deadline := time.Now().Add(reapLimit)
 	if t.job != 0 {
+		_ = windows.TerminateJobObject(t.job, 1)
+		for time.Now().Before(deadline) {
+			var accounting jobAccounting
+			if windows.QueryInformationJobObject(t.job, windows.JobObjectBasicAccountingInformation, uintptr(unsafe.Pointer(&accounting)), uint32(unsafe.Sizeof(accounting)), nil) != nil || accounting.active == 0 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 		_ = windows.CloseHandle(t.job)
 		t.job = 0
 	}
 	for _, process := range t.held {
+		_ = windows.TerminateProcess(process, 1)
+		_, _ = windows.WaitForSingleObject(process, uint32(max(time.Until(deadline), 0).Milliseconds()))
 		_ = windows.CloseHandle(process)
 	}
 	t.held = nil
@@ -114,7 +148,7 @@ func descendants(root uint32) []windows.Handle {
 }
 
 func openProcess(pid uint32) (windows.Handle, int64, error) {
-	process, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	process, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		return 0, 0, err
 	}

@@ -1,13 +1,22 @@
 package harness
 
 import (
+	"context"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
+
+const reapLimit = 5 * time.Second
+
+func shellCommand(ctx context.Context, command string) *exec.Cmd {
+	return exec.CommandContext(ctx, "sh", "-c", command)
+}
 
 type tree struct {
 	mu   sync.Mutex
@@ -42,7 +51,17 @@ func (t *tree) kill() error {
 	return err
 }
 
-func (t *tree) release() {}
+func (t *tree) release() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	targets := append([]int{-t.cmd.Process.Pid}, t.held...)
+	for deadline := time.Now().Add(reapLimit); len(targets) != 0 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		targets = slices.DeleteFunc(targets, func(target int) bool {
+			return syscall.Kill(target, syscall.SIGKILL) == syscall.ESRCH
+		})
+	}
+	t.held = nil
+}
 
 func descendants(root int) []int {
 	entries, _ := os.ReadDir("/proc")

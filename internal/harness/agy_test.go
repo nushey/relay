@@ -237,6 +237,9 @@ func TestAgyProcess(t *testing.T) {
 	} else if len(params.Servers) != 0 {
 		t.Fatalf("worker got MCP config: %s", session.Params)
 	}
+	if cwd, _ := os.Getwd(); params.CWD != cwd {
+		t.Fatalf("session cwd = %q, process cwd = %q", params.CWD, cwd)
+	}
 	if (mode == "resume" || mode == "load") && params.SessionID != "native-session" {
 		t.Fatalf("unexpected session to resume: %q", params.SessionID)
 	}
@@ -275,6 +278,9 @@ func TestAgyProcess(t *testing.T) {
 	}
 	reply(model, `{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"chosen"}]}`)
 	prompt := read("session/prompt")
+	if os.Getenv("RELAY_TEST_GUARD") != "" && !strings.Contains(string(prompt.Params), "strictly read-only") {
+		t.Fatalf("missing read-only guard: %s", prompt.Params)
+	}
 	if mode == "live-mode" {
 		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"lm1","title":"running sensitive","status":"in_progress"}}`)})
 		var modes []string
@@ -393,7 +399,7 @@ func TestAgyRequestIsReadable(t *testing.T) {
 		`{"kind":"edit","title":"Edit","locations":[{"path":"/C:/p/a.go"}],"rawInput":{"Path":"C:/p/a.go","Content":"x"}}`:                                                                   {Action: "edit files", Detail: "C:/p/a.go", Paths: []string{"C:/p/a.go"}},
 		`{"kind":"other","title":"publish"}`: {Action: "use the tool publish", Detail: "{\n  \"kind\": \"other\",\n  \"title\": \"publish\"\n}"},
 	} {
-		if got := agyRequest(json.RawMessage(call)); !reflect.DeepEqual(got, want) {
+		if got := agyRequest(json.RawMessage(call), ""); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s = %+v", call, got)
 		}
 	}
@@ -708,4 +714,48 @@ func TestAgyUsage(t *testing.T) {
 			t.Fatalf("usage-invalid = %+v", got)
 		}
 	})
+}
+
+func TestAgyReadOnly(t *testing.T) {
+	var args []string
+	command := func(ctx context.Context, _ string, given ...string) *exec.Cmd {
+		args = given
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+		cmd.Env = append(os.Environ(), "RELAY_TEST_AGY=mode:default")
+		return cmd
+	}
+	for _, mode := range []Mode{ModeAsk, ModeYolo} {
+		if mode == ModeAsk {
+			t.Setenv("RELAY_TEST_GUARD", "1")
+		}
+		agy, err := startAgy(t.Context(), command, Options{Mode: mode, ReadOnly: true, WorkDir: t.TempDir()}, "chosen", "")
+		if err != nil {
+			t.Fatal(mode, err)
+		}
+		if !reflect.DeepEqual(args, []string{"acp", "--sandbox"}) {
+			t.Fatalf("%s arguments = %q", mode, args)
+		}
+		if mode == ModeAsk {
+			if _, err := agy.Turn(t.Context(), "hello"); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := agy.SetMode(t.Context(), ModeAsk); !errors.Is(err, ErrLiveModeUnsupported) {
+			t.Fatalf("live mode change = %v", err)
+		}
+		agy.Close()
+	}
+
+	for _, kind := range []string{"edit", "delete", "move"} {
+		var out strings.Builder
+		a := &Agy{id: "s", process: &process[acpFrame]{input: json.NewEncoder(&out)}, options: Options{Mode: ModeYolo, ReadOnly: true, Approve: func(Permission) bool { return true }}}
+		params := json.RawMessage(`{"sessionId":"s","toolCall":{"kind":"` + kind + `"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
+		if err := a.answerRequest(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params}); err != nil || !strings.Contains(out.String(), `"optionId":"no"`) {
+			t.Fatalf("%s reply = %s, %v", kind, out.String(), err)
+		}
+	}
+
+	call := json.RawMessage(`{"kind":"execute","rawInput":{"CommandLine":"go test","Cwd":"/repo/pkg"}}`)
+	if got := agyRequest(call, "/repo").Grant; got != "Antigravity\x00pkg\x00go test" {
+		t.Fatalf("grant = %q", got)
+	}
 }
