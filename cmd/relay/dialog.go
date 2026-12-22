@@ -26,6 +26,7 @@ const help = `/models · /model [CLI/model] · /default [plan|implement|review|*
 var commands = []string{"/model", "/models", "/default", "/jobs", "/diff", "/retry", "/help", "/exit"}
 
 const principalPaused = "Orchestrator paused on quota. Use /retry to resend the pending input on the same thread, or /model CLI/model to continue on a new thread."
+const turnCancelled = "Turn cancelled."
 const delegatePaused = "Delegation paused on quota. Choose a target with /retry CLI/model."
 
 type app struct {
@@ -37,6 +38,7 @@ type app struct {
 	coord     *session.Coordinator
 	agent     harness.Agent
 	fresh     bool
+	turn      context.Context
 	options   harness.Options
 	principal func(context.Context, string, string, string) (harness.Agent, error)
 	subagent  func(context.Context, string, string, string) (harness.Agent, error)
@@ -256,7 +258,7 @@ func (a *app) replay(line string) {
 		a.ui.Entry(tui.RoleUser, "", strings.TrimPrefix(line, "> "))
 	case strings.HasPrefix(line, "["):
 		a.ui.Entry(tui.RoleSubagent, "", line)
-	case strings.HasPrefix(line, "Orchestrator · "), strings.HasPrefix(line, "Switched to "):
+	case strings.HasPrefix(line, "Orchestrator · "), strings.HasPrefix(line, "Switched to "), line == turnCancelled:
 		a.system(line)
 	default:
 		a.ui.Entry(tui.RoleOrchestrator, a.activeTarget(), line)
@@ -304,13 +306,34 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 	return nil
 }
 
+func (a *app) cancelled() bool { return a.turn != nil && a.turn.Err() != nil }
+
+func (a *app) opening(ctx context.Context, open func(context.Context) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(a.turn, cancel)
+	err := open(ctx)
+	if err != nil {
+		cancel()
+	}
+	if !stop() {
+		return a.turn.Err()
+	}
+	return err
+}
+
 func (a *app) reopen(ctx context.Context) error {
 	resume := a.history.NativeID
 	if a.fresh {
 		resume = ""
 	}
 	a.system("Restarting " + a.history.Harness + "…")
-	if err := a.open(ctx, a.history.Harness, a.history.Model, resume); err != nil {
+	err := a.opening(ctx, func(ctx context.Context) error {
+		return a.open(ctx, a.history.Harness, a.history.Model, resume)
+	})
+	if a.cancelled() {
+		return a.turn.Err()
+	}
+	if err != nil {
 		return fmt.Errorf("could not reopen the native thread: %w. Use /model to start another thread", err)
 	}
 	return nil
@@ -555,6 +578,14 @@ func (a *app) chat(ctx context.Context, text string) error {
 	if err := a.save(); err != nil {
 		return err
 	}
+	var cancel context.CancelFunc
+	a.turn, cancel = context.WithCancel(ctx)
+	defer cancel()
+	a.ui.SetWork(tui.Work{Cancel: cancel})
+	defer a.ui.SetWork(tui.Work{})
+	work := func(_ context.Context, job session.Job, task string) (string, string, error) {
+		return a.worker(ctx, job, task)
+	}
 	var persistErr error
 	show := func(j session.Job) {
 		if ctx.Err() != nil {
@@ -576,7 +607,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 			a.errorMessage(j.Error)
 		}
 	}
-	turn := func(ctx context.Context, input string) (string, error) {
+	turn := func(_ context.Context, input string) (string, error) {
 		if persistErr != nil {
 			return "", persistErr
 		}
@@ -592,7 +623,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 			}
 		}
 		a.fresh = false
-		text, err := a.agent.Turn(ctx, input)
+		text, err := a.agent.Turn(a.turn, input)
 		a.observe()
 		if text != "" {
 			a.replyMessage(text)
@@ -605,14 +636,14 @@ func (a *app) chat(ctx context.Context, text string) error {
 	var err error
 	switch {
 	case resume:
-		_, err = c.Resume(ctx, turn, a.worker, show)
+		_, err = c.Resume(a.turn, turn, work, show)
 	case cmd == "/retry":
 		gitStatus, _ := changes.Status(ctx)
 		h := a.history
 		h.Paused = nil
-		_, err = c.Retry(ctx, arg, session.Handoff(&h, gitStatus), turn, a.worker, show)
+		_, err = c.Retry(a.turn, arg, session.Handoff(&h, gitStatus), turn, work, show)
 	default:
-		_, err = c.Chat(ctx, instructions+text, turn, a.worker, show)
+		_, err = c.Chat(a.turn, instructions+text, turn, work, show)
 	}
 	if persistErr != nil {
 		return persistErr
@@ -626,7 +657,9 @@ func (a *app) chat(ctx context.Context, text string) error {
 		a.history.TurnDiff = describe("", headErr)
 	}
 	a.updateStatus()
-	if err != nil {
+	if a.cancelled() && ctx.Err() == nil {
+		a.systemMessage(turnCancelled)
+	} else if err != nil {
 		a.errorMessage(err.Error())
 		if errors.Is(err, session.ErrQuota) {
 			a.systemMessage(delegatePaused)
@@ -669,14 +702,23 @@ func (a *app) worker(ctx context.Context, job session.Job, task string) (string,
 	if open == nil {
 		open = harness.Options{Approve: a.approve, Ask: a.questions, Notify: a.system}.Open
 	}
-	worker, err := open(ctx, job.Harness, job.Model, job.Native)
+	var worker harness.Agent
+	err := a.opening(ctx, func(ctx context.Context) error {
+		agent, err := open(ctx, job.Harness, job.Model, job.Native)
+		if err == nil {
+			worker = agent
+		}
+		return err
+	})
+	if worker != nil {
+		defer worker.Close()
+	}
 	if err != nil {
 		if harness.Quota(err) {
 			return "", "", session.ErrQuota
 		}
 		return "", "", err
 	}
-	defer worker.Close()
 	if id := worker.ID(); id != job.Native {
 		if job, err = a.coord.Attach(job.ID, id); err == nil {
 			a.record(job)
@@ -686,7 +728,7 @@ func (a *app) worker(ctx context.Context, job session.Job, task string) (string,
 			return "", "", err
 		}
 	}
-	text, err := worker.Turn(ctx, task)
+	text, err := worker.Turn(a.turn, task)
 	observed := worker.Model()
 	if harness.Quota(err) {
 		err = fmt.Errorf("%w: %w", session.ErrQuota, err)
@@ -705,11 +747,17 @@ func (a *app) record(j session.Job) {
 }
 
 func (a *app) approve(prompt string) bool {
+	if a.cancelled() {
+		return false
+	}
 	a.system(prompt)
-	return strings.EqualFold(a.ask(tui.Prompt{Kind: tui.Permission, Text: "Allow? [y/N] "}), "y")
+	return strings.EqualFold(a.ask(tui.Prompt{Kind: tui.Permission, Text: "Allow? [y/N] "}), "y") && !a.cancelled()
 }
 
 func (a *app) questions(questions []harness.Question) (map[string][]string, bool) {
+	if a.cancelled() {
+		return nil, false
+	}
 	answers := map[string][]string{}
 	for i, q := range questions {
 		a.system(strings.TrimSuffix(fmt.Sprintf("Question %d/%d · %s", i+1, len(questions), q.Header), " · "))

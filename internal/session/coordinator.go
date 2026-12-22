@@ -196,7 +196,9 @@ func (c *Coordinator) run(ctx context.Context, start func() (string, string, err
 		if err != nil {
 			c.pending = nil
 			job.State = "cancelled"
-			job.Error = err.Error()
+			if !errors.Is(err, context.Canceled) {
+				job.Error = err.Error()
+			}
 			c.jobs[job.ID] = job
 			c.mu.Unlock()
 			show(job)
@@ -218,6 +220,8 @@ func (c *Coordinator) run(ctx context.Context, start func() (string, string, err
 		job = c.jobs[job.ID]
 		job.Observed, job.Error, job.Result = observed, "", result
 		switch {
+		case ctx.Err() != nil:
+			job.State = "cancelled"
 		case errors.Is(err, ErrQuota):
 			job.State = "paused"
 			job.Error = err.Error()
@@ -257,7 +261,10 @@ func (c *Coordinator) ask(ctx context.Context, turn Turn, input, job string) (st
 		c.Principal = &Pause{Input: input, Job: job}
 		return answer, err
 	}
-	c.Principal, c.Handoff = nil, ""
+	c.Principal = nil
+	if ctx.Err() == nil {
+		c.Handoff = ""
+	}
 	return answer, err
 }
 

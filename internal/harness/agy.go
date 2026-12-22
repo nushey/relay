@@ -229,15 +229,28 @@ func (a *Agy) ID() string { return a.id }
 func (a *Agy) Model() string { return a.model.Load().(string) }
 
 func (a *Agy) Turn(ctx context.Context, input string) (string, error) {
-	stop := context.AfterFunc(ctx, a.cancel)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	wait, done := grace(ctx)
+	defer done()
+	stop := context.AfterFunc(ctx, func() {
+		_ = a.send(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": a.id}})
+	})
 	defer stop()
 	var answer strings.Builder
 	var result struct {
 		StopReason string `json:"stopReason"`
 	}
-	err := a.call(ctx, "session/prompt", map[string]any{
+	err := a.call(wait, "session/prompt", map[string]any{
 		"sessionId": a.id, "prompt": []map[string]string{{"type": "text", "text": input}},
 	}, &result, &answer)
+	if wait.Err() != nil {
+		a.Close()
+	}
+	if ctx.Err() != nil {
+		return a.redact(answer.String()), ctx.Err()
+	}
 	if err != nil {
 		return a.redact(answer.String()), err
 	}

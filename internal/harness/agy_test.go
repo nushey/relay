@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAgyACP(t *testing.T) {
@@ -88,6 +89,44 @@ func TestAgyACP(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAgyCancel(t *testing.T) {
+	start := func(t *testing.T, mode string) *Agy {
+		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
+			return cmd
+		}
+		agy, err := startAgy(t.Context(), command, Options{}, "chosen", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(agy.Close)
+		return agy
+	}
+	t.Run("keeps the session", func(t *testing.T) {
+		agy := start(t, "cancel")
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(100*time.Millisecond, cancel)
+		if _, err := agy.Turn(ctx, "first"); !errors.Is(err, context.Canceled) || !agy.Alive() {
+			t.Fatalf("cancelled turn = %v, alive = %t", err, agy.Alive())
+		}
+		if answer, err := agy.Turn(t.Context(), "second"); err != nil || answer != "hello world" {
+			t.Fatalf("next turn = %q, %v", answer, err)
+		}
+	})
+	t.Run("ends a stuck process", func(t *testing.T) {
+		var agy *Agy
+		cancelWithChild(t, func(ctx context.Context) error {
+			agy = start(t, "stuck")
+			_, err := agy.Turn(ctx, "first")
+			return err
+		})
+		if agy.Alive() {
+			t.Fatal("stuck process reported alive")
+		}
+	})
 }
 
 func TestAgyProcess(t *testing.T) {
@@ -173,6 +212,16 @@ func TestAgyProcess(t *testing.T) {
 	}
 	reply(model, `{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"chosen"}]}`)
 	prompt := read("session/prompt")
+	if mode == "stuck" {
+		hangWithChild()
+	}
+	if mode == "cancel" {
+		if cancel := read("session/cancel"); len(cancel.ID) != 0 || string(cancel.Params) != `{"sessionId":"native-session"}` {
+			t.Fatalf("unexpected cancellation: %+v", cancel)
+		}
+		reply(prompt, `{"stopReason":"cancelled"}`)
+		prompt = read("session/prompt")
+	}
 	if mode == "exit" {
 		os.Stderr.WriteString("key sensitive")
 		os.Exit(3)

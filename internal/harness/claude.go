@@ -54,6 +54,7 @@ type Claude struct {
 	config   []byte
 	model    string
 	started  bool
+	unsure   bool
 
 	turnMu   sync.Mutex
 	stateMu  sync.RWMutex
@@ -182,6 +183,20 @@ func (c *Claude) Turn(ctx context.Context, input string) (string, error) {
 	stop := context.AfterFunc(c.lifetime, cancel)
 	defer stop()
 
+	if c.unsure {
+		switch err := claudeResumable(ctx, c.command, c.ID()); {
+		case err == nil:
+			c.started = true
+		case errors.Is(err, ErrSessionNotFound):
+			c.stateMu.Lock()
+			c.id = claudeSessionID()
+			c.stateMu.Unlock()
+		default:
+			return "", err
+		}
+		c.unsure = false
+	}
+	first := !c.started
 	var args []string
 	if c.model != "" {
 		args = append(args, "--model="+c.model)
@@ -210,6 +225,9 @@ func (c *Claude) Turn(ctx context.Context, input string) (string, error) {
 	text, model, reportedID, err := claudeTurn(ctx, c.command, args, id, input, c.options, c.server)
 	if reportedID != "" {
 		c.started = true
+	}
+	if first && ctx.Err() != nil {
+		c.started, c.unsure = false, true
 	}
 	c.stateMu.Lock()
 	c.observed = model
@@ -505,16 +523,19 @@ func claudeStream(ctx context.Context, command claudeCommand, args []string, sec
 		return err
 	}
 	defer stdout.Close()
+	family := trackTree(cmd)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start Claude Code: %w", err)
 	}
+	family.started()
+	defer family.release()
 	stopRead := context.AfterFunc(ctx, func() { _ = stdout.Close() })
 	defer stopRead()
 
 	protocolErr := exchange(json.NewEncoder(stdin), json.NewDecoder(stdout))
 	_ = stdin.Close()
 	timer := time.AfterFunc(5*time.Second, func() {
-		_ = cmd.Process.Kill()
+		_ = family.kill()
 		_ = stdout.Close()
 	})
 	defer timer.Stop()

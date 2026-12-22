@@ -51,13 +51,21 @@ type fakeAgent struct {
 	id, model string
 	dead      bool
 	turn      func(string) (string, error)
+	started   func()
 }
 
-func (f *fakeAgent) Turn(_ context.Context, input string) (string, error) { return f.turn(input) }
-func (f *fakeAgent) Model() string                                        { return f.model }
-func (f *fakeAgent) ID() string                                           { return f.id }
-func (f *fakeAgent) Alive() bool                                          { return !f.dead }
-func (f *fakeAgent) Close()                                               {}
+func (f *fakeAgent) Turn(ctx context.Context, input string) (string, error) {
+	if f.started != nil {
+		f.started()
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	return f.turn(input)
+}
+func (f *fakeAgent) Model() string { return f.model }
+func (f *fakeAgent) ID() string    { return f.id }
+func (f *fakeAgent) Alive() bool   { return !f.dead }
+func (f *fakeAgent) Close()        {}
 
 func captureUI(out *strings.Builder) tui.UI {
 	return tui.UI{Emit: func(e tui.Entry) {
@@ -539,5 +547,52 @@ func TestUnknownCommandsAreReported(t *testing.T) {
 		if handled, err := a.command(t.Context(), text); handled || err != nil {
 			t.Fatalf("%q = %v, %v", text, handled, err)
 		}
+	}
+}
+
+func TestCancelledTurnReturnsToChat(t *testing.T) {
+	store := tempStore(t, true)
+	delegate := false
+	a := fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
+		if delegate {
+			_, err := a.coord.Delegate(session.Request{Task: "step", Model: "m"})
+			return "queued", err
+		}
+		return "continued", nil
+	}, nil)
+	var work tui.Work
+	a.ui = tui.UI{Work: func(w tui.Work) { work = w }}
+	a.agent.(*fakeAgent).started = func() { work.Cancel() }
+	if err := a.chat(t.Context(), "first"); err != nil || count(a.history.Messages, turnCancelled) != 1 {
+		t.Fatal(err, a.history.Messages)
+	}
+	a.agent.(*fakeAgent).started = nil
+	if err := a.chat(t.Context(), "second"); err != nil || count(a.history.Messages, "continued") != 1 {
+		t.Fatal(err, a.history.Messages)
+	}
+
+	delegate = true
+	a.subagent = func(context.Context, string, string, string) (harness.Agent, error) {
+		return &fakeAgent{id: "worker", started: func() { work.Cancel() }}, nil
+	}
+	if err := a.chat(t.Context(), "delegate"); err != nil {
+		t.Fatal(err)
+	}
+	job := a.history.Jobs[0]
+	if job.State != "cancelled" || job.Native != "worker" || a.history.Diffs[job.ID] != "No changes." || count(a.history.Messages, "queued") != 1 || count(a.history.Messages, turnCancelled) != 2 {
+		t.Fatal(a.history.Jobs, a.history.Diffs, a.history.Messages)
+	}
+	entries, _, err := store.List()
+	if err != nil || entries[0].Jobs[0].State != "cancelled" {
+		t.Fatal(entries, err)
+	}
+
+	a.subagent = func(ctx context.Context, _, _, _ string) (harness.Agent, error) {
+		work.Cancel()
+		<-ctx.Done()
+		return (*fakeAgent)(nil), ctx.Err()
+	}
+	if err := a.chat(t.Context(), "cancel while opening"); err != nil || a.history.Jobs[1].State != "cancelled" {
+		t.Fatal(err, a.history.Jobs)
 	}
 }

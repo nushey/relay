@@ -211,6 +211,44 @@ func TestCancellationStopsChain(t *testing.T) {
 	}
 }
 
+func TestCancelledDelegationDoesNotRestartOrchestrator(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	c.Handoff = "earlier work"
+	ctx, cancel := context.WithCancel(t.Context())
+	turns := 0
+	turn := func(context.Context, string) (string, error) {
+		turns++
+		if turns == 1 {
+			_, err := c.Delegate(Request{Task: "step", Model: "one"})
+			return "", err
+		}
+		return "next", nil
+	}
+	worker := func(ctx context.Context, job Job, task string) (string, string, error) {
+		cancel()
+		return "partial", job.Model, ctx.Err()
+	}
+	var last Job
+	if _, err := c.Chat(ctx, "go", turn, worker, func(j Job) { last = j }); !errors.Is(err, context.Canceled) || turns != 1 {
+		t.Fatal(err, turns)
+	}
+	if last.State != "cancelled" || last.Result != "partial" || last.Error != "" {
+		t.Fatalf("job = %+v", last)
+	}
+	if answer, err := c.Chat(t.Context(), "continue", turn, worker, func(Job) {}); err != nil || answer != "next" {
+		t.Fatal(answer, err)
+	}
+	c.Handoff = "earlier work"
+	ctx, cancel = context.WithCancel(t.Context())
+	stopped := func(ctx context.Context, _ string) (string, error) {
+		cancel()
+		return "", ctx.Err()
+	}
+	if _, err := c.Chat(ctx, "go", stopped, worker, func(Job) {}); !errors.Is(err, context.Canceled) || c.Handoff == "" {
+		t.Fatal("cancelled turn dropped the handoff", err)
+	}
+}
+
 func TestQuotaPausesChainAndRetryContinues(t *testing.T) {
 	c := New(map[string][]string{"a": {"one"}, "b": {"two"}})
 	turns, runs := 0, 0

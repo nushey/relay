@@ -65,7 +65,7 @@ func TestClaudeProcess(t *testing.T) {
 			os.Exit(14)
 		}
 		if slices.Contains(args, "--resume=missing-id") {
-			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"missing-id","errors":["No conversation found with session ID: missing-id"],"startup_failure_reason":"resume_target_not_found"}`)
+			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: missing-id"],"startup_failure_reason":"resume_target_not_found"}`)
 			os.Exit(1)
 		}
 		fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model"},{"value":"detected-provider-model"}]}}}`)
@@ -85,6 +85,9 @@ func TestClaudeProcess(t *testing.T) {
 		}
 	}
 	switch scenario {
+	case "hang":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q}`+"\n", session)
+		hangWithChild()
 	case "different-session":
 		fmt.Println(`{"type":"system","subtype":"init","session_id":"other-thread"}`)
 		fmt.Println(`{"type":"control_request","request_id":"unexpected","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{}}}`)
@@ -383,6 +386,48 @@ func TestClaudeSession(t *testing.T) {
 	} {
 		if got := turns[i][7:]; !reflect.DeepEqual(got, want) {
 			t.Fatalf("turn %d flags = %v, want %v", i, got, want)
+		}
+	}
+}
+
+func TestClaudeCancel(t *testing.T) {
+	scenario := "hang"
+	var flags [][]string
+	missing := false
+	command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if args[0] == "--print" && !slices.Contains(args, "--no-session-persistence") {
+			flags = append(flags, args[7:])
+		}
+		if missing && slices.Contains(args, "--no-session-persistence") {
+			args = append(args, "--resume=missing-id")
+		}
+		return fakeClaude(t, scenario)(ctx, name, args...)
+	}
+	for _, missing = range []bool{false, true} {
+		scenario, flags = "hang", nil
+		claude, err := startClaude(t.Context(), command, Options{}, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer claude.Close()
+		id := claude.ID()
+		cancelWithChild(t, func(ctx context.Context) error {
+			_, err := claude.Turn(ctx, "first")
+			return err
+		})
+		if !claude.Alive() {
+			t.Fatal("cancelled session reported dead")
+		}
+		scenario = "orchestrator"
+		if answer, err := claude.Turn(t.Context(), "second"); err != nil || answer != "finished" {
+			t.Fatalf("next turn = %q, %v", answer, err)
+		}
+		want := "--resume=" + id
+		if missing {
+			want = "--session-id=" + claude.ID()
+		}
+		if (claude.ID() != id) != missing || len(flags) != 2 || flags[1][0] != want {
+			t.Fatalf("missing = %t, ID = %q, flags = %v", missing, claude.ID(), flags)
 		}
 	}
 }

@@ -188,6 +188,34 @@ func TestCodexAppServer(t *testing.T) {
 			t.Fatalf("notices = %q", notices)
 		}
 	})
+	t.Run("interrupts a turn and keeps the thread", func(t *testing.T) {
+		c, err := startCodexTest(t, "cancel", Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(100*time.Millisecond, cancel)
+		if _, err := c.Turn(ctx, "delegate"); !errors.Is(err, context.Canceled) || !c.Alive() {
+			t.Fatalf("cancelled turn = %v, alive = %t", err, c.Alive())
+		}
+		if answer, err := c.Turn(t.Context(), "read result"); err != nil || answer != "answer to read result" {
+			t.Fatalf("next turn = %q, %v", answer, err)
+		}
+	})
+	t.Run("ends a process that ignores the interrupt", func(t *testing.T) {
+		var c *Codex
+		cancelWithChild(t, func(ctx context.Context) (err error) {
+			if c, err = startCodexTest(t, "stuck", Options{}); err != nil {
+				return err
+			}
+			_, err = c.Turn(ctx, "delegate")
+			return err
+		})
+		if c.Alive() {
+			t.Fatal("stuck process reported alive")
+		}
+	})
 	t.Run("cancels questions without a callback", func(t *testing.T) {
 		var out strings.Builder
 		c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}}
@@ -357,6 +385,18 @@ func TestCodexProcess(t *testing.T) {
 			os.Exit(0)
 		}
 		reply(start, map[string]any{"turn": map[string]string{"id": turnID, "status": "inProgress"}})
+		if i == 0 && (mode == "cancel" || mode == "stuck") {
+			if mode == "stuck" {
+				hangWithChild()
+			}
+			interrupt := read("turn/interrupt")
+			if string(interrupt.Params) != `{"threadId":"thread-1","turnId":"turn-0"}` {
+				os.Exit(2)
+			}
+			reply(interrupt, map[string]any{})
+			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "interrupted"}})
+			continue
+		}
 		if mode == "exit" {
 			fmt.Fprint(os.Stderr, strings.Repeat("old ", 1000)+"key bridge-secret\nlast diagnostic")
 			os.Exit(7)

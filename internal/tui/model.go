@@ -12,6 +12,7 @@ import (
 type entryMsg Entry
 type statusMsg Status
 type modelsMsg []string
+type workMsg Work
 type finishedMsg struct{}
 type questionMsg struct {
 	prompt Prompt
@@ -56,10 +57,15 @@ type Status struct {
 	State  string
 }
 
+type Work struct {
+	Cancel func()
+}
+
 type UI struct {
 	Emit   func(Entry)
 	Status func(Status)
 	Models func([]string)
+	Work   func(Work)
 }
 
 func (u UI) Entry(role Role, title, text string) {
@@ -77,6 +83,12 @@ func (u UI) SetStatus(s Status) {
 func (u UI) SetModels(models []string) {
 	if u.Models != nil {
 		u.Models(models)
+	}
+}
+
+func (u UI) SetWork(w Work) {
+	if u.Work != nil {
+		u.Work(w)
 	}
 }
 
@@ -127,6 +139,8 @@ type model struct {
 	entries   []Entry
 	status    Status
 	models    []string
+	work      Work
+	stopping  bool
 	picking   bool
 	filter    input
 	selection int
@@ -165,6 +179,7 @@ func Run(ctx context.Context, run func(context.Context, func(Prompt) string, UI)
 			Emit:   func(e Entry) { emit(entryMsg(e)) },
 			Status: func(s Status) { emit(statusMsg(s)) },
 			Models: func(list []string) { emit(modelsMsg(slices.Clone(list))) },
+			Work:   func(w Work) { emit(workMsg(w)) },
 		}
 		err := run(ctx, ask, ui)
 		done <- err
@@ -226,6 +241,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.picking = false
 		}
 		m.selection = max(0, min(m.selection, len(m.matches())-1))
+		return m, m.next()
+	case workMsg:
+		m.work = Work(msg)
+		m.stopping = m.stopping && m.work.Cancel != nil
 		return m, m.next()
 	case questionMsg:
 		msg.prompt.Text = safeText(msg.prompt.Text)
@@ -307,6 +326,11 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 	editor := m.editor()
 	switch key.String() {
+	case "esc":
+		if m.cancellable() {
+			m.stopping = true
+			m.work.Cancel()
+		}
 	case "f2":
 		if m.chat() {
 			if len(m.models) == 0 {
@@ -339,6 +363,10 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		editor.key(key)
 	}
 	return nil
+}
+
+func (m *model) cancellable() bool {
+	return len(m.questions) == 0 && m.work.Cancel != nil && !m.stopping
 }
 
 func (m *model) pick() {

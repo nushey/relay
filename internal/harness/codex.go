@@ -211,8 +211,19 @@ func (c *Codex) Turn(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	stop := context.AfterFunc(ctx, c.cancel)
-	defer stop()
+	wait, done := grace(ctx)
+	defer done()
+	text, err := c.turn(ctx, wait, input)
+	if wait.Err() != nil {
+		c.Close()
+	}
+	if ctx.Err() != nil {
+		return text, ctx.Err()
+	}
+	return text, err
+}
+
+func (c *Codex) turn(ctx, wait context.Context, input string) (string, error) {
 	var started struct {
 		Turn codexTurn `json:"turn"`
 	}
@@ -220,19 +231,25 @@ func (c *Codex) Turn(ctx context.Context, input string) (string, error) {
 		"threadId": c.threadID,
 		"input":    []map[string]string{{"type": "text", "text": input}},
 	}
-	if err := c.call(ctx, "turn/start", params, &started); err != nil {
+	if err := c.call(wait, "turn/start", params, &started); err != nil {
 		return "", err
 	}
 	if started.Turn.ID == "" {
 		return "", errors.New("Codex did not return a turn ID")
 	}
+	stop := context.AfterFunc(ctx, func() {
+		_ = c.send(map[string]any{"id": "relay-interrupt", "method": "turn/interrupt", "params": map[string]string{
+			"threadId": c.threadID, "turnId": started.Turn.ID,
+		}})
+	})
+	defer stop()
 	var answer []string
 	for {
 		var message codexMessage
 		if len(c.early) != 0 {
 			message, c.early = c.early[0], c.early[1:]
 		} else {
-			m, err := c.receive(ctx)
+			m, err := c.receive(wait)
 			if err != nil {
 				return strings.Join(answer, "\n\n"), fmt.Errorf("Codex turn ended without confirmation: %w", err)
 			}
