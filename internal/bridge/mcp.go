@@ -6,7 +6,7 @@ import (
 	"os"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"relay/internal/session"
+	"github.com/nushey/relay/internal/session"
 )
 
 func register[In, Out any](s *mcp.Server, ch Channel, name, description string, readOnly bool) {

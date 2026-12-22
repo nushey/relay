@@ -4,10 +4,10 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"github.com/nushey/relay/internal/bridge"
+	"github.com/nushey/relay/internal/tui"
 	"os"
 	"os/signal"
-	"relay/internal/bridge"
-	"relay/internal/tui"
 )
 
 func main() {

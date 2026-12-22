@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"relay/internal/harness"
-	"relay/internal/session"
-	"relay/internal/tui"
+	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/session"
+	"github.com/nushey/relay/internal/tui"
 )
 
 func TestEndOfInputCancelsPrompts(t *testing.T) {
