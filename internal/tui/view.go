@@ -413,7 +413,13 @@ func (m *model) rows() []string {
 		default:
 			labelStyle, label, bodyStyle := roleStyle(entry.Role)
 			rows = append(rows, roleHeader(labelStyle, label, entry.Title, width))
-			if entry.Text != "" {
+			switch {
+			case entry.Text == "":
+			case entry.Role == RoleOrchestrator || entry.Role == RoleSubagent:
+				for _, line := range m.markdown.render(entry.Text, bodyWidth) {
+					rows = append(rows, "  "+line)
+				}
+			default:
 				for _, line := range wrapWords(entry.Text, bodyWidth) {
 					rows = append(rows, "  "+bodyStyle.Render(line))
 				}

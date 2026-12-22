@@ -157,6 +157,7 @@ type model struct {
 	width     int
 	height    int
 	scroll    int
+	markdown  markdownCache
 }
 
 func Run(ctx context.Context, run func(context.Context, func(Prompt) string, UI) error) error {

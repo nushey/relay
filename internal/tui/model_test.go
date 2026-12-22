@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestDraftAndPermissionRemainSeparate(t *testing.T) {
@@ -318,5 +319,45 @@ func TestSessionGrantIsOfferedOnlyWhenAvailable(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if got := <-reply; got != "n" {
 		t.Fatalf("unavailable session grant = %q", got)
+	}
+}
+
+func TestAgentRepliesRenderMarkdown(t *testing.T) {
+	text := "## Header\n\nSome **bold** text.\n\n```go\nfunc main() { println(\"a very long line that does not fit in a narrow terminal\") }\n```"
+	for _, width := range []int{80, 24} {
+		m := &model{width: width, height: 40}
+		m.addEntry(Entry{Role: RoleOrchestrator, Text: text})
+		rows := m.rows()
+		plain := ansi.Strip(strings.Join(rows, "\n"))
+		if strings.Contains(plain, "##") || strings.Contains(plain, "**") || strings.Contains(plain, "```") {
+			t.Fatalf("width %d kept markdown syntax:\n%s", width, plain)
+		}
+		if !strings.Contains(plain, "Header") || !strings.Contains(plain, "bold") || !strings.Contains(plain, "println") {
+			t.Fatalf("width %d lost content:\n%s", width, plain)
+		}
+		for _, row := range rows {
+			if lipgloss.Width(row) > width {
+				t.Fatalf("width %d row overflows: %q", width, ansi.Strip(row))
+			}
+		}
+	}
+}
+
+func TestUserTextStaysLiteral(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.addEntry(Entry{Role: RoleUser, Text: "keep **this**"})
+	if plain := ansi.Strip(strings.Join(m.rows(), "\n")); !strings.Contains(plain, "keep **this**") {
+		t.Fatalf("user text changed:\n%s", plain)
+	}
+}
+
+func TestMarkdownCannotEmitEncodedEscapes(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.addEntry(Entry{Role: RoleOrchestrator, Text: "a &#27;]52;c;eA==&#7; b &#x1b;[2J [x](http://e.test/&#27;) `&#27;`\n\n<span>&#27;</span> <span>&amp;#27;]52;d</span>\n\n<div>&amp;#27;]52;e</div>"})
+	out := strings.Join(m.rows(), "\n")
+	for _, bad := range []string{"\x1b]52", "\x1b[2J", "\x07e", "eA==\x07"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("decoded escape reached the terminal: %q", out)
+		}
 	}
 }
