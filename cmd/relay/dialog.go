@@ -57,11 +57,17 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 	}
 	var requestedTarget string
 	if len(os.Args) == 2 && os.Args[1] == "resume" {
-		sessions, err := store.List()
+		sessions, skipped, err := store.List()
 		if err != nil {
 			return err
 		}
+		for _, path := range skipped {
+			a.fail("Warning: skipped unreadable session file " + path)
+		}
 		if len(sessions) == 0 {
+			if len(skipped) != 0 {
+				return errors.New("no readable sessions in this project; skipped " + strings.Join(skipped, ", "))
+			}
 			return errors.New("no saved sessions in this project")
 		}
 		for i, h := range sessions {

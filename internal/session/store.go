@@ -142,31 +142,26 @@ func (s *Store) Save(h *History) error {
 	return writeJSON(filepath.Join(s.dir, h.ID+".json"), h)
 }
 
-func (s *Store) List() ([]History, error) {
+func (s *Store) List() (list []History, skipped []string, err error) {
 	files, err := os.ReadDir(s.dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var list []History
 	for _, entry := range files {
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
-		if err != nil {
-			return nil, err
-		}
+		path := filepath.Join(s.dir, entry.Name())
+		data, err := os.ReadFile(path)
 		var h History
-		if err := json.Unmarshal(data, &h); err != nil {
-			return nil, err
-		}
-		if entry.Name() != h.ID+".json" || h.ID == "" {
-			return nil, errors.New("invalid session ID")
+		if err != nil || json.Unmarshal(data, &h) != nil || h.ID == "" || entry.Name() != h.ID+".json" {
+			skipped = append(skipped, path)
+			continue
 		}
 		list = append(list, h)
 	}
 	slices.SortFunc(list, func(a, b History) int { return b.Updated.Compare(a.Updated) })
-	return list, nil
+	return list, skipped, nil
 }
 
 func (c *Coordinator) Restore(h *History) {

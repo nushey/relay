@@ -338,7 +338,7 @@ func TestPrincipalPauseSurvivesRestartAndRetriesSameThread(t *testing.T) {
 	if err := a.chat(t.Context(), "/retry fake/n"); err != nil || len(inputs) != 2 || runs != 1 {
 		t.Fatal("delegation retry ran for a paused orchestrator", err, inputs, runs)
 	}
-	entries, err := store.List()
+	entries, _, err := store.List()
 	if err != nil || len(entries) != 1 || entries[0].Principal == nil || entries[0].Principal.Job != id {
 		t.Fatal(entries, err)
 	}
@@ -481,7 +481,7 @@ func TestTurnErrorReturnsToChatAndReopensNativeThread(t *testing.T) {
 	if err := a.chat(t.Context(), "first"); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := store.List()
+	entries, _, err := store.List()
 	if err != nil || len(entries) != 1 || count(entries[0].Messages, "> first") != 1 || !strings.Contains(output.String(), "connection reset") {
 		t.Fatal(entries, err, output.String())
 	}
