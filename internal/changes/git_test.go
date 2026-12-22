@@ -79,6 +79,47 @@ func TestDiffBeforeFirstCommit(t *testing.T) {
 	}
 }
 
+func TestDiffIncludesUntrackedContent(t *testing.T) {
+	initRepo(t)
+	writePath(t, ".gitignore", "ignored.txt\n")
+	runGit(t, "add", ".")
+	runGit(t, "commit", "-m", "baseline")
+	baseHead, err := Head(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	writePath(t, "sub/new file.txt", "first\nsecond")
+	writePath(t, "empty.txt", "")
+	writePath(t, "ignored.txt", "hidden content\n")
+	writePath(t, "image.bin", "binary\x00content")
+	writePath(t, "large.txt", strings.Repeat("large content\n", maxUntrackedFile/10))
+	t.Chdir("sub")
+	for _, base := range []string{baseHead, ""} {
+		output, err := DiffFrom(t.Context(), base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"diff --git a/sub/new file.txt b/sub/new file.txt\nnew file\n--- /dev/null\n+++ b/sub/new file.txt\n@@ -0,0 +1,2 @@\n+first\n+second\n\\ No newline at end of file",
+			"diff --git a/empty.txt b/empty.txt",
+			"image.bin (binary, 14 bytes)",
+			"large.txt (too large, ",
+		} {
+			if !strings.Contains(output, want) {
+				t.Errorf("missing %q:\n%.2000s", want, output)
+			}
+		}
+		for _, unwanted := range []string{"hidden content", "large content", "\x00"} {
+			if strings.Contains(output, unwanted) {
+				t.Errorf("included %q", unwanted)
+			}
+		}
+	}
+}
+
 func TestOutsideRepository(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if _, err := Root(t.Context()); !errors.Is(err, ErrOutsideRepository) {
