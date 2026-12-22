@@ -5,10 +5,15 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 )
 
-type tree struct{ cmd *exec.Cmd }
+type tree struct {
+	mu   sync.Mutex
+	cmd  *exec.Cmd
+	held []int
+}
 
 func trackTree(cmd *exec.Cmd) *tree {
 	t := &tree{cmd: cmd}
@@ -19,11 +24,19 @@ func trackTree(cmd *exec.Cmd) *tree {
 
 func (t *tree) started() {}
 
+func (t *tree) hold() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.held = append(t.held, descendants(t.cmd.Process.Pid)...)
+}
+
 func (t *tree) kill() error {
-	children := descendants(t.cmd.Process.Pid)
+	t.hold()
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	err := t.cmd.Process.Kill()
 	_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
-	for _, pid := range children {
+	for _, pid := range t.held {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
 	return err

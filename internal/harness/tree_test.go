@@ -24,14 +24,22 @@ func TestSurvivingChild(t *testing.T) {
 	os.Exit(0)
 }
 
-func hangWithChild() {
+func TestHangingParent(t *testing.T) {
+	if os.Getenv("RELAY_TEST_PARENT") != "" {
+		hangWithChild()
+	}
+}
+
+func startChild() *exec.Cmd {
 	child := exec.Command(os.Args[0], "-test.run=^TestSurvivingChild$")
 	child.Env = append(os.Environ(), "RELAY_TEST_CHILD="+os.Getenv("RELAY_TEST_DIAL"))
 	if err := child.Start(); err != nil {
 		os.Exit(2)
 	}
-	_ = child.Wait()
+	return child
 }
+
+func hangWithChild() { _ = startChild().Wait() }
 
 func cancelWithChild(t *testing.T, turn func(context.Context) error) {
 	t.Helper()

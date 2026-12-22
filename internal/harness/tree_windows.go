@@ -3,14 +3,16 @@ package harness
 import (
 	"os/exec"
 	"sync"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 type tree struct {
-	mu  sync.Mutex
-	cmd *exec.Cmd
-	job windows.Handle
+	mu   sync.Mutex
+	cmd  *exec.Cmd
+	job  windows.Handle
+	held []windows.Handle
 }
 
 func trackTree(cmd *exec.Cmd) *tree {
@@ -38,13 +40,26 @@ func (t *tree) started() {
 	t.job = job
 }
 
-func (t *tree) kill() error {
+func (t *tree) hold() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.held = append(t.held, descendants(uint32(t.cmd.Process.Pid))...)
+}
+
+func (t *tree) kill() error {
+	t.hold()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var err error
 	if t.job != 0 {
-		return windows.TerminateJobObject(t.job, 1)
+		err = windows.TerminateJobObject(t.job, 1)
+	} else {
+		err = t.cmd.Process.Kill()
 	}
-	return t.cmd.Process.Kill()
+	for _, process := range t.held {
+		_ = windows.TerminateProcess(process, 1)
+	}
+	return err
 }
 
 func (t *tree) release() {
@@ -54,4 +69,59 @@ func (t *tree) release() {
 		_ = windows.CloseHandle(t.job)
 		t.job = 0
 	}
+	for _, process := range t.held {
+		_ = windows.CloseHandle(process)
+	}
+	t.held = nil
+}
+
+func descendants(root uint32) []windows.Handle {
+	parent, born, err := openProcess(root)
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(parent)
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(snapshot)
+	children := map[uint32][]uint32{}
+	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
+		children[entry.ParentProcessID] = append(children[entry.ParentProcessID], entry.ProcessID)
+	}
+	type member struct {
+		pid  uint32
+		born int64
+	}
+	var found []windows.Handle
+	for pending := []member{{root, born}}; len(pending) != 0; pending = pending[1:] {
+		for _, pid := range children[pending[0].pid] {
+			process, created, err := openProcess(pid)
+			if err != nil {
+				continue
+			}
+			if created < pending[0].born {
+				_ = windows.CloseHandle(process)
+				continue
+			}
+			found = append(found, process)
+			pending = append(pending, member{pid, created})
+		}
+	}
+	return found
+}
+
+func openProcess(pid uint32) (windows.Handle, int64, error) {
+	process, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return 0, 0, err
+	}
+	var created, exited, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(process, &created, &exited, &kernel, &user); err != nil {
+		_ = windows.CloseHandle(process)
+		return 0, 0, err
+	}
+	return process, created.Nanoseconds(), nil
 }

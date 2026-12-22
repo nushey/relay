@@ -80,6 +80,7 @@ type process[Frame any] struct {
 	cancel  context.CancelFunc
 	writing sync.Mutex
 	input   *json.Encoder
+	family  *tree
 	frames  chan Frame
 	stderr  stderrTail
 	failure error
@@ -103,27 +104,27 @@ func startProcess[Frame any](ctx context.Context, command func(context.Context, 
 		_ = stdin.Close()
 		return nil, err
 	}
-	family := trackTree(cmd)
+	p.family = trackTree(cmd)
 	if err := cmd.Start(); err != nil {
 		cancel()
 		_ = stdin.Close()
 		_ = stdout.Close()
 		return nil, fmt.Errorf("start %s: %w", name, err)
 	}
-	family.started()
+	p.family.started()
 	context.AfterFunc(ctx, func() {
 		_ = stdin.Close()
 		_ = stdout.Close()
 	})
 	p.input = json.NewEncoder(stdin)
-	go p.read(cmd, family, json.NewDecoder(stdout))
+	go p.read(cmd, json.NewDecoder(stdout))
 	return p, nil
 }
 
-func (p *process[Frame]) read(cmd *exec.Cmd, family *tree, output *json.Decoder) {
+func (p *process[Frame]) read(cmd *exec.Cmd, output *json.Decoder) {
 	defer close(p.done)
 	defer close(p.frames)
-	defer family.release()
+	defer p.family.release()
 	for {
 		var frame Frame
 		if err := output.Decode(&frame); err != nil {
