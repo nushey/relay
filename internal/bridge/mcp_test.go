@@ -50,6 +50,30 @@ func connect(t *testing.T, ch Channel) func(context.Context, string, any, any) e
 		if gotReadOnly != wantReadOnly {
 			t.Fatalf("tool %s ReadOnlyHint = %v, want %v", tool.Name, gotReadOnly, wantReadOnly)
 		}
+		if tool.Name == "delegate" {
+			raw, err := json.Marshal(tool.InputSchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var schema struct {
+				Properties map[string]any `json:"properties"`
+				Required   []string       `json:"required"`
+			}
+			if err := json.Unmarshal(raw, &schema); err != nil {
+				t.Fatal(err)
+			}
+			var gotProps []string
+			for k := range schema.Properties {
+				gotProps = append(gotProps, k)
+			}
+			slices.Sort(gotProps)
+			if wantProps := []string{"context", "harness", "model", "task"}; !slices.Equal(gotProps, wantProps) {
+				t.Fatalf("delegate schema properties = %v, want %v", gotProps, wantProps)
+			}
+			if !slices.Equal(schema.Required, []string{"task"}) {
+				t.Fatalf("delegate schema required = %v, want [task]", schema.Required)
+			}
+		}
 	}
 	slices.Sort(names)
 	if !slices.Equal(names, []string{"agent_result", "agent_status", "delegate", "list_models"}) {
@@ -86,7 +110,7 @@ func TestAgentResultKeepsRawFailureLocal(t *testing.T) {
 	c, ch := startChannel(t)
 	call := connect(t, ch)
 	const raw = "Authorization: Bearer synthetic-provider-secret, native ID abc"
-	c.Restore(&session.History{Jobs: []session.Job{{ID: "job", State: "failed", Native: "abc", Result: raw, Error: raw}}})
+	c.Restore(&session.History{Jobs: []session.Job{{ID: "job", State: session.StateFailed, Native: "abc", Result: raw, Error: raw}}})
 	for range 2 {
 		var result map[string]any
 		if err := call(t.Context(), "agent_result", query{ID: "job"}, &result); err != nil {
@@ -114,15 +138,15 @@ func TestIsolatedHandoff(t *testing.T) {
 	}
 	var job session.Job
 	calls := 0
-	request := session.Request{Model: "candidate", Task: "do this", Context: "in this project"}
+	request := delegateRequest{Model: "candidate", Task: "do this", Context: "in this project"}
 	turn := func(ctx context.Context, input string) (string, error) {
 		calls++
 		if calls == 1 {
-			invalid := session.Request{Model: "unknown", Task: "do this"}
+			invalid := delegateRequest{Model: "unknown", Task: "do this"}
 			if call(ctx, "delegate", invalid, &job) == nil {
 				t.Fatal("unavailable model accepted")
 			}
-			if err := call(ctx, "delegate", request, &job); err != nil || job.ID == "" || job.State != "queued" {
+			if err := call(ctx, "delegate", request, &job); err != nil || job.ID == "" || job.State != session.StateQueued {
 				t.Fatal(job, err)
 			}
 			if call(ctx, "delegate", request, &job) == nil {
@@ -142,7 +166,7 @@ func TestIsolatedHandoff(t *testing.T) {
 			}
 		}
 		for range 2 {
-			if err := call(ctx, "agent_result", q, &result); err != nil || result.Result != "done" || result.Observed != "actual" || result.State != "completed" {
+			if err := call(ctx, "agent_result", q, &result); err != nil || result.Result != "done" || result.Observed != "actual" || result.State != session.StateCompleted {
 				t.Fatal(result, err)
 			}
 		}
@@ -155,7 +179,7 @@ func TestIsolatedHandoff(t *testing.T) {
 			t.Fatal(job, task)
 		}
 		var status session.Job
-		if err := call(ctx, "agent_status", query{job.ID}, &status); err != nil || status.State != "running" {
+		if err := call(ctx, "agent_status", query{job.ID}, &status); err != nil || status.State != session.StateRunning {
 			t.Fatal(status, err)
 		}
 		if _, err := c.Chat(ctx, "overlap", nil, nil, nil); err == nil {
@@ -163,9 +187,9 @@ func TestIsolatedHandoff(t *testing.T) {
 		}
 		return "done", "actual", nil
 	}
-	var states []string
+	var states []session.JobState
 	answer, err := c.Chat(ctx, "start", turn, work, func(j session.Job) { states = append(states, j.State) })
-	if err != nil || answer != "done" || runs != 1 || !slices.Equal(states, []string{"running", "completed"}) {
+	if err != nil || answer != "done" || runs != 1 || !slices.Equal(states, []session.JobState{session.StateRunning, session.StateCompleted}) {
 		t.Fatal(answer, err, runs, states)
 	}
 }
@@ -179,9 +203,9 @@ func TestFailedTurnCancelsPendingWork(t *testing.T) {
 		}
 		return "", stopped
 	}
-	var state string
+	var state session.JobState
 	_, err := c.Chat(t.Context(), "start", turn, nil, func(j session.Job) { state = j.State })
-	if !errors.Is(err, stopped) || state != "cancelled" {
+	if !errors.Is(err, stopped) || state != session.StateCancelled {
 		t.Fatal(state, err)
 	}
 }
@@ -205,7 +229,7 @@ func TestChainedDelegationsOverMCP(t *testing.T) {
 			}
 			for range 2 {
 				var result session.Job
-				if err := call(ctx, "agent_result", query{ID: id}, &result); err != nil || result.State != "completed" || result.Result != "result "+id {
+				if err := call(ctx, "agent_result", query{ID: id}, &result); err != nil || result.State != session.StateCompleted || result.Result != "result "+id {
 					t.Fatal(result, err)
 				}
 			}
@@ -214,8 +238,8 @@ func TestChainedDelegationsOverMCP(t *testing.T) {
 			return "all done", nil
 		}
 		var job session.Job
-		request := session.Request{Model: "candidate", Task: "step " + strconv.Itoa(turns)}
-		if err := call(ctx, "delegate", request, &job); err != nil || job.State != "queued" {
+		request := delegateRequest{Model: "candidate", Task: "step " + strconv.Itoa(turns)}
+		if err := call(ctx, "delegate", request, &job); err != nil || job.State != session.StateQueued {
 			t.Fatal(job, err)
 		}
 		if call(ctx, "delegate", request, &session.Job{}) == nil {
@@ -244,7 +268,7 @@ func TestResultOverMCPHidesNativeIDAndSecret(t *testing.T) {
 	c, ch := startChannel(t)
 	call := connect(t, ch)
 	c.Restore(&session.History{Jobs: []session.Job{{
-		ID: "j1", Harness: "claude", Model: "candidate", State: "completed",
+		ID: "j1", Harness: "claude", Model: "candidate", State: session.StateCompleted,
 		Native: "native-secret-7", Result: "done ref native-secret-7 key " + ch.Secret,
 		Denied: []string{"run a command: echo " + ch.Secret},
 	}}})

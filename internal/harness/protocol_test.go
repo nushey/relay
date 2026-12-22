@@ -14,33 +14,38 @@ import (
 func TestPartialDiscoveryRunsConcurrently(t *testing.T) {
 	var started sync.WaitGroup
 	started.Add(3)
-	probe := func(ids, short []string, err error) discovery {
-		return func(ctx context.Context) ([]string, []string, error) {
+	probe := func(ids, short []string, skills []Skill, err error) discovery {
+		return func(ctx context.Context) ([]string, []string, []Skill, error) {
 			started.Done()
 			all := make(chan struct{})
 			go func() { started.Wait(); close(all) }()
 			select {
 			case <-all:
-				return ids, short, err
+				return ids, short, skills, err
 			case <-time.After(5 * time.Second):
 				t.Error("probes did not run concurrently")
-				return nil, nil, context.DeadlineExceeded
+				return nil, nil, nil, context.DeadlineExceeded
 			}
 		}
 	}
-	models, aliases, missing := discover(t.Context(), map[string]discovery{
-		"missing":    probe(nil, nil, os.ErrNotExist),
-		"signed-out": probe(nil, nil, os.ErrPermission),
-		"ready":      probe([]string{"current"}, []string{"short"}, nil),
+	d := discoverAll(t.Context(), []provider{
+		{name: "missing", discover: probe(nil, nil, nil, os.ErrNotExist)},
+		{name: "signed-out", discover: probe(nil, nil, nil, os.ErrPermission)},
+		{name: "ready", discover: probe([]string{"current"}, []string{"short"}, []Skill{{Name: "plan", Description: "Plan"}}, nil)},
 	})
-	if len(models) != 1 || len(missing) != 2 || models["ready"][0] != "current" || aliases["ready"][0] != "short" {
-		t.Fatal(models, aliases, missing)
+	if len(d.Models) != 1 || len(d.Unavailable) != 2 || d.Models["ready"][0] != "current" || d.Aliases["ready"][0] != "short" || len(d.Skills["ready"]) != 1 || d.Skills["ready"][0].Name != "plan" {
+		t.Fatal(d)
+	}
+	order := DefaultOrder()
+	order[0] = "mutated"
+	if DefaultOrder()[0] != "codex" {
+		t.Fatalf("DefaultOrder returned shared slice: %v", DefaultOrder())
 	}
 }
 
 func TestDelegationAcrossProcesses(t *testing.T) {
 	ctx := t.Context()
-	models, _, err := claudeModels(ctx, fakeClaude(t, "models"))
+	models, _, _, err := claudeModels(ctx, fakeClaude(t, "models"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +76,13 @@ func TestDelegationAcrossProcesses(t *testing.T) {
 		if codex.Model() != "reported-model" {
 			t.Fatal("worker started before Codex finished")
 		}
-		return runClaude(ctx, worker, job.Model, task, func(Permission) bool { return true })
+		agent, err := startClaude(ctx, worker, Options{Approve: func(Permission) bool { return true }}, job.Model, "")
+		if err != nil {
+			return "", "", err
+		}
+		defer agent.Close()
+		text, err := agent.Turn(ctx, task)
+		return text, agent.Model(), err
 	}
 	answer, err := c.Chat(ctx, "delegate", turn, run, func(session.Job) {})
 	if err != nil || answer != "answer to read result" {

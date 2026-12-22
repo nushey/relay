@@ -7,18 +7,15 @@ import (
 	"testing"
 )
 
-func TestPreferencesAndTargets(t *testing.T) {
+func TestResolveAndTargets(t *testing.T) {
 	c := New(map[string][]string{"a": {"one", "two"}, "b": {"three", "one"}})
-	c.Defaults["review"] = "a/two"
-	c.Defaults["*"] = "a/one"
 	for _, test := range []struct {
 		in   Request
 		want string
 	}{
-		{Request{Harness: "a", Model: "two", Role: "review"}, "a/two"},
+		{Request{Harness: "a", Model: "two"}, "a/two"},
 		{Request{Model: "three"}, "b/three"},
-		{Request{Automatic: true, Model: "two", Role: "review"}, "a/two"},
-		{Request{Automatic: true, Role: "plan"}, "a/one"},
+		{Request{}, ""},
 		{Request{Model: "missing"}, ""},
 		{Request{Model: "one"}, ""},
 	} {
@@ -33,32 +30,61 @@ func TestPreferencesAndTargets(t *testing.T) {
 	if _, _, err := c.Target("one"); err == nil {
 		t.Fatal("ambiguous bare model accepted")
 	}
-	for _, k := range []string{"plan", "implement", "review", "*"} {
-		if !ValidDefaultKey(k) {
-			t.Fatalf("expected valid key %q", k)
-		}
-	}
-	for _, k := range []string{"role:review", "level:high", "role:review+high", "other"} {
-		if ValidDefaultKey(k) {
-			t.Fatalf("expected invalid key %q", k)
-		}
-	}
 }
 
 func TestAliasesStayValidWithoutBeingListed(t *testing.T) {
 	c := New(map[string][]string{"a": {"model-one"}, "b": {"two"}})
 	c.Aliases = map[string][]string{"a": {"one"}}
-	c.Defaults["review"] = "a/one"
 	for _, value := range []string{"one", "a/one"} {
 		if name, model, err := c.Target(value); err != nil || name != "a" || model != "one" {
 			t.Fatal(value, name, model, err)
 		}
 	}
-	if name, model, err := c.resolve(Request{Automatic: true, Role: "review"}); err != nil || name != "a" || model != "one" {
+	if name, model, err := c.resolve(Request{Model: "one"}); err != nil || name != "a" || model != "one" {
+		t.Fatal(name, model, err)
+	}
+	if name, model, err := c.resolve(Request{Harness: "a", Model: "one"}); err != nil || name != "a" || model != "one" {
 		t.Fatal(name, model, err)
 	}
 	if len(c.Models()["a"]) != 1 || c.Available("b", "one") {
 		t.Fatal(c.Models())
+	}
+}
+
+func TestReset(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	c.Aliases = map[string][]string{"a": {"alias-one"}}
+	c.jobs["j1"] = Job{ID: "j1", Harness: "a", Model: "one", State: StateCompleted}
+	c.Paused = &Pause{Input: "paused", Job: "j1"}
+	c.Principal = &Pause{Input: "principal", Job: "j1"}
+	c.Handoff = "handoff"
+	c.pending = &Request{Model: "one", Task: "pending"}
+	c.current = "j1"
+	c.accepting = true
+
+	c.busy = true
+	if err := c.Reset(); err == nil {
+		t.Fatal("reset succeeded while busy")
+	}
+	if _, err := c.Lookup("j1"); err != nil || c.Paused == nil || c.Principal == nil || c.Handoff != "handoff" || c.pending == nil || c.current != "j1" || !c.accepting {
+		t.Fatal("failed reset mutated coordinator state")
+	}
+	c.busy = false
+
+	if err := c.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.jobs) != 0 || c.Paused != nil || c.Principal != nil || c.Handoff != "" || c.pending != nil || c.current != "" || c.accepting {
+		t.Fatalf("reset left state: jobs=%v paused=%v principal=%v handoff=%q pending=%v current=%q accepting=%v", c.jobs, c.Paused, c.Principal, c.Handoff, c.pending, c.current, c.accepting)
+	}
+	if _, err := c.Lookup("j1"); err == nil {
+		t.Fatal("reset kept old job")
+	}
+	if len(c.Models()["a"]) != 1 {
+		t.Fatalf("reset cleared models: %v", c.Models())
+	}
+	if name, model, err := c.Target("alias-one"); err != nil || name != "a" || model != "alias-one" {
+		t.Fatalf("reset cleared aliases: %s/%s %v", name, model, err)
 	}
 }
 
@@ -99,7 +125,6 @@ func TestQuotaRequiresExplicitResume(t *testing.T) {
 
 func TestChainOfThreeDelegations(t *testing.T) {
 	c := New(map[string][]string{"a": {"one"}})
-	c.Defaults["*"] = "a/one"
 	active, turns := 0, 0
 	var ids, targets []string
 	turn := func(ctx context.Context, text string) (string, error) {
@@ -124,11 +149,11 @@ func TestChainOfThreeDelegations(t *testing.T) {
 		if turns > 3 {
 			return "summary", nil
 		}
-		job, err := c.Delegate(Request{Task: "step", Automatic: true})
+		job, err := c.Delegate(Request{Task: "step", Model: "one"})
 		if err != nil {
 			return "", err
 		}
-		if _, err := c.Delegate(Request{Task: "again", Automatic: true}); err == nil {
+		if _, err := c.Delegate(Request{Task: "again", Model: "one"}); err == nil {
 			t.Fatal("second pending delegation accepted")
 		}
 		ids = append(ids, job.ID)
@@ -144,7 +169,7 @@ func TestChainOfThreeDelegations(t *testing.T) {
 		return "result " + ids[len(ids)-1], job.Model, nil
 	}
 	var shown []string
-	answer, err := c.Chat(t.Context(), "go", turn, worker, func(j Job) { shown = append(shown, j.ID+":"+j.State) })
+	answer, err := c.Chat(t.Context(), "go", turn, worker, func(j Job) { shown = append(shown, j.ID+":"+string(j.State)) })
 	if err != nil || answer != "summary" || turns != 4 || len(ids) != 3 || ids[0] == ids[1] || ids[1] == ids[2] {
 		t.Fatal(answer, err, turns, ids)
 	}
@@ -206,7 +231,7 @@ func TestCancellationStopsChain(t *testing.T) {
 		return "ok", job.Model, nil
 	}
 	var last Job
-	if _, err := c.Chat(ctx, "go", turn, worker, func(j Job) { last = j }); !errors.Is(err, context.Canceled) || turns != 2 || runs != 1 || last.State != "cancelled" {
+	if _, err := c.Chat(ctx, "go", turn, worker, func(j Job) { last = j }); !errors.Is(err, context.Canceled) || turns != 2 || runs != 1 || last.State != StateCancelled {
 		t.Fatal(err, turns, runs, last)
 	}
 }
@@ -232,7 +257,7 @@ func TestCancelledDelegationDoesNotRestartOrchestrator(t *testing.T) {
 	if _, err := c.Chat(ctx, "go", turn, worker, func(j Job) { last = j }); !errors.Is(err, context.Canceled) || turns != 1 {
 		t.Fatal(err, turns)
 	}
-	if last.State != "cancelled" || last.Result != "partial" || last.Error != "" {
+	if last.State != StateCancelled || last.Result != "partial" || last.Error != "" {
 		t.Fatalf("job = %+v", last)
 	}
 	if answer, err := c.Chat(t.Context(), "continue", turn, worker, func(Job) {}); err != nil || answer != "next" {
@@ -307,7 +332,7 @@ func TestPlainResultReturnedWithoutSentinels(t *testing.T) {
 		t.Fatal(answer, err)
 	}
 	job, err := c.Lookup(id)
-	if err != nil || job.State != "completed" || job.Result != "RELAY_QUESTION: which file?" {
+	if err != nil || job.State != StateCompleted || job.Result != "RELAY_QUESTION: which file?" {
 		t.Fatal(job, err)
 	}
 }
@@ -384,7 +409,7 @@ func TestPrincipalQuotaOnReturnTurn(t *testing.T) {
 	if inputs[2] != "HANDOFF\n\n"+inputs[1] || strings.Contains(inputs[3], "HANDOFF") || c.Principal != nil {
 		t.Fatal("completed delegation was not returned once with the handoff", inputs)
 	}
-	if job, _ := c.Lookup(id); job.State != "completed" || job.Result != "result step" {
+	if job, _ := c.Lookup(id); job.State != StateCompleted || job.Result != "result step" {
 		t.Fatal(job)
 	}
 }

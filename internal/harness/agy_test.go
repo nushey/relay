@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"reflect"
@@ -37,6 +38,7 @@ func TestAgyACP(t *testing.T) {
 			}
 			requested := false
 			var progress []string
+			var activities []ActivityEvent
 			var agy *Agy
 			approve := func(request Permission) bool {
 				prompt := request.Action + request.Detail
@@ -52,7 +54,14 @@ func TestAgyACP(t *testing.T) {
 				}
 				return mode == "orchestrator" || mode == "always"
 			}
-			agy, err := startAgy(t.Context(), command, Options{Executable: executable, Endpoint: "localhost:8080", Secret: "sensitive", Approve: approve, Progress: func(tool string) { progress = append(progress, tool) }}, "chosen", resume)
+			agy, err := startAgy(t.Context(), command, Options{
+				Executable: executable,
+				Endpoint:   "localhost:8080",
+				Secret:     "sensitive",
+				Approve:    approve,
+				Progress:   func(tool string) { progress = append(progress, tool) },
+				Activity:   func(e ActivityEvent) { activities = append(activities, e) },
+			}, "chosen", resume)
 			if mode == "missing" || mode == "unsupported" || mode == "mismatch" {
 				if !errors.Is(err, ErrSessionNotFound) {
 					t.Fatalf("expected missing session, got %v", err)
@@ -60,8 +69,9 @@ func TestAgyACP(t *testing.T) {
 				return
 			}
 			if mode == "authentication" {
-				var rpcErr *AgyError
-				if !errors.As(err, &rpcErr) || rpcErr.Code != -32000 {
+				var hErr *Error
+				var rpcErr *acpRPCError
+				if !errors.Is(err, ErrAuth) || !errors.As(err, &hErr) || hErr.Harness != "agy" || hErr.Kind != KindAuth || !errors.As(err, &rpcErr) || rpcErr.code != -32000 {
 					t.Fatalf("expected authentication error, got %v", err)
 				}
 				return
@@ -81,14 +91,21 @@ func TestAgyACP(t *testing.T) {
 				return
 			}
 			if mode == "quota" {
-				var rpcErr *AgyError
-				if !errors.As(err, &rpcErr) || !rpcErr.Quota || agy.ID() != "native-session" || got != "partial [redacted]" {
+				var hErr *Error
+				if !errors.Is(err, ErrQuota) || !Quota(err) || !errors.As(err, &hErr) || hErr.Harness != "agy" || hErr.Kind != KindQuota || agy.ID() != "native-session" || got != "partial [redacted]" {
 					t.Fatalf("expected quota error with session ID and partial text, got %q, %v, %q", got, err, agy.ID())
 				}
 				return
 			}
 			if !reflect.DeepEqual(progress, []string{"go test [redacted]", ""}) {
 				t.Fatalf("progress = %q", progress)
+			}
+			wantAct := []ActivityEvent{
+				{ID: "t1", Label: "go test [redacted]", Done: false},
+				{ID: "t1", Label: "go test [redacted]", Done: true},
+			}
+			if !reflect.DeepEqual(activities, wantAct) {
+				t.Fatalf("activities = %+v, want %+v", activities, wantAct)
 			}
 			if got != "hello world" || err != nil || !requested {
 				t.Fatalf("turn = %q, %v. Permission requested = %t", got, err, requested)
@@ -139,6 +156,22 @@ func TestAgyProcess(t *testing.T) {
 	mode := os.Getenv("RELAY_TEST_AGY")
 	if mode == "" {
 		return
+	}
+	if strings.HasPrefix(mode, "usage-") {
+		switch mode {
+		case "usage-ok":
+			fmt.Println(`{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini","buckets":[{"window":"5h","name":"Five Hour","remaining_fraction":0.25,"reset_time":"2026-12-22T21:00:00Z"},{"window":"weekly","remaining_fraction":1.2,"reset_time":""},{"window":"skip","remaining_fraction":null}]},{"name":"Claude","buckets":[{"name":"Monthly","remaining_fraction":-0.1,"reset_time":"2026-12-31T00:00:00Z"}]}]}}}`)
+		case "usage-empty":
+			fmt.Println(`{"status":"SUCCESS","command":{"data":{"groups":[]}}}`)
+		case "usage-fail":
+			fmt.Println(`{"status":"ERROR","message":"not signed in"}`)
+		case "usage-stderr":
+			fmt.Fprintln(os.Stderr, "usage command failed")
+			os.Exit(2)
+		case "usage-invalid":
+			fmt.Println(`not-json`)
+		}
+		os.Exit(0)
 	}
 	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
 	read := func(method string) acpFrame {
@@ -212,13 +245,26 @@ func TestAgyProcess(t *testing.T) {
 		sessionID = ""
 	}
 	selected, _ := strings.CutPrefix(mode, "mode:")
-	if selected == "default" || selected == "auto" {
+	if selected == "default" || selected == "auto" || selected == "reject-set" || mode == "live-mode" || mode == "live-mode-reject" {
 		sessionID += `"modes":{"currentModeId":"plan","availableModes":[{"id":"default"},{"id":"auto"}]},`
 	}
 	reply(session, `{`+sessionID+`"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"default","options":[{"value":"default"},{"group":"favorites","options":[{"value":"chosen"}]}]}]}`)
-	if selected == "default" || selected == "auto" {
+	if mode == "commands" {
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"plan","description":"Plan\n  task"},{"name":"build","description":"Build\tapp"},{"name":"build","description":"Duplicate"},{"name":"","description":"Empty"}]}}`)})
+		_, _ = os.Stdin.Read(make([]byte, 16))
+		os.Exit(0)
+	}
+	if mode == "no-commands" {
+		_, _ = os.Stdin.Read(make([]byte, 16))
+		os.Exit(0)
+	}
+	if selected == "default" || selected == "auto" || selected == "reject-set" || mode == "live-mode" || mode == "live-mode-reject" {
 		change := read("session/set_mode")
-		if string(change.Params) != `{"modeId":"`+selected+`","sessionId":"native-session"}` {
+		if selected == "reject-set" {
+			send(map[string]any{"id": change.ID, "error": map[string]any{"code": -32602, "message": "mode denied"}})
+			os.Exit(0)
+		}
+		if mode != "live-mode" && mode != "live-mode-reject" && string(change.Params) != `{"modeId":"`+selected+`","sessionId":"native-session"}` {
 			t.Fatalf("unexpected mode request: %s", change.Params)
 		}
 		reply(change, `{}`)
@@ -229,6 +275,34 @@ func TestAgyProcess(t *testing.T) {
 	}
 	reply(model, `{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"chosen"}]}`)
 	prompt := read("session/prompt")
+	if mode == "live-mode" {
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"lm1","title":"running sensitive","status":"in_progress"}}`)})
+		var modes []string
+		for range 2 {
+			req := read("session/set_mode")
+			var p struct {
+				ModeID string `json:"modeId"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			modes = append(modes, p.ModeID)
+			reply(req, `{}`)
+		}
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call_update","toolCallId":"lm1","status":"completed"}}`)})
+		send(map[string]any{"method": "session/update", "params": map[string]any{
+			"sessionId": "native-session",
+			"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": strings.Join(modes, ",")}},
+		}})
+		reply(prompt, `{"stopReason":"end_turn"}`)
+		os.Exit(0)
+	}
+	if mode == "live-mode-reject" {
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"lmr1","title":"waiting","status":"in_progress"}}`)})
+		req := read("session/set_mode")
+		send(map[string]any{"id": req.ID, "error": map[string]any{"code": -32602, "message": "mode switch refused"}})
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call_update","toolCallId":"lmr1","status":"completed"}}`)})
+		reply(prompt, `{"stopReason":"end_turn"}`)
+		os.Exit(0)
+	}
 	if mode == "stuck" {
 		hangWithChild()
 	}
@@ -242,6 +316,20 @@ func TestAgyProcess(t *testing.T) {
 	if mode == "exit" {
 		os.Stderr.WriteString("key sensitive")
 		os.Exit(3)
+	}
+	if mode == "malformed-permission" {
+		send(map[string]any{"id": "bad-perm", "method": "session/request_permission", "params": json.RawMessage(`"not-an-object"`)})
+		permReply := read("")
+		if string(permReply.ID) != `"bad-perm"` || permReply.Error == nil || permReply.Error.Code != -32602 || permReply.Error.Message != "Invalid Antigravity permission request" {
+			t.Fatalf("unexpected malformed permission reply: %+v", permReply)
+		}
+		send(map[string]any{"id": prompt.ID, "error": map[string]any{"code": -32602, "message": permReply.Error.Message}})
+		os.Exit(0)
+	}
+	if mode == "close-waits-permission" {
+		send(map[string]any{"id": "perm", "method": "session/request_permission", "params": json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"Wait test"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)})
+		_, _ = os.Stdin.Read(make([]byte, 16))
+		os.Exit(0)
 	}
 	send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"go test sensitive","status":"in_progress"}}`)})
 	send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"tool output"}}]}}`)})
@@ -335,8 +423,11 @@ func TestAgyModes(t *testing.T) {
 			t.Fatalf("%s arguments = %q", mode, args)
 		}
 	}
-	if _, err := start("worker", ModeAuto); err == nil || !strings.Contains(err.Error(), "did not apply the auto mode") || !strings.Contains(err.Error(), "/mode ask") {
+	if _, err := start("worker", ModeAuto); !errors.Is(err, ErrModeRejected) || !strings.Contains(err.Error(), "did not apply the auto mode") || !strings.Contains(err.Error(), "/mode ask") {
 		t.Fatalf("unavailable mode error = %v", err)
+	}
+	if _, err := start("mode:reject-set", ModeAuto); !errors.Is(err, ErrModeRejected) || !strings.Contains(err.Error(), "mode denied") {
+		t.Fatalf("rejected set_mode error = %v", err)
 	}
 
 	var out strings.Builder
@@ -346,4 +437,275 @@ func TestAgyModes(t *testing.T) {
 	if err := a.answerRequest(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params}); err != nil || !asked || !strings.Contains(out.String(), `"optionId":"no"`) {
 		t.Fatalf("permanent approval = %s, asked = %t, %v", out.String(), asked, err)
 	}
+}
+
+func TestAgyLiveModeSwitching(t *testing.T) {
+	start := func(scenario string, opts Options) (*Agy, error) {
+		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
+			return cmd
+		}
+		return startAgy(t.Context(), command, opts, "chosen", "")
+	}
+
+	t.Run("switches ask <-> auto concurrently during session/prompt", func(t *testing.T) {
+		started := make(chan struct{}, 1)
+		var activities []ActivityEvent
+		agy, err := start("live-mode", Options{
+			Mode:   ModeAsk,
+			Secret: "sensitive",
+			Activity: func(e ActivityEvent) {
+				activities = append(activities, e)
+				if !e.Done {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+				}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer agy.Close()
+
+		type turnResult struct {
+			text string
+			err  error
+		}
+		done := make(chan turnResult, 1)
+		go func() {
+			text, err := agy.Turn(t.Context(), "hello")
+			done <- turnResult{text, err}
+		}()
+
+		<-started
+		if err := agy.SetMode(t.Context(), ModeAuto); err != nil {
+			t.Fatalf("SetMode(auto) = %v", err)
+		}
+		if err := agy.SetMode(t.Context(), ModeYolo); !errors.Is(err, ErrLiveModeUnsupported) {
+			t.Fatalf("SetMode(yolo) = %v, want ErrLiveModeUnsupported", err)
+		}
+		if err := agy.SetMode(t.Context(), ModeAsk); err != nil {
+			t.Fatalf("SetMode(ask) = %v", err)
+		}
+		res := <-done
+		if res.err != nil || res.text != "auto,default" {
+			t.Fatalf("turn = %q, %v", res.text, res.err)
+		}
+		wantAct := []ActivityEvent{
+			{ID: "lm1", Label: "running [redacted]", Done: false},
+			{ID: "lm1", Label: "running [redacted]", Done: true},
+		}
+		if !reflect.DeepEqual(activities, wantAct) {
+			t.Fatalf("activities = %+v, want %+v", activities, wantAct)
+		}
+	})
+
+	t.Run("rejects live switch when launched in yolo or mode unavailable", func(t *testing.T) {
+		agy, err := start("mode:yolo", Options{Mode: ModeYolo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer agy.Close()
+		if err := agy.SetMode(t.Context(), ModeAsk); !errors.Is(err, ErrLiveModeUnsupported) {
+			t.Fatalf("SetMode on yolo launch = %v, want ErrLiveModeUnsupported", err)
+		}
+
+		worker, err := start("worker", Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer worker.Close()
+		if err := worker.SetMode(t.Context(), ModeAuto); !errors.Is(err, ErrModeRejected) {
+			t.Fatalf("SetMode unavailable = %v, want ErrModeRejected", err)
+		}
+	})
+
+	t.Run("maps RPC error to ErrModeRejected", func(t *testing.T) {
+		started := make(chan struct{}, 1)
+		agy, err := start("live-mode-reject", Options{
+			Mode: ModeAsk,
+			Activity: func(e ActivityEvent) {
+				if !e.Done {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+				}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer agy.Close()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := agy.Turn(t.Context(), "hello")
+			done <- err
+		}()
+		<-started
+		err = agy.SetMode(t.Context(), ModeAuto)
+		if !errors.Is(err, ErrModeRejected) || !strings.Contains(err.Error(), "mode switch refused") {
+			t.Fatalf("SetMode error = %v", err)
+		}
+		if turnErr := <-done; turnErr != nil {
+			t.Fatalf("turn err = %v", turnErr)
+		}
+	})
+}
+
+func TestAgySkillsDiscovery(t *testing.T) {
+	command := func(mode string) func(context.Context, string, ...string) *exec.Cmd {
+		return func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
+			return cmd
+		}
+	}
+
+	models, skills, err := agyModels(t.Context(), command("commands"), 1500*time.Millisecond)
+	wantSkills := []Skill{
+		{Name: "build", Description: "Build app"},
+		{Name: "plan", Description: "Plan task"},
+	}
+	if err != nil || !reflect.DeepEqual(models, []string{"default", "chosen"}) || !reflect.DeepEqual(skills, wantSkills) {
+		t.Fatalf("models = %v, skills = %+v, err = %v", models, skills, err)
+	}
+	if len(skills) > 0 {
+		skills[0].Name = "mutated"
+	}
+
+	start := time.Now()
+	models, skills, err = agyModels(t.Context(), command("no-commands"), 80*time.Millisecond)
+	if err != nil || !reflect.DeepEqual(models, []string{"default", "chosen"}) || len(skills) != 0 || time.Since(start) > 2*time.Second {
+		t.Fatalf("no-commands models = %v, skills = %+v, err = %v, elapsed = %s", models, skills, err, time.Since(start))
+	}
+}
+
+func TestAgyMalformedPermissionAndCloseWaits(t *testing.T) {
+	start := func(scenario string, opts Options) *Agy {
+		t.Helper()
+		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
+			return cmd
+		}
+		agy, err := startAgy(t.Context(), command, opts, "chosen", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return agy
+	}
+
+	t.Run("malformed permission returns -32602 instead of hanging", func(t *testing.T) {
+		agy := start("malformed-permission", Options{})
+		defer agy.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		_, err := agy.Turn(ctx, "hello")
+		if err == nil || !strings.Contains(err.Error(), "Invalid Antigravity permission request") {
+			t.Fatalf("turn err = %v, want invalid permission request error", err)
+		}
+	})
+
+	t.Run("close waits for in-flight permission handler", func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		agy := start("close-waits-permission", Options{
+			Approve: func(Permission) bool {
+				close(entered)
+				<-release
+				return false
+			},
+		})
+		turnDone := make(chan error, 1)
+		go func() {
+			_, err := agy.Turn(t.Context(), "hello")
+			turnDone <- err
+		}()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("permission handler was not entered")
+		}
+		closed := make(chan struct{})
+		go func() {
+			agy.Close()
+			close(closed)
+		}()
+		select {
+		case <-closed:
+			t.Fatal("Close returned while permission handler was still running")
+		case <-time.After(50 * time.Millisecond):
+		}
+		close(release)
+		select {
+		case <-closed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Close did not return after permission handler finished")
+		}
+		<-turnDone
+	})
+}
+
+func TestAgyUsage(t *testing.T) {
+	command := func(mode string) func(context.Context, string, ...string) *exec.Cmd {
+		return func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			if name != "agy" || !reflect.DeepEqual(args, []string{"usage", "--json"}) {
+				t.Fatalf("unexpected command %s %v", name, args)
+			}
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
+			return cmd
+		}
+	}
+
+	t.Run("normalizes remaining_fraction and parses reset_time", func(t *testing.T) {
+		got := agyUsage(t.Context(), command("usage-ok"))
+		t1, _ := time.Parse(time.RFC3339, "2026-12-22T21:00:00Z")
+		t2, _ := time.Parse(time.RFC3339, "2026-12-31T00:00:00Z")
+		want := ProviderUsage{
+			Provider: "agy",
+			Groups: []UsageGroup{
+				{
+					Name: "Gemini",
+					Windows: []UsageWindow{
+						{Label: "5h", UsedPercent: 75, ResetsAt: t1},
+						{Label: "weekly", UsedPercent: 0},
+					},
+				},
+				{
+					Name: "Claude",
+					Windows: []UsageWindow{
+						{Label: "Monthly", UsedPercent: 100, ResetsAt: t2},
+					},
+				},
+			},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("usage = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("reports note when no groups returned", func(t *testing.T) {
+		got := agyUsage(t.Context(), command("usage-empty"))
+		if got.Err != "" || got.Note == "" || len(got.Groups) != 0 {
+			t.Fatalf("usage-empty = %+v", got)
+		}
+	})
+
+	t.Run("reports status, stderr, and decode errors", func(t *testing.T) {
+		if got := agyUsage(t.Context(), command("usage-fail")); !strings.Contains(got.Err, "not signed in") {
+			t.Fatalf("usage-fail = %+v", got)
+		}
+		if got := agyUsage(t.Context(), command("usage-stderr")); !strings.Contains(got.Err, "usage command failed") {
+			t.Fatalf("usage-stderr = %+v", got)
+		}
+		if got := agyUsage(t.Context(), command("usage-invalid")); !strings.Contains(got.Err, "decode Antigravity usage") {
+			t.Fatalf("usage-invalid = %+v", got)
+		}
+	})
 }

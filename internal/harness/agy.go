@@ -3,7 +3,6 @@ package harness
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,30 +11,51 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
+type acpPending struct {
+	method string
+	ch     chan acpFrame
+}
+
 type Agy struct {
 	*process[acpFrame]
-	options  Options
-	id       string
+	options      Options
+	launchedYolo bool
+
+	stateMu        sync.RWMutex
+	id             string
+	availableModes []string
+	skills         []Skill
+
+	commandsReady chan struct{}
+	commandsOnce  sync.Once
+
 	model    atomic.Value
-	nextID   int
+	nextID   atomic.Int64
 	models   []string
 	progress tracker
+
+	pendingMu sync.Mutex
+	pending   map[string]acpPending
+
+	answerMu sync.Mutex
+	answer   *strings.Builder
+
+	handlers  sync.WaitGroup
+	done      chan struct{}
+	readerErr error
 }
 
-type AgyError struct {
-	Method string
-	Code   int
-	Detail string
-	Quota  bool
+type acpRPCError struct {
+	code    int
+	message string
 }
 
-func (e *AgyError) Error() string {
-	return fmt.Sprintf("Antigravity %s (%d): %s", e.Method, e.Code, e.Detail)
-}
+func (e *acpRPCError) Error() string { return e.message }
 
 type acpFrame struct {
 	ID     json.RawMessage `json:"id"`
@@ -100,16 +120,107 @@ func (s acpModelState) modelOptions() (config, current string, ids []string) {
 	return "", s.Models.Current, ids
 }
 
+var agyCommandsTimeout = 1500 * time.Millisecond
+
 func AgyModels(ctx context.Context) ([]string, error) {
-	agy, err := StartAgy(ctx, Options{}, "", "")
+	models, _, err := agyModels(ctx, exec.CommandContext, agyCommandsTimeout)
+	return models, err
+}
+
+func agyDiscover(ctx context.Context) ([]string, []Skill, error) {
+	return agyModels(ctx, exec.CommandContext, agyCommandsTimeout)
+}
+
+func agyModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, wait time.Duration) ([]string, []Skill, error) {
+	agy, err := startAgy(ctx, command, Options{}, "", "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer agy.Close()
 	if len(agy.models) == 0 {
-		return nil, errors.New("Antigravity did not report available models")
+		return nil, nil, errors.New("Antigravity did not report available models")
 	}
-	return agy.models, nil
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-agy.commandsReady:
+		case <-agy.done:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	}
+	return agy.models, agy.Skills(), nil
+}
+
+func agyUsageProbe(ctx context.Context) ProviderUsage {
+	return agyUsage(ctx, exec.CommandContext)
+}
+
+func agyUsage(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) ProviderUsage {
+	u := ProviderUsage{Provider: "agy"}
+	cmd := command(ctx, "agy", "usage", "--json")
+	var stderr stderrTail
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = 5 * time.Second
+	data, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			u.Err = ctx.Err().Error()
+			return u
+		}
+		u.Err = stderr.explain(fmt.Errorf("Antigravity usage failed: %w", err), "").Error()
+		return u
+	}
+	var payload struct {
+		Status  string `json:"status"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+		Command struct {
+			Data struct {
+				Groups []struct {
+					Name    string `json:"name"`
+					Buckets []struct {
+						Window            string   `json:"window"`
+						Name              string   `json:"name"`
+						RemainingFraction *float64 `json:"remaining_fraction"`
+						ResetTime         string   `json:"reset_time"`
+					} `json:"buckets"`
+				} `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		u.Err = stderr.explain(fmt.Errorf("decode Antigravity usage: %w", err), "").Error()
+		return u
+	}
+	if payload.Status != "SUCCESS" {
+		u.Err = cmp.Or(payload.Error, payload.Message, fmt.Sprintf("Antigravity usage returned status %q", payload.Status))
+		return u
+	}
+	for _, g := range payload.Command.Data.Groups {
+		var windows []UsageWindow
+		for _, b := range g.Buckets {
+			if b.RemainingFraction == nil {
+				continue
+			}
+			windows = append(windows, UsageWindow{
+				Label:       cmp.Or(strings.TrimSpace(b.Window), strings.TrimSpace(b.Name)),
+				UsedPercent: clampPercent((1 - *b.RemainingFraction) * 100),
+				ResetsAt:    parseResetTime(b.ResetTime),
+			})
+		}
+		if len(windows) > 0 {
+			u.Groups = append(u.Groups, UsageGroup{
+				Name:    strings.TrimSpace(g.Name),
+				Windows: windows,
+			})
+		}
+	}
+	if len(u.Groups) == 0 {
+		u.Note = "no usage limits reported"
+	}
+	return u
 }
 
 func StartAgy(ctx context.Context, options Options, model, resume string) (*Agy, error) {
@@ -118,15 +229,25 @@ func StartAgy(ctx context.Context, options Options, model, resume string) (*Agy,
 
 func startAgy(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options, model, resume string) (*Agy, error) {
 	args := []string{"acp"}
-	if options.Mode == ModeYolo {
+	launchedYolo := options.Mode == ModeYolo
+	if launchedYolo {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	p, err := startProcess[acpFrame](ctx, command, "Antigravity", options.Secret, "agy", args...)
 	if err != nil {
 		return nil, err
 	}
-	a := &Agy{process: p, options: options, progress: tracker{report: options.Progress, secret: options.Secret}}
+	a := &Agy{
+		process:       p,
+		options:       options,
+		launchedYolo:  launchedYolo,
+		commandsReady: make(chan struct{}),
+		pending:       make(map[string]acpPending),
+		done:          make(chan struct{}),
+		progress:      tracker{report: options.Progress, activity: options.Activity, secret: options.Secret},
+	}
 	a.model.Store("")
+	go a.dispatch()
 	setupCtx, done := context.WithTimeout(ctx, time.Minute)
 	defer done()
 	stop := context.AfterFunc(setupCtx, a.cancel)
@@ -136,6 +257,72 @@ func startAgy(ctx context.Context, command func(context.Context, string, ...stri
 		return nil, err
 	}
 	return a, nil
+}
+
+func (a *Agy) dispatch() {
+	defer close(a.done)
+	defer func() {
+		a.pendingMu.Lock()
+		for id, waiter := range a.pending {
+			close(waiter.ch)
+			delete(a.pending, id)
+		}
+		a.pendingMu.Unlock()
+	}()
+	for {
+		frame, err := a.receive(context.Background())
+		if err != nil {
+			a.readerErr = err
+			return
+		}
+		switch {
+		case frame.Method != "" && len(frame.ID) != 0:
+			a.handlers.Go(func() {
+				if err := a.answerRequest(frame); err != nil {
+					a.cancel()
+				}
+			})
+		case frame.Method == "session/update":
+			if err := a.update(frame.Params); err != nil {
+				a.readerErr = err
+				a.cancel()
+				return
+			}
+		case frame.Method == "" && len(frame.ID) != 0:
+			key := string(frame.ID)
+			a.pendingMu.Lock()
+			waiter, ok := a.pending[key]
+			if ok {
+				delete(a.pending, key)
+			}
+			a.pendingMu.Unlock()
+			if !ok {
+				continue
+			}
+			if frame.Error == nil && (waiter.method == "session/new" || waiter.method == "session/resume" || waiter.method == "session/load") {
+				var state struct {
+					SessionID string `json:"sessionId"`
+				}
+				if json.Unmarshal(frame.Result, &state) == nil && state.SessionID != "" {
+					a.stateMu.Lock()
+					if a.id == "" {
+						a.id = state.SessionID
+					}
+					a.stateMu.Unlock()
+				}
+			}
+			waiter.ch <- frame
+			close(waiter.ch)
+		}
+	}
+}
+
+func (a *Agy) Close() {
+	a.process.Close()
+	if a.done != nil {
+		<-a.done
+	}
+	a.handlers.Wait()
 }
 
 func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume string) error {
@@ -150,7 +337,7 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 	}
 	if err := a.call(ctx, "initialize", map[string]any{
 		"protocolVersion": 1, "clientCapabilities": map[string]any{}, "clientInfo": map[string]string{"name": "relay", "version": "0.1.0"},
-	}, &initialization, nil); err != nil {
+	}, &initialization); err != nil {
 		return err
 	}
 	if initialization.Protocol != 1 {
@@ -163,8 +350,8 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 	servers := []map[string]any{}
 	if executable != "" {
 		servers = append(servers, map[string]any{
-			"name": "relay_" + strings.ToLower(rand.Text()), "command": executable, "args": []string{"mcp"},
-			"env": []map[string]string{{"name": "RELAY_ENDPOINT", "value": endpoint}, {"name": "RELAY_SECRET", "value": a.secret}},
+			"name": relayServerName(), "command": executable, "args": []string{"mcp"},
+			"env": mcpEnvList(Options{Endpoint: endpoint, Secret: a.secret}),
 		})
 	}
 	method := "session/new"
@@ -176,34 +363,44 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 		case initialization.Agent.Load:
 			method = "session/load"
 		default:
-			return fmt.Errorf("%w: Antigravity does not support restoring ACP sessions", ErrSessionNotFound)
+			return harnessError("agy", KindSessionNotFound, "Antigravity does not support restoring ACP sessions", nil)
 		}
 		params["sessionId"] = resume
 	}
 	var state acpModelState
-	err = a.call(ctx, method, params, &state, nil)
-	var rpcErr *AgyError
-	if method == "session/resume" && initialization.Agent.Load && errors.As(err, &rpcErr) && rpcErr.Code == -32603 {
+	err = a.call(ctx, method, params, &state)
+	var rpcErr *acpRPCError
+	if method == "session/resume" && initialization.Agent.Load && errors.As(err, &rpcErr) && rpcErr.code == -32603 {
 		method = "session/load"
 		state = acpModelState{}
-		err = a.call(ctx, method, params, &state, nil)
+		err = a.call(ctx, method, params, &state)
 	}
-	if resume != "" && errors.As(err, &rpcErr) && rpcErr.Code == -32002 {
-		return fmt.Errorf("%w: %w", ErrSessionNotFound, err)
+	if resume != "" && errors.As(err, &rpcErr) && rpcErr.code == -32002 {
+		return harnessError("agy", KindSessionNotFound, err.Error(), err)
 	}
 	if err != nil {
 		return err
 	}
-	a.id = state.SessionID
-	if resume != "" && a.id == "" {
-		a.id = resume
+	id := state.SessionID
+	if resume != "" && id == "" {
+		id = resume
 	}
-	if resume != "" && a.id != resume {
-		return fmt.Errorf("%w: Antigravity returned a different session ID", ErrSessionNotFound)
+	if resume != "" && id != resume {
+		return harnessError("agy", KindSessionNotFound, "Antigravity returned a different session ID", nil)
 	}
-	if a.id == "" {
-		return errors.New("Antigravity returned an unexpected session ID")
+	if id == "" {
+		return harnessError("agy", KindProtocol, "Antigravity returned an unexpected session ID", nil)
 	}
+	var offered []string
+	for _, m := range state.Modes.Available {
+		if m.ID != "" {
+			offered = append(offered, m.ID)
+		}
+	}
+	a.stateMu.Lock()
+	a.id = id
+	a.availableModes = offered
+	a.stateMu.Unlock()
 	if err := a.setMode(ctx, state); err != nil {
 		return err
 	}
@@ -217,14 +414,14 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 		return fmt.Errorf("Antigravity model %q is unavailable", model)
 	}
 	method = "session/set_model"
-	params = map[string]any{"sessionId": a.id, "modelId": model}
+	params = map[string]any{"sessionId": a.ID(), "modelId": model}
 	if config != "" {
 		method = "session/set_config_option"
-		params = map[string]any{"sessionId": a.id, "configId": config, "value": model}
+		params = map[string]any{"sessionId": a.ID(), "configId": config, "value": model}
 	}
 	a.model.Store("")
 	state = acpModelState{}
-	if err := a.call(ctx, method, params, &state, nil); err != nil {
+	if err := a.call(ctx, method, params, &state); err != nil {
 		return err
 	}
 	_, observed, _ := state.modelOptions()
@@ -247,15 +444,55 @@ func (a *Agy) setMode(ctx context.Context, state acpModelState) error {
 		offered = append(offered, mode.ID)
 	}
 	if !slices.Contains(offered, id) {
-		return a.options.Mode.rejected("Antigravity", "available: "+strings.Join(offered, ", "))
+		return a.options.Mode.rejected("agy", "Antigravity", "available: "+strings.Join(offered, ", "))
 	}
-	if err := a.call(ctx, "session/set_mode", map[string]string{"sessionId": a.id, "modeId": id}, nil, nil); err != nil {
-		return fmt.Errorf("Antigravity did not apply the %s mode: %w", a.options.Mode, err)
+	if err := a.call(ctx, "session/set_mode", map[string]string{"sessionId": a.ID(), "modeId": id}, nil); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return harnessError("agy", KindModeRejected, fmt.Sprintf("Antigravity did not apply the %s mode: %s", a.options.Mode, err), err)
 	}
 	return nil
 }
 
-func (a *Agy) ID() string { return a.id }
+func (a *Agy) SetMode(ctx context.Context, mode Mode) error {
+	if !mode.Valid() {
+		return mode.rejected("agy", "Antigravity", "invalid mode")
+	}
+	if a.launchedYolo || mode == ModeYolo {
+		return ErrLiveModeUnsupported
+	}
+	target := map[Mode]string{ModeAsk: "default", ModeAuto: "auto"}[mode]
+	a.stateMu.RLock()
+	offered := slices.Clone(a.availableModes)
+	sessionID := a.id
+	a.stateMu.RUnlock()
+	if sessionID == "" {
+		return ErrLiveModeUnsupported
+	}
+	if !slices.Contains(offered, target) {
+		return mode.rejected("agy", "Antigravity", "available: "+strings.Join(offered, ", "))
+	}
+	if err := a.call(ctx, "session/set_mode", map[string]string{"sessionId": sessionID, "modeId": target}, nil); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return harnessError("agy", KindModeRejected, fmt.Sprintf("Antigravity did not apply the %s mode: %s", mode, err), err)
+	}
+	return nil
+}
+
+func (a *Agy) ID() string {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.id
+}
+
+func (a *Agy) Skills() []Skill {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return slices.Clone(a.skills)
+}
 
 func (a *Agy) Model() string { return a.model.Load().(string) }
 
@@ -265,90 +502,140 @@ func (a *Agy) Turn(ctx context.Context, input string) (string, error) {
 	}
 	wait, done := grace(ctx)
 	defer done()
+	sessionID := a.ID()
 	stop := context.AfterFunc(ctx, func() {
-		_ = a.send(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": a.id}})
+		_ = a.send(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": sessionID}})
 	})
 	defer stop()
-	var answer strings.Builder
+	answer := &strings.Builder{}
+	a.answerMu.Lock()
+	a.answer = answer
+	a.answerMu.Unlock()
 	var result struct {
 		StopReason string `json:"stopReason"`
 	}
 	err := a.call(wait, "session/prompt", map[string]any{
-		"sessionId": a.id, "prompt": []map[string]string{{"type": "text", "text": input}},
-	}, &result, &answer)
+		"sessionId": sessionID, "prompt": []map[string]string{{"type": "text", "text": input}},
+	}, &result)
+	a.answerMu.Lock()
+	a.answer = nil
+	text := answer.String()
+	a.answerMu.Unlock()
 	if wait.Err() != nil {
 		a.Close()
 	}
 	if ctx.Err() != nil {
-		return a.redact(answer.String()), ctx.Err()
+		return a.redact(text), ctx.Err()
 	}
 	if err != nil {
-		return a.redact(answer.String()), err
+		return a.redact(text), err
 	}
 	if result.StopReason != "end_turn" {
-		return a.redact(answer.String()), &AgyError{Method: "session/prompt", Detail: "turn ended with " + result.StopReason}
+		return a.redact(text), harnessError("agy", KindProtocol, "Antigravity session/prompt: turn ended with "+result.StopReason, nil)
 	}
-	return a.redact(answer.String()), nil
+	return a.redact(text), nil
 }
 
-func (a *Agy) call(ctx context.Context, method string, params, result any, answer *strings.Builder) error {
+func (a *Agy) call(ctx context.Context, method string, params, result any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	a.nextID++
-	if err := a.send(map[string]any{"jsonrpc": "2.0", "id": a.nextID, "method": method, "params": params}); err != nil {
+	reqID := a.nextID.Add(1)
+	id := strconv.FormatInt(reqID, 10)
+	ch := make(chan acpFrame, 1)
+	a.pendingMu.Lock()
+	select {
+	case <-a.done:
+		a.pendingMu.Unlock()
+		return fmt.Errorf("Antigravity %s: %w", method, a.readerErr)
+	default:
+		a.pending[id] = acpPending{method: method, ch: ch}
+	}
+	a.pendingMu.Unlock()
+	defer func() {
+		a.pendingMu.Lock()
+		delete(a.pending, id)
+		a.pendingMu.Unlock()
+	}()
+	if err := a.send(map[string]any{"jsonrpc": "2.0", "id": reqID, "method": method, "params": params}); err != nil {
 		return err
 	}
-	id := strconv.Itoa(a.nextID)
-	for {
-		frame, err := a.receive(ctx)
-		if err != nil {
-			return fmt.Errorf("Antigravity %s: %w", method, err)
+	select {
+	case frame, ok := <-ch:
+		if !ok {
+			if ctx.Err() != nil {
+				return fmt.Errorf("Antigravity %s: %w", method, ctx.Err())
+			}
+			return fmt.Errorf("Antigravity %s: %w", method, a.readerErr)
 		}
-		switch {
-		case frame.Method != "" && len(frame.ID) != 0:
-			if err := a.answerRequest(frame); err != nil {
-				return err
+		if frame.Error != nil {
+			detail := a.redact(frame.Error.Message)
+			normalized := strings.ToLower(detail)
+			rpcErr := &acpRPCError{code: frame.Error.Code, message: fmt.Sprintf("Antigravity %s (%d): %s", method, frame.Error.Code, detail)}
+			kind := KindProtocol
+			switch {
+			case frame.Error.Code == 429 || strings.Contains(normalized, "quota") ||
+				strings.Contains(normalized, "resource_exhausted") || strings.Contains(normalized, "rate limit"):
+				kind = KindQuota
+			case frame.Error.Code == -32000:
+				kind = KindAuth
 			}
-		case frame.Method == "session/update":
-			if err := a.update(frame.Params, answer); err != nil {
-				return err
-			}
-		case frame.Method == "" && string(frame.ID) == id:
-			if frame.Error != nil {
-				detail := a.redact(frame.Error.Message)
-				normalized := strings.ToLower(detail)
-				quota := frame.Error.Code == 429 || strings.Contains(normalized, "quota") ||
-					strings.Contains(normalized, "resource_exhausted") || strings.Contains(normalized, "rate limit")
-				return &AgyError{Method: method, Code: frame.Error.Code, Detail: detail, Quota: quota}
-			}
-			if result == nil {
-				return nil
-			}
-			return json.Unmarshal(frame.Result, result)
+			return harnessError("agy", kind, rpcErr.message, rpcErr)
 		}
+		if result == nil {
+			return nil
+		}
+		return json.Unmarshal(frame.Result, result)
+	case <-a.done:
+		if ctx.Err() != nil {
+			return fmt.Errorf("Antigravity %s: %w", method, ctx.Err())
+		}
+		return fmt.Errorf("Antigravity %s: %w", method, a.readerErr)
+	case <-ctx.Done():
+		return fmt.Errorf("Antigravity %s: %w", method, ctx.Err())
 	}
 }
 
-func (a *Agy) update(data json.RawMessage, answer *strings.Builder) error {
+func (a *Agy) update(data json.RawMessage) error {
 	var event struct {
 		SessionID string `json:"sessionId"`
 		Update    struct {
 			acpModelState
-			Kind    string          `json:"sessionUpdate"`
-			Content json.RawMessage `json:"content"`
-			CallID  string          `json:"toolCallId"`
-			Title   string          `json:"title"`
-			Status  string          `json:"status"`
+			Kind     string          `json:"sessionUpdate"`
+			Content  json.RawMessage `json:"content"`
+			CallID   string          `json:"toolCallId"`
+			Title    string          `json:"title"`
+			Status   string          `json:"status"`
+			Commands []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			} `json:"availableCommands"`
 		} `json:"update"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return fmt.Errorf("decode Antigravity session update: %w", err)
 	}
-	if a.id == "" || event.SessionID != a.id {
+	id := a.ID()
+	if id == "" || event.SessionID != id {
 		return nil
 	}
 	switch event.Update.Kind {
+	case "available_commands_update":
+		seen := make(map[string]bool)
+		var skills []Skill
+		for _, cmd := range event.Update.Commands {
+			name := cleanSkillText(cmd.Name)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			skills = append(skills, Skill{Name: name, Description: cleanSkillText(cmd.Description)})
+		}
+		slices.SortFunc(skills, func(x, y Skill) int { return cmp.Compare(x.Name, y.Name) })
+		a.stateMu.Lock()
+		a.skills = skills
+		a.stateMu.Unlock()
+		a.commandsOnce.Do(func() { close(a.commandsReady) })
 	case "tool_call":
 		a.progress.start(event.Update.CallID, event.Update.Title)
 	case "tool_call_update":
@@ -363,8 +650,12 @@ func (a *Agy) update(data json.RawMessage, answer *strings.Builder) error {
 		if err := json.Unmarshal(event.Update.Content, &content); err != nil {
 			return fmt.Errorf("decode Antigravity message: %w", err)
 		}
-		if answer != nil && content.Type == "text" {
-			answer.WriteString(content.Text)
+		if content.Type == "text" {
+			a.answerMu.Lock()
+			if a.answer != nil {
+				a.answer.WriteString(content.Text)
+			}
+			a.answerMu.Unlock()
 		}
 	case "config_option_update":
 		_, current, _ := event.Update.modelOptions()
@@ -390,7 +681,8 @@ func (a *Agy) answerRequest(frame acpFrame) error {
 		} `json:"options"`
 	}
 	if err := json.Unmarshal(frame.Params, &request); err != nil {
-		return fmt.Errorf("decode Antigravity permission request: %w", err)
+		reply["error"] = map[string]any{"code": -32602, "message": "Invalid Antigravity permission request"}
+		return a.send(reply)
 	}
 	kinds := map[string]string{}
 	for _, option := range request.Options {
@@ -405,8 +697,9 @@ func (a *Agy) answerRequest(frame acpFrame) error {
 		permission.Grant, permission.Paths = "", nil
 	}
 	selected := reject
-	if request.SessionID == a.id && allow != "" &&
-		(a.options.Mode == ModeYolo && kinds["allow_once"] != "" || a.options.approve(permission)) {
+	yolo := a.launchedYolo || a.options.Mode == ModeYolo
+	if request.SessionID == a.ID() && allow != "" &&
+		(yolo && kinds["allow_once"] != "" || a.options.approve(permission)) {
 		selected = allow
 	}
 	outcome := map[string]string{"outcome": "cancelled"}
@@ -435,10 +728,8 @@ func agyRequest(data json.RawMessage) Permission {
 	switch call.Kind {
 	case "execute":
 		command := text("CommandLine")
-		for name := range call.Input {
-			if !slices.Contains([]string{"CommandLine", "Cwd", "NotificationTimeoutSeconds", "WaitMsBeforeAsync", "toolAction", "toolSummary"}, name) {
-				command = ""
-			}
+		if !allowedCommandFields(call.Input, "CommandLine", "Cwd", "NotificationTimeoutSeconds", "WaitMsBeforeAsync", "toolAction", "toolSummary") {
+			command = ""
 		}
 		if command != "" {
 			return commandPermission(command, "Antigravity", text("Cwd"))

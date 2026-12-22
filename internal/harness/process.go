@@ -50,12 +50,18 @@ func (t *stderrTail) Write(data []byte) (int, error) {
 }
 
 func (t *stderrTail) String() string {
+	if t == nil {
+		return ""
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return string(t.data)
 }
 
 func (t *stderrTail) explain(err error, secret string) error {
+	if t == nil {
+		return err
+	}
 	text := []rune(strings.TrimSpace(strings.ToValidUTF8(redact(t.String(), secret), "")))
 	if len(text) == 0 {
 		return err
@@ -73,6 +79,38 @@ func redact(text, secret string) string {
 	return strings.ReplaceAll(text, secret, "[redacted]")
 }
 
+type launched struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	stderr *stderrTail
+	family *tree
+}
+
+func launch(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, name, executable string, args ...string) (launched, error) {
+	stderr := &stderrTail{}
+	cmd := command(ctx, executable, args...)
+	cmd.Stderr = stderr
+	cmd.WaitDelay = 5 * time.Second
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return launched{}, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return launched{}, err
+	}
+	family := trackTree(cmd)
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		return launched{}, fmt.Errorf("start %s: %w", name, err)
+	}
+	family.started()
+	return launched{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr, family: family}, nil
+}
+
 type process[Frame any] struct {
 	name    string
 	secret  string
@@ -82,42 +120,28 @@ type process[Frame any] struct {
 	input   *json.Encoder
 	family  *tree
 	frames  chan Frame
-	stderr  stderrTail
+	stderr  *stderrTail
 	failure error
 	done    chan struct{}
 }
 
 func startProcess[Frame any](ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, name, secret, executable string, args ...string) (*process[Frame], error) {
 	ctx, cancel := context.WithCancel(ctx)
-	p := &process[Frame]{name: name, secret: secret, ctx: ctx, cancel: cancel, frames: make(chan Frame, 256), done: make(chan struct{})}
-	cmd := command(ctx, executable, args...)
-	cmd.Stderr = &p.stderr
-	cmd.WaitDelay = 5 * time.Second
-	stdin, err := cmd.StdinPipe()
+	proc, err := launch(ctx, command, name, executable, args...)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		_ = stdin.Close()
-		return nil, err
+	p := &process[Frame]{
+		name: name, secret: secret, ctx: ctx, cancel: cancel,
+		frames: make(chan Frame, 256), done: make(chan struct{}),
+		family: proc.family, stderr: proc.stderr, input: json.NewEncoder(proc.stdin),
 	}
-	p.family = trackTree(cmd)
-	if err := cmd.Start(); err != nil {
-		cancel()
-		_ = stdin.Close()
-		_ = stdout.Close()
-		return nil, fmt.Errorf("start %s: %w", name, err)
-	}
-	p.family.started()
 	context.AfterFunc(ctx, func() {
-		_ = stdin.Close()
-		_ = stdout.Close()
+		_ = proc.stdin.Close()
+		_ = proc.stdout.Close()
 	})
-	p.input = json.NewEncoder(stdin)
-	go p.read(cmd, json.NewDecoder(stdout))
+	go p.read(proc.cmd, json.NewDecoder(proc.stdout))
 	return p, nil
 }
 
