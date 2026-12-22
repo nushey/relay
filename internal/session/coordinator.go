@@ -19,12 +19,24 @@ type Request struct {
 	Context   string `json:"context,omitempty"`
 }
 
+type JobState string
+
+const (
+	StateQueued      JobState = "queued"
+	StateRunning     JobState = "running"
+	StateCompleted   JobState = "completed"
+	StateFailed      JobState = "failed"
+	StatePaused      JobState = "paused"
+	StateInterrupted JobState = "interrupted"
+	StateCancelled   JobState = "cancelled"
+)
+
 type Job struct {
 	ID       string   `json:"id"`
 	Harness  string   `json:"harness"`
 	Model    string   `json:"model,omitempty"`
 	Observed string   `json:"observed_model,omitempty"`
-	State    string   `json:"state"`
+	State    JobState `json:"state"`
 	Result   string   `json:"result,omitempty"`
 	Error    string   `json:"error,omitempty"`
 	Task     string   `json:"task,omitempty"`
@@ -78,7 +90,7 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 	if r.Context != "" {
 		task += "\n\nContext:\n" + r.Context
 	}
-	job := Job{ID: rand.Text(), Harness: r.Harness, Model: r.Model, State: "queued", Task: task}
+	job := Job{ID: rand.Text(), Harness: r.Harness, Model: r.Model, State: StateQueued, Task: task}
 	c.jobs[job.ID] = job
 	c.current = job.ID
 	c.pending = &r
@@ -138,7 +150,7 @@ func (c *Coordinator) Resume(ctx context.Context, turn Turn, work Worker, show f
 			return "", "", errors.New("orchestrator is not paused")
 		}
 		job, ok := c.jobs[c.Principal.Job]
-		c.accepting = !ok || job.State == "completed"
+		c.accepting = !ok || job.State == StateCompleted
 		return c.Principal.Input, c.Principal.Job, nil
 	}, "", turn, work, show)
 }
@@ -156,7 +168,7 @@ func (c *Coordinator) Retry(ctx context.Context, target, handoff string, turn Tu
 			return "", "", err
 		}
 		job, ok := c.jobs[c.Paused.Job]
-		if !ok || job.State != "paused" {
+		if !ok || job.State != StatePaused {
 			return "", "", errors.New("no paused delegation")
 		}
 		job.Harness, job.Model, job.Native, job.Observed, job.Denied = name, model, "", "", nil
@@ -206,7 +218,7 @@ func (c *Coordinator) run(ctx context.Context, start func() (string, string, err
 		}
 		if err != nil {
 			c.pending = nil
-			job.State = "cancelled"
+			job.State = StateCancelled
 			if !errors.Is(err, context.Canceled) {
 				job.Error = err.Error()
 			}
@@ -215,7 +227,7 @@ func (c *Coordinator) run(ctx context.Context, start func() (string, string, err
 			show(job)
 			return answer, err
 		}
-		job.State = "running"
+		job.State = StateRunning
 		c.jobs[job.ID] = job
 		c.mu.Unlock()
 		show(job)
@@ -232,23 +244,23 @@ func (c *Coordinator) run(ctx context.Context, start func() (string, string, err
 		job.Observed, job.Error, job.Result = observed, "", result
 		switch {
 		case ctx.Err() != nil:
-			job.State = "cancelled"
+			job.State = StateCancelled
 		case errors.Is(err, ErrQuota):
-			job.State = "paused"
+			job.State = StatePaused
 			job.Error = err.Error()
 			c.Paused = &Pause{Input: job.Task, Job: job.ID}
 		case err != nil:
-			job.State = "failed"
+			job.State = StateFailed
 			job.Error = err.Error()
 		default:
-			job.State = "completed"
+			job.State = StateCompleted
 		}
 		c.jobs[job.ID] = job
 		c.pending = nil
-		c.accepting = job.State == "completed"
+		c.accepting = job.State == StateCompleted
 		c.mu.Unlock()
 		show(job)
-		if job.State == "paused" {
+		if job.State == StatePaused {
 			return "", ErrQuota
 		}
 		if ctx.Err() != nil {
@@ -280,7 +292,7 @@ func (c *Coordinator) ask(ctx context.Context, turn Turn, input, job string) (st
 }
 
 func returned(job Job) string {
-	if job.State == "completed" {
+	if job.State == StateCompleted {
 		return fmt.Sprintf("Relay delegation %s is completed. Read agent_result for this ID and evaluate the outcome. If the goal the user already authorized needs further work, you may queue one next delegation and end your turn. If it needs a decision or approval from the user, end your turn and ask. Otherwise report the outcome. Do not rerun this delegation.", job.ID)
 	}
 	return fmt.Sprintf("Relay delegation %s is %s. Read agent_result for this ID and report the outcome to the user. Delegation is disabled for this turn: end your turn and ask the user how to continue.", job.ID, job.State)

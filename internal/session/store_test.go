@@ -34,8 +34,8 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	defer release()
 	h := &History{
 		NativeID:  "native",
-		Messages:  []string{"chat"},
-		Jobs:      []Job{{ID: "job", State: "completed", Result: "ok"}},
+		Entries:   []Entry{{Role: RoleUser, Text: "chat"}, {Role: RoleSubagent, Title: "[job] a/m · completed", Text: "ok"}},
+		Jobs:      []Job{{ID: "job", State: StateCompleted, Result: "ok"}},
 		Paused:    &Pause{Input: "paused", Job: "job"},
 		Principal: &Pause{Input: "pending", Job: "job"},
 		Handoff:   "facts",
@@ -52,18 +52,27 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	if rules, err := b.Defaults(); err != nil || rules["*"] != "b/two" || rules["review"] != "a/one" {
 		t.Fatal(rules, err)
 	}
-	if mode := b.Mode(); mode != "" {
-		t.Fatal("mode without a saved value", mode)
+	if mode, err := b.Mode(); err != nil || mode != "" {
+		t.Fatal("mode without a saved value", mode, err)
 	}
-	if err := a.SaveMode("yolo"); err != nil || b.Mode() != "yolo" {
-		t.Fatal(b.Mode(), err)
+	if err := a.SaveMode("yolo"); err != nil {
+		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(a.root, "mode.json"), []byte("{"), 0600); err != nil || b.Mode() != "" {
-		t.Fatal("corrupt mode was used", b.Mode(), err)
+	if mode, err := b.Mode(); err != nil || mode != "yolo" {
+		t.Fatal(mode, err)
+	}
+	if err := os.WriteFile(filepath.Join(a.root, "mode.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if mode, err := b.Mode(); err == nil || mode != "" {
+		t.Fatal("corrupt mode did not return an error", mode, err)
 	}
 	entries, _, err := a.List()
 	if err != nil || len(entries) != 1 || entries[0].NativeID != "native" {
 		t.Fatal(entries, err)
+	}
+	if !slices.Equal(entries[0].Entries, h.Entries) {
+		t.Fatalf("entries round-trip = %+v, want %+v", entries[0].Entries, h.Entries)
 	}
 	c := New(nil)
 	c.Restore(&entries[0])
@@ -192,7 +201,7 @@ func TestHistoryKeptByStartDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := legacy.Save(&History{ID: "legacy", Messages: []string{"old"}}); err != nil {
+	if err := legacy.Save(&History{ID: "legacy", Entries: []Entry{{Role: RoleSystem, Text: "old"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if entries, _, err := open(t, dir).List(); err != nil || len(entries) != 1 || entries[0].ID != "legacy" {

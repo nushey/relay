@@ -3,7 +3,6 @@ package harness
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,16 +25,12 @@ type Agy struct {
 	progress tracker
 }
 
-type AgyError struct {
-	Method string
-	Code   int
-	Detail string
-	Quota  bool
+type acpRPCError struct {
+	code    int
+	message string
 }
 
-func (e *AgyError) Error() string {
-	return fmt.Sprintf("Antigravity %s (%d): %s", e.Method, e.Code, e.Detail)
-}
+func (e *acpRPCError) Error() string { return e.message }
 
 type acpFrame struct {
 	ID     json.RawMessage `json:"id"`
@@ -163,8 +158,8 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 	servers := []map[string]any{}
 	if executable != "" {
 		servers = append(servers, map[string]any{
-			"name": "relay_" + strings.ToLower(rand.Text()), "command": executable, "args": []string{"mcp"},
-			"env": []map[string]string{{"name": "RELAY_ENDPOINT", "value": endpoint}, {"name": "RELAY_SECRET", "value": a.secret}},
+			"name": relayServerName(), "command": executable, "args": []string{"mcp"},
+			"env": mcpEnvList(Options{Endpoint: endpoint, Secret: a.secret}),
 		})
 	}
 	method := "session/new"
@@ -176,20 +171,20 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 		case initialization.Agent.Load:
 			method = "session/load"
 		default:
-			return fmt.Errorf("%w: Antigravity does not support restoring ACP sessions", ErrSessionNotFound)
+			return harnessError("agy", KindSessionNotFound, "Antigravity does not support restoring ACP sessions", nil)
 		}
 		params["sessionId"] = resume
 	}
 	var state acpModelState
 	err = a.call(ctx, method, params, &state, nil)
-	var rpcErr *AgyError
-	if method == "session/resume" && initialization.Agent.Load && errors.As(err, &rpcErr) && rpcErr.Code == -32603 {
+	var rpcErr *acpRPCError
+	if method == "session/resume" && initialization.Agent.Load && errors.As(err, &rpcErr) && rpcErr.code == -32603 {
 		method = "session/load"
 		state = acpModelState{}
 		err = a.call(ctx, method, params, &state, nil)
 	}
-	if resume != "" && errors.As(err, &rpcErr) && rpcErr.Code == -32002 {
-		return fmt.Errorf("%w: %w", ErrSessionNotFound, err)
+	if resume != "" && errors.As(err, &rpcErr) && rpcErr.code == -32002 {
+		return harnessError("agy", KindSessionNotFound, err.Error(), err)
 	}
 	if err != nil {
 		return err
@@ -199,10 +194,10 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 		a.id = resume
 	}
 	if resume != "" && a.id != resume {
-		return fmt.Errorf("%w: Antigravity returned a different session ID", ErrSessionNotFound)
+		return harnessError("agy", KindSessionNotFound, "Antigravity returned a different session ID", nil)
 	}
 	if a.id == "" {
-		return errors.New("Antigravity returned an unexpected session ID")
+		return harnessError("agy", KindProtocol, "Antigravity returned an unexpected session ID", nil)
 	}
 	if err := a.setMode(ctx, state); err != nil {
 		return err
@@ -247,10 +242,13 @@ func (a *Agy) setMode(ctx context.Context, state acpModelState) error {
 		offered = append(offered, mode.ID)
 	}
 	if !slices.Contains(offered, id) {
-		return a.options.Mode.rejected("Antigravity", "available: "+strings.Join(offered, ", "))
+		return a.options.Mode.rejected("agy", "Antigravity", "available: "+strings.Join(offered, ", "))
 	}
 	if err := a.call(ctx, "session/set_mode", map[string]string{"sessionId": a.id, "modeId": id}, nil, nil); err != nil {
-		return fmt.Errorf("Antigravity did not apply the %s mode: %w", a.options.Mode, err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return harnessError("agy", KindModeRejected, fmt.Sprintf("Antigravity did not apply the %s mode: %s", a.options.Mode, err), err)
 	}
 	return nil
 }
@@ -286,7 +284,7 @@ func (a *Agy) Turn(ctx context.Context, input string) (string, error) {
 		return a.redact(answer.String()), err
 	}
 	if result.StopReason != "end_turn" {
-		return a.redact(answer.String()), &AgyError{Method: "session/prompt", Detail: "turn ended with " + result.StopReason}
+		return a.redact(answer.String()), harnessError("agy", KindProtocol, "Antigravity session/prompt: turn ended with "+result.StopReason, nil)
 	}
 	return a.redact(answer.String()), nil
 }
@@ -318,9 +316,16 @@ func (a *Agy) call(ctx context.Context, method string, params, result any, answe
 			if frame.Error != nil {
 				detail := a.redact(frame.Error.Message)
 				normalized := strings.ToLower(detail)
-				quota := frame.Error.Code == 429 || strings.Contains(normalized, "quota") ||
-					strings.Contains(normalized, "resource_exhausted") || strings.Contains(normalized, "rate limit")
-				return &AgyError{Method: method, Code: frame.Error.Code, Detail: detail, Quota: quota}
+				rpcErr := &acpRPCError{code: frame.Error.Code, message: fmt.Sprintf("Antigravity %s (%d): %s", method, frame.Error.Code, detail)}
+				kind := KindProtocol
+				switch {
+				case frame.Error.Code == 429 || strings.Contains(normalized, "quota") ||
+					strings.Contains(normalized, "resource_exhausted") || strings.Contains(normalized, "rate limit"):
+					kind = KindQuota
+				case frame.Error.Code == -32000:
+					kind = KindAuth
+				}
+				return harnessError("agy", kind, rpcErr.message, rpcErr)
 			}
 			if result == nil {
 				return nil
@@ -435,10 +440,8 @@ func agyRequest(data json.RawMessage) Permission {
 	switch call.Kind {
 	case "execute":
 		command := text("CommandLine")
-		for name := range call.Input {
-			if !slices.Contains([]string{"CommandLine", "Cwd", "NotificationTimeoutSeconds", "WaitMsBeforeAsync", "toolAction", "toolSummary"}, name) {
-				command = ""
-			}
+		if !allowedCommandFields(call.Input, "CommandLine", "Cwd", "NotificationTimeoutSeconds", "WaitMsBeforeAsync", "toolAction", "toolSummary") {
+			command = ""
 		}
 		if command != "" {
 			return commandPermission(command, "Antigravity", text("Cwd"))

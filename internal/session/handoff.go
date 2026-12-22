@@ -22,7 +22,7 @@ func Handoff(h *History, gitStatus string) string {
 			if j.Task != "" {
 				entry += " — " + snippet(j.Task, 120)
 			}
-			if j.State == "completed" && j.Result != "" {
+			if j.State == StateCompleted && j.Result != "" {
 				entry += " => " + snippet(j.Result, 160)
 			}
 			lines = append(lines, entry)

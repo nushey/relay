@@ -47,11 +47,12 @@ func TestClaudeProcess(t *testing.T) {
 		if !strings.Contains(strings.Join(args, " "), "--no-session-persistence") {
 			os.Exit(11)
 		}
-	case "allow", "deny", "early-exit", "failed-exit", "quota":
-		if !reflect.DeepEqual(args, []string{
+	case "allow", "deny", "early-exit", "failed-exit", "quota", "quota-then-error":
+		want := []string{
 			"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
 			"--permission-prompt-tool=stdio", "--model=detected-provider-model",
-		}) {
+		}
+		if len(args) != len(want)+1 || !reflect.DeepEqual(args[:len(want)], want) || !strings.HasPrefix(args[len(want)], "--session-id=") {
 			os.Exit(12)
 		}
 	}
@@ -93,27 +94,35 @@ func TestClaudeProcess(t *testing.T) {
 		fmt.Println(`{"type":"control_request","request_id":"unexpected","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{}}}`)
 		fmt.Println(`{"type":"result","subtype":"success","session_id":"original-thread","result":"finished"}`)
 		os.Exit(0)
-	case "orchestrator", "failed-turn":
+	case "orchestrator", "failed-turn", "failed-secret-result", "failed-secret-subtype":
 		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"model":"configured-only","permissionMode":%q}`+"\n", session, os.Getenv("RELAY_TEST_MODE"))
 		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model"}}`)
 		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test\n./... test-secret"}}]}}`)
 		fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`)
-		if scenario == "failed-turn" {
+		switch scenario {
+		case "failed-turn":
 			fmt.Printf(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"provider diagnostic","session_id":%q}`+"\n", session)
-		} else {
+		case "failed-secret-result":
+			fmt.Printf(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"bad test-secret","session_id":%q}`+"\n", session)
+		case "failed-secret-subtype":
+			fmt.Printf(`{"type":"result","subtype":"err_test-secret","is_error":true,"session_id":%q}`+"\n", session)
+		default:
 			fmt.Printf(`{"type":"result","subtype":"success","result":"finished","session_id":%q}`+"\n", session)
 		}
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
-	case "question", "question-cancel":
+	case "question", "question-cancel", "question-secret":
 		claudeQuestionProcess(decoder, scenario)
 		os.Exit(0)
 	}
 	if scenario == "early-exit" {
 		os.Exit(0)
 	}
-	if scenario == "quota" {
+	if scenario == "quota" || scenario == "quota-then-error" {
 		fmt.Println(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}`)
+		if scenario == "quota-then-error" {
+			fmt.Println(`{"type":"assistant","error":"server_error","message":{"model":"observed-provider-model"}}`)
+		}
 		fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true}`)
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
@@ -154,6 +163,9 @@ func TestClaudeProcess(t *testing.T) {
 func claudeQuestionProcess(decoder *json.Decoder, scenario string) {
 	questions := `[{"question":"Which scope?","header":"Scope","options":[{"label":"Narrow","description":"One file"},{"label":"Wide","description":"All files"}],"multiSelect":false},` +
 		`{"question":"Which checks?","header":"Checks","options":[{"label":"Tests","description":"Run tests"},{"label":"Lint","description":"Run lint"}],"multiSelect":true}]`
+	if scenario == "question-secret" {
+		questions = `[{"question":"Token test-secret?","header":"Hdr test-secret","options":[{"label":"Ok","description":"Use it"}],"multiSelect":false}]`
+	}
 	fmt.Println(`{"type":"control_request","request_id":"ask-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"use-1","input":{"questions":` + questions + `,"metadata":{"source":"skill"}}}}`)
 	var reply struct {
 		Type     string `json:"type"`
@@ -180,6 +192,10 @@ func claudeQuestionProcess(decoder *json.Decoder, scenario string) {
 		if answer.Behavior != "deny" || answer.Message == "" {
 			os.Exit(21)
 		}
+	} else if scenario == "question-secret" {
+		if answer.Behavior != "allow" || !reflect.DeepEqual(answer.Input.Answers, map[string]string{"Token test-secret?": "Ok"}) {
+			os.Exit(22)
+		}
 	} else if answer.Behavior != "allow" || string(answer.Input.Questions) != questions || answer.Input.Metadata["source"] != "skill" ||
 		!reflect.DeepEqual(answer.Input.Answers, map[string]string{"Which scope?": "Narrow", "Which checks?": "Tests, Lint"}) {
 		os.Exit(22)
@@ -189,7 +205,11 @@ func claudeQuestionProcess(decoder *json.Decoder, scenario string) {
 	if decoder.Decode(&reply) != nil || reply.Response.ID != "edit-1" || reply.Response.Response.Behavior != "deny" {
 		os.Exit(23)
 	}
-	fmt.Println(`{"type":"control_request","request_id":"elicit-1","request":{"subtype":"elicitation","mcp_server_name":"docs","message":"Sign in","mode":"form","requested_schema":{"type":"object"}}}`)
+	elicitMsg := "Sign in"
+	if scenario == "question-secret" {
+		elicitMsg = "Sign in test-secret"
+	}
+	fmt.Printf(`{"type":"control_request","request_id":"elicit-1","request":{"subtype":"elicitation","mcp_server_name":"docs","message":%q,"mode":"form","requested_schema":{"type":"object"}}}`+"\n", elicitMsg)
 	if decoder.Decode(&reply) != nil || reply.Response.ID != "elicit-1" || reply.Response.Subtype != "success" || reply.Response.Response.Action != "cancel" {
 		os.Exit(24)
 	}
@@ -487,18 +507,59 @@ func TestClaudeReadOnlyMCPAutoAllow(t *testing.T) {
 	}
 }
 
-func TestRunClaude(t *testing.T) {
+func TestClaudeSecretRedaction(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	const secret = "test-secret"
+	var asked [][]Question
+	var notices []string
+	options := Options{
+		Secret: secret,
+		Ask: func(questions []Question) (map[string][]string, bool) {
+			asked = append(asked, questions)
+			return map[string][]string{questions[0].ID: {"Ok"}}, true
+		},
+		Notify: func(message string) { notices = append(notices, message) },
+	}
+	text, _, _, err := claudeTurn(ctx, fakeClaude(t, "question-secret"), nil, "", "Ask me", options, "")
+	if err != nil || text != "finished" {
+		t.Fatalf("turn = %q, %v", text, err)
+	}
+	if len(asked) != 1 || asked[0][0].Header != "Hdr [redacted]" || asked[0][0].Text != "Token [redacted]?" || asked[0][0].ID != "Token test-secret?" {
+		t.Fatalf("questions = %+v", asked)
+	}
+	if len(notices) != 1 || strings.Contains(notices[0], secret) || !strings.Contains(notices[0], "[redacted]") {
+		t.Fatalf("notices = %q", notices)
+	}
+	for _, scenario := range []string{"failed-secret-result", "failed-secret-subtype"} {
+		t.Run(scenario, func(t *testing.T) {
+			claude, err := startClaude(ctx, fakeClaude(t, scenario), Options{Secret: secret}, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer claude.Close()
+			_, err = claude.Turn(ctx, "work")
+			if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "[redacted]") {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
+func TestClaudeTurns(t *testing.T) {
 	for _, test := range []struct {
 		scenario string
 		wantErr  string
+		sentinel error
 	}{
 		{scenario: "allow"},
 		{scenario: "deny"},
 		{scenario: "early-exit", wantErr: "exited before completing"},
 		{scenario: "failed-exit", wantErr: "exit status 19"},
 		{scenario: "failed-exit", wantErr: "last diagnostic"},
-		{scenario: "quota", wantErr: "rate_limit"},
-		{scenario: "api-key", wantErr: "without a Claude subscription"},
+		{scenario: "quota", wantErr: "rate_limit", sentinel: ErrQuota},
+		{scenario: "quota-then-error", wantErr: "rate_limit", sentinel: ErrQuota},
+		{scenario: "api-key", wantErr: "without a Claude subscription", sentinel: ErrAuth},
 	} {
 		t.Run(test.scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -512,10 +573,19 @@ func TestRunClaude(t *testing.T) {
 					return test.scenario == "allow"
 				}
 			}
-			result, model, err := runClaude(ctx, fakeClaude(t, test.scenario), "detected-provider-model", "Change the file", approve)
+			claude, err := startClaude(ctx, fakeClaude(t, test.scenario), Options{Approve: approve}, "detected-provider-model", "")
+			var result, model string
+			if err == nil {
+				defer claude.Close()
+				result, err = claude.Turn(ctx, "Change the file")
+				model = claude.Model()
+			}
 			if test.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
 					t.Fatalf("error = %v, want %q", err, test.wantErr)
+				}
+				if test.sentinel != nil && !errors.Is(err, test.sentinel) {
+					t.Fatalf("error = %v, want sentinel %v", err, test.sentinel)
 				}
 			} else if err != nil || result != "finished" || model != "observed-provider-model" {
 				t.Fatalf("result = %q, model = %q, err = %v", result, model, err)

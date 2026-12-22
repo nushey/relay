@@ -12,8 +12,8 @@ func TestPlainHandoff(t *testing.T) {
 	h := &History{
 		Goals: []string{"first goal", "second goal", "third goal", "fourth goal"},
 		Jobs: []Job{
-			{ID: "J1", Harness: "a", Model: "one", State: "completed", Task: "write tests", Result: "all passed"},
-			{ID: "J2", Harness: "b", Model: "two", State: "failed", Task: "build"},
+			{ID: "J1", Harness: "a", Model: "one", State: StateCompleted, Task: "write tests", Result: "all passed"},
+			{ID: "J2", Harness: "b", Model: "two", State: StateFailed, Task: "build"},
 		},
 		Paused:    &Pause{Input: "implement", Job: "J2"},
 		Principal: &Pause{Input: "unsent"},

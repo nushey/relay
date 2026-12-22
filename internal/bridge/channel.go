@@ -22,6 +22,15 @@ type Channel struct {
 	Secret   string
 }
 
+type delegateRequest struct {
+	Role      string `json:"role,omitempty"`
+	Automatic bool   `json:"automatic,omitempty"`
+	Harness   string `json:"harness,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Task      string `json:"task"`
+	Context   string `json:"context,omitempty"`
+}
+
 type query struct {
 	ID string `json:"id"`
 }
@@ -57,7 +66,7 @@ func public(j session.Job, secret string) delegation {
 	if j.Error != "" {
 		result = ""
 	}
-	return delegation{j.ID, j.Harness, j.Model, j.Observed, j.State, result, denied}
+	return delegation{j.ID, j.Harness, j.Model, j.Observed, string(j.State), result, denied}
 }
 
 func Listen(c *session.Coordinator) (Channel, func() error, error) {
@@ -79,10 +88,17 @@ func Listen(c *session.Coordinator) (Channel, func() error, error) {
 		case "/list_models":
 			response = catalog{Models: c.Models()}
 		case "/delegate":
-			var req session.Request
+			var req delegateRequest
 			if err = decoder.Decode(&req); err == nil {
 				var job session.Job
-				job, err = c.Delegate(req)
+				job, err = c.Delegate(session.Request{
+					Role:      req.Role,
+					Automatic: req.Automatic,
+					Harness:   req.Harness,
+					Model:     req.Model,
+					Task:      req.Task,
+					Context:   req.Context,
+				})
 				response = public(job, channel.Secret)
 			}
 		case "/agent_status", "/agent_result":

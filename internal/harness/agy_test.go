@@ -60,8 +60,9 @@ func TestAgyACP(t *testing.T) {
 				return
 			}
 			if mode == "authentication" {
-				var rpcErr *AgyError
-				if !errors.As(err, &rpcErr) || rpcErr.Code != -32000 {
+				var hErr *Error
+				var rpcErr *acpRPCError
+				if !errors.Is(err, ErrAuth) || !errors.As(err, &hErr) || hErr.Harness != "agy" || hErr.Kind != KindAuth || !errors.As(err, &rpcErr) || rpcErr.code != -32000 {
 					t.Fatalf("expected authentication error, got %v", err)
 				}
 				return
@@ -81,8 +82,8 @@ func TestAgyACP(t *testing.T) {
 				return
 			}
 			if mode == "quota" {
-				var rpcErr *AgyError
-				if !errors.As(err, &rpcErr) || !rpcErr.Quota || agy.ID() != "native-session" || got != "partial [redacted]" {
+				var hErr *Error
+				if !errors.Is(err, ErrQuota) || !Quota(err) || !errors.As(err, &hErr) || hErr.Harness != "agy" || hErr.Kind != KindQuota || agy.ID() != "native-session" || got != "partial [redacted]" {
 					t.Fatalf("expected quota error with session ID and partial text, got %q, %v, %q", got, err, agy.ID())
 				}
 				return
@@ -212,12 +213,16 @@ func TestAgyProcess(t *testing.T) {
 		sessionID = ""
 	}
 	selected, _ := strings.CutPrefix(mode, "mode:")
-	if selected == "default" || selected == "auto" {
+	if selected == "default" || selected == "auto" || selected == "reject-set" {
 		sessionID += `"modes":{"currentModeId":"plan","availableModes":[{"id":"default"},{"id":"auto"}]},`
 	}
 	reply(session, `{`+sessionID+`"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"default","options":[{"value":"default"},{"group":"favorites","options":[{"value":"chosen"}]}]}]}`)
-	if selected == "default" || selected == "auto" {
+	if selected == "default" || selected == "auto" || selected == "reject-set" {
 		change := read("session/set_mode")
+		if selected == "reject-set" {
+			send(map[string]any{"id": change.ID, "error": map[string]any{"code": -32602, "message": "mode denied"}})
+			os.Exit(0)
+		}
 		if string(change.Params) != `{"modeId":"`+selected+`","sessionId":"native-session"}` {
 			t.Fatalf("unexpected mode request: %s", change.Params)
 		}
@@ -335,8 +340,11 @@ func TestAgyModes(t *testing.T) {
 			t.Fatalf("%s arguments = %q", mode, args)
 		}
 	}
-	if _, err := start("worker", ModeAuto); err == nil || !strings.Contains(err.Error(), "did not apply the auto mode") || !strings.Contains(err.Error(), "/mode ask") {
+	if _, err := start("worker", ModeAuto); !errors.Is(err, ErrModeRejected) || !strings.Contains(err.Error(), "did not apply the auto mode") || !strings.Contains(err.Error(), "/mode ask") {
 		t.Fatalf("unavailable mode error = %v", err)
+	}
+	if _, err := start("mode:reject-set", ModeAuto); !errors.Is(err, ErrModeRejected) || !strings.Contains(err.Error(), "mode denied") {
+		t.Fatalf("rejected set_mode error = %v", err)
 	}
 
 	var out strings.Builder

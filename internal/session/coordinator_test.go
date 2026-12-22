@@ -144,7 +144,7 @@ func TestChainOfThreeDelegations(t *testing.T) {
 		return "result " + ids[len(ids)-1], job.Model, nil
 	}
 	var shown []string
-	answer, err := c.Chat(t.Context(), "go", turn, worker, func(j Job) { shown = append(shown, j.ID+":"+j.State) })
+	answer, err := c.Chat(t.Context(), "go", turn, worker, func(j Job) { shown = append(shown, j.ID+":"+string(j.State)) })
 	if err != nil || answer != "summary" || turns != 4 || len(ids) != 3 || ids[0] == ids[1] || ids[1] == ids[2] {
 		t.Fatal(answer, err, turns, ids)
 	}
@@ -206,7 +206,7 @@ func TestCancellationStopsChain(t *testing.T) {
 		return "ok", job.Model, nil
 	}
 	var last Job
-	if _, err := c.Chat(ctx, "go", turn, worker, func(j Job) { last = j }); !errors.Is(err, context.Canceled) || turns != 2 || runs != 1 || last.State != "cancelled" {
+	if _, err := c.Chat(ctx, "go", turn, worker, func(j Job) { last = j }); !errors.Is(err, context.Canceled) || turns != 2 || runs != 1 || last.State != StateCancelled {
 		t.Fatal(err, turns, runs, last)
 	}
 }
@@ -232,7 +232,7 @@ func TestCancelledDelegationDoesNotRestartOrchestrator(t *testing.T) {
 	if _, err := c.Chat(ctx, "go", turn, worker, func(j Job) { last = j }); !errors.Is(err, context.Canceled) || turns != 1 {
 		t.Fatal(err, turns)
 	}
-	if last.State != "cancelled" || last.Result != "partial" || last.Error != "" {
+	if last.State != StateCancelled || last.Result != "partial" || last.Error != "" {
 		t.Fatalf("job = %+v", last)
 	}
 	if answer, err := c.Chat(t.Context(), "continue", turn, worker, func(Job) {}); err != nil || answer != "next" {
@@ -307,7 +307,7 @@ func TestPlainResultReturnedWithoutSentinels(t *testing.T) {
 		t.Fatal(answer, err)
 	}
 	job, err := c.Lookup(id)
-	if err != nil || job.State != "completed" || job.Result != "RELAY_QUESTION: which file?" {
+	if err != nil || job.State != StateCompleted || job.Result != "RELAY_QUESTION: which file?" {
 		t.Fatal(job, err)
 	}
 }
@@ -384,7 +384,7 @@ func TestPrincipalQuotaOnReturnTurn(t *testing.T) {
 	if inputs[2] != "HANDOFF\n\n"+inputs[1] || strings.Contains(inputs[3], "HANDOFF") || c.Principal != nil {
 		t.Fatal("completed delegation was not returned once with the handoff", inputs)
 	}
-	if job, _ := c.Lookup(id); job.State != "completed" || job.Result != "result step" {
+	if job, _ := c.Lookup(id); job.State != StateCompleted || job.Result != "result step" {
 		t.Fatal(job)
 	}
 }

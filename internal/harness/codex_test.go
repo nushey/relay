@@ -128,7 +128,8 @@ func TestCodexAppServer(t *testing.T) {
 				t.Fatalf("native default model = %q", c.Model())
 			}
 			text, err := c.Turn(t.Context(), "delegate")
-			if !errors.Is(err, ErrCodexQuota) || !Quota(err) || !strings.Contains(err.Error(), "usage exhausted") || text != "partial work" {
+			var hErr *Error
+			if !errors.Is(err, ErrQuota) || !errors.As(err, &hErr) || hErr.Harness != "codex" || hErr.Kind != KindQuota || !Quota(err) || !strings.Contains(err.Error(), "usage exhausted") || text != "partial work" {
 				t.Fatalf("quota turn = %q, %v", text, err)
 			}
 			if c.ID() != "thread-1" {

@@ -60,9 +60,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 	}
 	defer release()
 	a := app{ask: ask, ui: ui, repo: repoName(ctx), store: store}
-	if a.options.Mode = harness.Mode(store.Mode()); !a.options.Mode.Valid() {
-		a.options.Mode = harness.ModeAsk
-	}
+	a.options.Mode = a.loadMode()
 	a.updateStatus()
 	if len(os.Args) > 2 {
 		return errors.New("usage: relay [resume | CLI/model]")
@@ -87,15 +85,15 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 			if model == "" {
 				model = h.Observed
 			}
-			a.system(fmt.Sprintf("%d  %s · %s/%s · %d messages", i+1, h.Updated.Local().Format("2006-01-02 15:04"), h.Harness, model, len(h.Messages)))
+			a.system(fmt.Sprintf("%d  %s · %s/%s · %d messages", i+1, h.Updated.Local().Format("2006-01-02 15:04"), h.Harness, model, len(h.Entries)))
 		}
 		n, err := strconv.Atoi(strings.TrimSpace(ask(tui.Prompt{Kind: tui.Question, Text: "Session to resume: "})))
 		if err != nil || n < 1 || n > len(sessions) {
 			return errors.New("invalid session")
 		}
 		a.history = sessions[n-1]
-		for _, line := range a.history.Messages {
-			a.replay(line)
+		for _, entry := range a.history.Entries {
+			a.ui.Entry(tuiRole(entry.Role), entry.Title, entry.Text)
 		}
 		if count := markInterrupted(&a.history); count > 0 {
 			if err := store.Save(&a.history); err != nil {
@@ -137,7 +135,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 		}
 	}
 	if a.history.Harness == "" {
-		for _, name := range []string{"codex", "claude", "agy"} {
+		for _, name := range harness.DefaultOrder() {
 			if len(models[name]) > 0 {
 				a.history.Harness = name
 				break
@@ -260,24 +258,40 @@ func (a *app) diff(title, text string) {
 	a.ui.Entry(tui.RoleDiff, title, text)
 }
 
-func (a *app) replay(line string) {
-	switch {
-	case strings.HasPrefix(line, "> "):
-		a.ui.Entry(tui.RoleUser, "", strings.TrimPrefix(line, "> "))
-	case strings.HasPrefix(line, "["):
-		a.ui.Entry(tui.RoleSubagent, "", line)
-	case strings.HasPrefix(line, "Orchestrator · "), strings.HasPrefix(line, "Switched to "), line == turnCancelled:
-		a.system(line)
+func (a *app) loadMode() harness.Mode {
+	saved, err := a.store.Mode()
+	if err != nil {
+		a.fail("Warning: could not read saved mode; using ask: " + err.Error())
+		return harness.ModeAsk
+	}
+	if mode := harness.Mode(saved); mode.Valid() {
+		return mode
+	}
+	return harness.ModeAsk
+}
+
+func tuiRole(role session.Role) tui.Role {
+	switch role {
+	case session.RoleUser:
+		return tui.RoleUser
+	case session.RoleOrchestrator:
+		return tui.RoleOrchestrator
+	case session.RoleSubagent:
+		return tui.RoleSubagent
+	case session.RoleError:
+		return tui.RoleError
+	case session.RoleDiff:
+		return tui.RoleDiff
 	default:
-		a.ui.Entry(tui.RoleOrchestrator, a.activeTarget(), line)
+		return tui.RoleSystem
 	}
 }
 
 func markInterrupted(h *session.History) int {
 	count := 0
 	for i := range h.Jobs {
-		if h.Jobs[i].State == "running" {
-			h.Jobs[i].State = "interrupted"
+		if h.Jobs[i].State == session.StateRunning {
+			h.Jobs[i].State = session.StateInterrupted
 			count++
 		}
 	}
@@ -572,7 +586,7 @@ func distance(a, b string) int {
 
 func jobLabel(j session.Job) string {
 	label := fmt.Sprintf("[%s] %s/%s · %s", j.ID, j.Harness, j.Model, j.State)
-	if j.State != "running" {
+	if j.State != session.StateRunning {
 		if j.Observed == "" {
 			return label + " · unverified model"
 		}
@@ -582,17 +596,17 @@ func jobLabel(j session.Job) string {
 }
 
 func (a *app) systemMessage(line string) {
-	a.history.Messages = append(a.history.Messages, line)
+	a.history.Entries = append(a.history.Entries, session.Entry{Role: session.RoleSystem, Text: line})
 	a.system(line)
 }
 
 func (a *app) errorMessage(line string) {
-	a.history.Messages = append(a.history.Messages, line)
+	a.history.Entries = append(a.history.Entries, session.Entry{Role: session.RoleError, Text: line})
 	a.fail(line)
 }
 
 func (a *app) replyMessage(line string) {
-	a.history.Messages = append(a.history.Messages, line)
+	a.history.Entries = append(a.history.Entries, session.Entry{Role: session.RoleOrchestrator, Title: a.activeTarget(), Text: line})
 	a.ui.Entry(tui.RoleOrchestrator, a.activeTarget(), line)
 }
 
@@ -632,7 +646,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 	if !resume && cmd != "/retry" {
 		a.history.Goals = append(a.history.Goals, text)
 	}
-	a.history.Messages = append(a.history.Messages, "> "+text)
+	a.history.Entries = append(a.history.Entries, session.Entry{Role: session.RoleUser, Text: text})
 	baseHead, headErr := changes.Head(ctx)
 	if err := a.save(); err != nil {
 		return err
@@ -655,16 +669,13 @@ func (a *app) chat(ctx context.Context, text string) error {
 			return
 		}
 		a.record(j)
-		if j.State != "running" {
+		if j.State != session.StateRunning {
 			if persistErr = a.save(); persistErr != nil {
 				return
 			}
 		}
 		label := jobLabel(j)
-		a.history.Messages = append(a.history.Messages, label)
-		if j.Result != "" {
-			a.history.Messages = append(a.history.Messages, j.Result)
-		}
+		a.history.Entries = append(a.history.Entries, session.Entry{Role: session.RoleSubagent, Title: label, Text: j.Result})
 		a.ui.Entry(tui.RoleSubagent, label, j.Result)
 		if j.Error != "" {
 			a.errorMessage(j.Error)
@@ -858,39 +869,7 @@ func inProject(paths []string) bool {
 	if err != nil || root == "" {
 		root, err = os.Getwd()
 	}
-	if err == nil {
-		root, err = filepath.EvalSymlinks(root)
-	}
-	return err == nil && !slices.ContainsFunc(paths, func(path string) bool { return !inside(root, path) })
-}
-
-func inside(root, path string) bool {
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return false
-	}
-	missing := ""
-	for {
-		resolved, err := filepath.EvalSymlinks(path)
-		if err == nil {
-			path = filepath.Join(resolved, missing)
-			break
-		}
-		if _, linkErr := os.Lstat(path); linkErr == nil || !errors.Is(err, os.ErrNotExist) || filepath.Dir(path) == path {
-			return false
-		}
-		path, missing = filepath.Dir(path), filepath.Join(filepath.Base(path), missing)
-	}
-	relative, err := filepath.Rel(root, path)
-	if err != nil || !filepath.IsLocal(relative) {
-		return false
-	}
-	for ; relative != "."; relative = filepath.Dir(relative) {
-		if info, err := os.Lstat(filepath.Join(root, relative)); err == nil && info.Mode()&os.ModeIrregular != 0 {
-			return false
-		}
-	}
-	return true
+	return err == nil && !slices.ContainsFunc(paths, func(path string) bool { return !changes.Contains(root, path) })
 }
 
 func (a *app) questions(questions []harness.Question) (map[string][]string, bool) {

@@ -47,6 +47,10 @@ func Head(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return headAt(ctx, root)
+}
+
+func headAt(ctx context.Context, root string) (string, error) {
 	out, err := git(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD")
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
@@ -60,6 +64,10 @@ func Status(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return statusAt(ctx, root)
+}
+
+func statusAt(ctx context.Context, root string) (string, error) {
 	out, err := git(ctx, root, "status", "--short")
 	if err != nil {
 		return "", err
@@ -67,24 +75,63 @@ func Status(ctx context.Context) (string, error) {
 	return strings.TrimRight(out, "\r\n"), nil
 }
 
+// Contains reports whether path resolves within root; relative paths resolve against cwd.
+func Contains(root, path string) bool {
+	if path == "" {
+		return false
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	rootResolved, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil {
+		return false
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	missing := ""
+	for {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			path = filepath.Join(resolved, missing)
+			break
+		}
+		if _, linkErr := os.Lstat(path); linkErr == nil || !errors.Is(err, os.ErrNotExist) || filepath.Dir(path) == path {
+			return false
+		}
+		path, missing = filepath.Dir(path), filepath.Join(filepath.Base(path), missing)
+	}
+	relative, err := filepath.Rel(rootResolved, path)
+	if err != nil || !filepath.IsLocal(relative) {
+		return false
+	}
+	for ; relative != "."; relative = filepath.Dir(relative) {
+		if info, err := os.Lstat(filepath.Join(rootResolved, relative)); err == nil && info.Mode()&os.ModeIrregular != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func DiffFrom(ctx context.Context, baseHead string) (string, error) {
 	root, err := Root(ctx)
 	if err != nil {
 		return "", err
 	}
-	status, err := git(ctx, root, "status", "--short")
+	status, err := statusAt(ctx, root)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
-	section(&b, "Status", strings.TrimRight(status, "\r\n"))
+	section(&b, "Status", status)
 
-	headOut, headErr := git(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD")
-	var exit *exec.ExitError
-	if headErr != nil && (!errors.As(headErr, &exit) || exit.ExitCode() != 1) {
-		return "", headErr
+	head, err := headAt(ctx, root)
+	if err != nil {
+		return "", err
 	}
-	head := strings.TrimSpace(headOut)
 
 	if baseHead != "" && head != "" && head != baseHead {
 		log, err := git(ctx, root, "log", "--oneline", baseHead+"..HEAD")
