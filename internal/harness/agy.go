@@ -18,11 +18,12 @@ import (
 
 type Agy struct {
 	*process[acpFrame]
-	approve func(string) bool
-	id      string
-	model   atomic.Value
-	nextID  int
-	models  []string
+	approve  func(string) bool
+	id       string
+	model    atomic.Value
+	nextID   int
+	models   []string
+	progress tracker
 }
 
 type AgyError struct {
@@ -115,7 +116,7 @@ func startAgy(ctx context.Context, command func(context.Context, string, ...stri
 	if err != nil {
 		return nil, err
 	}
-	a := &Agy{process: p, approve: options.Approve}
+	a := &Agy{process: p, approve: options.Approve, progress: tracker{report: options.Progress, secret: options.Secret}}
 	a.model.Store("")
 	setupCtx, done := context.WithTimeout(ctx, time.Minute)
 	defer done()
@@ -303,6 +304,9 @@ func (a *Agy) update(data json.RawMessage, answer *strings.Builder) error {
 			acpModelState
 			Kind    string          `json:"sessionUpdate"`
 			Content json.RawMessage `json:"content"`
+			CallID  string          `json:"toolCallId"`
+			Title   string          `json:"title"`
+			Status  string          `json:"status"`
 		} `json:"update"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
@@ -312,6 +316,12 @@ func (a *Agy) update(data json.RawMessage, answer *strings.Builder) error {
 		return nil
 	}
 	switch event.Update.Kind {
+	case "tool_call":
+		a.progress.start(event.Update.CallID, event.Update.Title)
+	case "tool_call_update":
+		if event.Update.Status == "completed" || event.Update.Status == "failed" {
+			a.progress.finish(event.Update.CallID)
+		}
 	case "agent_message_chunk":
 		var content struct {
 			Type string `json:"type"`

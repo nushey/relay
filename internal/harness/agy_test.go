@@ -35,6 +35,7 @@ func TestAgyACP(t *testing.T) {
 				resume = "missing-session"
 			}
 			requested := false
+			var progress []string
 			var agy *Agy
 			approve := func(prompt string) bool {
 				requested = true
@@ -49,7 +50,7 @@ func TestAgyACP(t *testing.T) {
 				}
 				return mode == "orchestrator" || mode == "always"
 			}
-			agy, err := startAgy(t.Context(), command, Options{Executable: executable, Endpoint: "localhost:8080", Secret: "sensitive", Approve: approve}, "chosen", resume)
+			agy, err := startAgy(t.Context(), command, Options{Executable: executable, Endpoint: "localhost:8080", Secret: "sensitive", Approve: approve, Progress: func(tool string) { progress = append(progress, tool) }}, "chosen", resume)
 			if mode == "missing" || mode == "unsupported" || mode == "mismatch" {
 				if !errors.Is(err, ErrSessionNotFound) {
 					t.Fatalf("expected missing session, got %v", err)
@@ -83,6 +84,9 @@ func TestAgyACP(t *testing.T) {
 					t.Fatalf("expected quota error with session ID and partial text, got %q, %v, %q", got, err, agy.ID())
 				}
 				return
+			}
+			if !reflect.DeepEqual(progress, []string{"go test [redacted]", ""}) {
+				t.Fatalf("progress = %q", progress)
 			}
 			if got != "hello world" || err != nil || !requested {
 				t.Fatalf("turn = %q, %v. Permission requested = %t", got, err, requested)
@@ -226,7 +230,8 @@ func TestAgyProcess(t *testing.T) {
 		os.Stderr.WriteString("key sensitive")
 		os.Exit(3)
 	}
-	send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call_update","content":[{"type":"content","content":{"type":"text","text":"tool output"}}]}}`)})
+	send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"go test sensitive","status":"in_progress"}}`)})
+	send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"tool output"}}]}}`)})
 	if mode == "quota" {
 		send(map[string]any{"method": "session/update", "params": map[string]any{
 			"sessionId": "native-session",

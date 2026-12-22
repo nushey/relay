@@ -34,6 +34,27 @@ type Options struct {
 	Approve                      func(string) bool
 	Ask                          func([]Question) (map[string][]string, bool)
 	Notify                       func(string)
+	Progress                     func(string)
+}
+
+type tracker struct {
+	report func(string)
+	secret string
+	id     string
+}
+
+func (t *tracker) start(id, label string) {
+	if t.report != nil {
+		t.id = id
+		t.report(redact(strings.Join(strings.Fields(label), " "), t.secret))
+	}
+}
+
+func (t *tracker) finish(id string) {
+	if t.id != "" && t.id == id {
+		t.id = ""
+		t.report("")
+	}
 }
 
 func (o Options) Open(ctx context.Context, name, model, resume string) (Agent, error) {

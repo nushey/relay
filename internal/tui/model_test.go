@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -262,5 +263,29 @@ func TestEscapeCancelsWork(t *testing.T) {
 	press()
 	if cancelled != 1 || strings.Contains(m.View().Content, "Cancel") {
 		t.Fatal(m.View().Content)
+	}
+}
+
+func TestWorkShowsAgentToolAndElapsedTime(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	cancel := func() {}
+	if _, cmd := m.Update(workMsg{Agent: "Orchestrator · claude/one", Cancel: cancel}); cmd == nil || !m.ticking {
+		t.Fatal("clock not started")
+	}
+	m.Update(tickMsg(m.started.Add(65 * time.Second)))
+	m.Update(workMsg{Agent: "Subagent · codex/two", Tool: "Command: go test ./... " + strings.Repeat("long ", 40), Cancel: cancel})
+	view := m.View().Content
+	for _, want := range []string{"Working 1m5s", "Subagent · codex/two · Command: go test ./..."} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q:\n%s", want, view)
+		}
+	}
+	m.Update(workMsg{})
+	if _, cmd := m.Update(tickMsg(time.Now())); cmd != nil || m.ticking {
+		t.Fatal("clock kept running without work")
+	}
+	m.Update(workMsg{Cancel: cancel})
+	if m.elapsed() != "0s" {
+		t.Fatal("clock not reset", m.elapsed())
 	}
 }

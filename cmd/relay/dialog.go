@@ -39,6 +39,7 @@ type app struct {
 	agent     harness.Agent
 	fresh     bool
 	turn      context.Context
+	work      tui.Work
 	options   harness.Options
 	principal func(context.Context, string, string, string) (harness.Agent, error)
 	subagent  func(context.Context, string, string, string) (harness.Agent, error)
@@ -145,7 +146,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 		return err
 	}
 	defer stop()
-	a.options = harness.Options{Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, Approve: a.approve, Ask: a.questions, Notify: a.system}
+	a.options = harness.Options{Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, Approve: a.approve, Ask: a.questions, Notify: a.system, Progress: a.progress}
 	if a.history.ID != "" && a.history.NativeID == "" {
 		a.system("No recoverable native session ID. History is loaded; use /model to start another thread.")
 	} else if err := a.open(ctx, a.history.Harness, a.history.Model, a.history.NativeID); err != nil {
@@ -304,6 +305,16 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 	a.system("Orchestrator · " + name + " · " + requested + " · " + evidence)
 	a.updateStatus()
 	return nil
+}
+
+func (a *app) working(agent string) {
+	a.work.Agent, a.work.Tool = agent, ""
+	a.ui.SetWork(a.work)
+}
+
+func (a *app) progress(tool string) {
+	a.work.Tool = tool
+	a.ui.SetWork(a.work)
 }
 
 func (a *app) cancelled() bool { return a.turn != nil && a.turn.Err() != nil }
@@ -581,8 +592,12 @@ func (a *app) chat(ctx context.Context, text string) error {
 	var cancel context.CancelFunc
 	a.turn, cancel = context.WithCancel(ctx)
 	defer cancel()
-	a.ui.SetWork(tui.Work{Cancel: cancel})
-	defer a.ui.SetWork(tui.Work{})
+	a.work.Cancel = cancel
+	a.working("Orchestrator · " + a.activeTarget())
+	defer func() {
+		a.work = tui.Work{}
+		a.ui.SetWork(a.work)
+	}()
 	work := func(_ context.Context, job session.Job, task string) (string, string, error) {
 		return a.worker(ctx, job, task)
 	}
@@ -623,6 +638,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 			}
 		}
 		a.fresh = false
+		a.working("Orchestrator · " + a.activeTarget())
 		text, err := a.agent.Turn(a.turn, input)
 		a.observe()
 		if text != "" {
@@ -698,9 +714,10 @@ func (a *app) worker(ctx context.Context, job session.Job, task string) (string,
 			}
 		}
 	}()
+	a.working(strings.TrimSuffix("Subagent · "+job.Harness+"/"+job.Model, "/"))
 	open := a.subagent
 	if open == nil {
-		open = harness.Options{Approve: a.approve, Ask: a.questions, Notify: a.system}.Open
+		open = harness.Options{Approve: a.approve, Ask: a.questions, Notify: a.system, Progress: a.progress}.Open
 	}
 	var worker harness.Agent
 	err := a.opening(ctx, func(ctx context.Context) error {

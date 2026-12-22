@@ -24,7 +24,8 @@ func TestCodexAppServer(t *testing.T) {
 		}
 	})
 	t.Run("preserves events received before start acknowledgement", func(t *testing.T) {
-		c, err := startCodexTest(t, "early", Options{})
+		var progress []string
+		c, err := startCodexTest(t, "early", Options{Progress: func(tool string) { progress = append(progress, tool) }})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -32,6 +33,9 @@ func TestCodexAppServer(t *testing.T) {
 		answer, err := c.Turn(t.Context(), "delegate")
 		if err != nil || answer != "immediate" {
 			t.Fatalf("early answer = %q, %v", answer, err)
+		}
+		if !reflect.DeepEqual(progress, []string{"Command: go vet [redacted]", ""}) {
+			t.Fatalf("progress = %q", progress)
 		}
 	})
 	t.Run("continues the same thread after approval", func(t *testing.T) {
@@ -379,6 +383,10 @@ func TestCodexProcess(t *testing.T) {
 		}
 		turnID := fmt.Sprintf("turn-%d", i)
 		if mode == "early" || mode == "resume" {
+			item := map[string]any{"type": "commandExecution", "id": "c1", "command": "pwsh -Command 'go vet bridge-secret'", "commandActions": []map[string]string{{"type": "unknown", "command": "go vet bridge-secret"}}}
+			notify("item/started", map[string]any{"threadId": "other-thread", "turnId": turnID, "item": item})
+			notify("item/started", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": item})
+			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": item})
 			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "immediate"}})
 			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
 			reply(start, map[string]any{"turn": map[string]string{"id": turnID}})

@@ -38,7 +38,8 @@ type claudeFrame struct {
 	StartupFailure  string                     `json:"startup_failure_reason"`
 	ModelUsage      map[string]json.RawMessage `json:"modelUsage"`
 	Message         struct {
-		Model string `json:"model"`
+		Model   string          `json:"model"`
+		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 	RateLimit struct {
 		Status string `json:"status"`
@@ -152,6 +153,44 @@ func claudeResumable(ctx context.Context, command claudeCommand, id string) erro
 func (f claudeFrame) missing() bool {
 	return f.StartupFailure == "resume_target_not_found" ||
 		(len(f.Errors) != 0 && strings.HasPrefix(f.Errors[0], "No conversation found with session ID"))
+}
+
+func (f claudeFrame) track(progress *tracker) {
+	var blocks []struct {
+		Type      string          `json:"type"`
+		ID        string          `json:"id"`
+		ToolUseID string          `json:"tool_use_id"`
+		Name      string          `json:"name"`
+		Input     json.RawMessage `json:"input"`
+	}
+	if json.Unmarshal(f.Message.Content, &blocks) != nil {
+		return
+	}
+	for _, block := range blocks {
+		switch block.Type {
+		case "tool_use":
+			progress.start(block.ID, claudeTool(block.Name, block.Input))
+		case "tool_result":
+			progress.finish(block.ToolUseID)
+		}
+	}
+}
+
+func claudeTool(name string, input json.RawMessage) string {
+	var fields struct {
+		Command  string `json:"command"`
+		File     string `json:"file_path"`
+		Notebook string `json:"notebook_path"`
+		Pattern  string `json:"pattern"`
+		Query    string `json:"query"`
+		URL      string `json:"url"`
+		Task     string `json:"description"`
+	}
+	_ = json.Unmarshal(input, &fields)
+	if detail := cmp.Or(fields.Command, fields.File, fields.Notebook, fields.Pattern, fields.Query, fields.URL, fields.Task); detail != "" {
+		return name + ": " + detail
+	}
+	return name
 }
 
 func (c *Claude) Close() {
@@ -331,6 +370,7 @@ func claudeTurn(ctx context.Context, command claudeCommand, args []string, expec
 			return err
 		}
 		var turnError string
+		progress := tracker{report: options.Progress, secret: options.Secret}
 		for {
 			var event claudeFrame
 			if err := out.Decode(&event); err != nil {
@@ -352,7 +392,10 @@ func claudeTurn(ctx context.Context, command claudeCommand, args []string, expec
 				if event.RateLimit.Status == "rejected" {
 					turnError = "rate_limit"
 				}
+			case "user":
+				event.track(&progress)
 			case "assistant":
+				event.track(&progress)
 				if event.ParentToolUseID != "" {
 					continue
 				}

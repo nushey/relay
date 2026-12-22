@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -561,7 +562,8 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 		return "continued", nil
 	}, nil)
 	var work tui.Work
-	a.ui = tui.UI{Work: func(w tui.Work) { work = w }}
+	var agents []string
+	a.ui = tui.UI{Work: func(w tui.Work) { work, agents = w, append(agents, w.Agent) }}
 	a.agent.(*fakeAgent).started = func() { work.Cancel() }
 	if err := a.chat(t.Context(), "first"); err != nil || count(a.history.Messages, turnCancelled) != 1 {
 		t.Fatal(err, a.history.Messages)
@@ -577,6 +579,9 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	}
 	if err := a.chat(t.Context(), "delegate"); err != nil {
 		t.Fatal(err)
+	}
+	if want := []string{"Orchestrator · fake/m", "Subagent · fake/m", ""}; !reflect.DeepEqual(slices.Compact(agents)[4:], want) {
+		t.Fatalf("work shown for %q", agents)
 	}
 	job := a.history.Jobs[0]
 	if job.State != "cancelled" || job.Native != "worker" || a.history.Diffs[job.ID] != "No changes." || count(a.history.Messages, "queued") != 1 || count(a.history.Messages, turnCancelled) != 2 {

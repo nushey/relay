@@ -21,6 +21,7 @@ type Codex struct {
 	model    string
 	nextID   int
 	early    []codexMessage
+	progress tracker
 }
 
 type codexMessage struct {
@@ -70,7 +71,7 @@ func startCodex(ctx context.Context, command func(context.Context, string, ...st
 	if err != nil {
 		return nil, err
 	}
-	c := &Codex{process: p, options: options}
+	c := &Codex{process: p, options: options, progress: tracker{report: options.Progress, secret: options.Secret}}
 	if err := c.initialize(ctx); err != nil {
 		c.Close()
 		if strings.Contains(p.stderr.String(), "failed to initialize sqlite state runtime") {
@@ -353,12 +354,71 @@ func (c *Codex) receive(ctx context.Context) (codexMessage, error) {
 		if err != nil {
 			return message, err
 		}
+		c.track(message)
 		if len(message.ID) == 0 || message.Method == "" {
 			return message, nil
 		}
 		if err := c.answerRequest(message); err != nil {
 			return message, err
 		}
+	}
+}
+
+type codexItem struct {
+	ID      string `json:"id"`
+	Type    string `json:"type"`
+	Command string `json:"command"`
+	Actions []struct {
+		Command string `json:"command"`
+	} `json:"commandActions"`
+	Changes []struct {
+		Path string `json:"path"`
+	} `json:"changes"`
+	Server string `json:"server"`
+	Tool   string `json:"tool"`
+	Query  string `json:"query"`
+}
+
+func (i codexItem) command() string {
+	if len(i.Actions) == 1 && i.Actions[0].Command != "" {
+		return i.Actions[0].Command
+	}
+	return i.Command
+}
+
+func (i codexItem) paths() []string {
+	paths := make([]string, len(i.Changes))
+	for n, change := range i.Changes {
+		paths[n] = change.Path
+	}
+	return paths
+}
+
+func (c *Codex) track(message codexMessage) {
+	if message.Method != "item/started" && message.Method != "item/completed" {
+		return
+	}
+	var event struct {
+		ThreadID string    `json:"threadId"`
+		Item     codexItem `json:"item"`
+	}
+	if json.Unmarshal(message.Params, &event) != nil || event.ThreadID != c.threadID {
+		return
+	}
+	item := event.Item
+	if message.Method == "item/completed" {
+		c.progress.finish(item.ID)
+		return
+	}
+	switch item.Type {
+	case "commandExecution":
+		c.progress.start(item.ID, "Command: "+item.command())
+	case "fileChange":
+		c.progress.start(item.ID, "Edit: "+strings.Join(item.paths(), ", "))
+	case "mcpToolCall":
+		c.progress.start(item.ID, "MCP: "+item.Server+"/"+item.Tool)
+	case "webSearch":
+		c.progress.start(item.ID, "Web search: "+item.Query)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
@@ -13,6 +14,7 @@ type entryMsg Entry
 type statusMsg Status
 type modelsMsg []string
 type workMsg Work
+type tickMsg time.Time
 type finishedMsg struct{}
 type questionMsg struct {
 	prompt Prompt
@@ -58,6 +60,8 @@ type Status struct {
 }
 
 type Work struct {
+	Agent  string
+	Tool   string
 	Cancel func()
 }
 
@@ -141,6 +145,9 @@ type model struct {
 	models    []string
 	work      Work
 	stopping  bool
+	started   time.Time
+	now       time.Time
+	ticking   bool
 	picking   bool
 	filter    input
 	selection int
@@ -214,6 +221,14 @@ func (m *model) next() tea.Cmd {
 	}
 }
 
+func tick() tea.Cmd {
+	return tea.Tick(time.Second, func(now time.Time) tea.Msg { return tickMsg(now) })
+}
+
+func (m *model) elapsed() string {
+	return max(0, m.now.Sub(m.started)).Truncate(time.Second).String()
+}
+
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -243,9 +258,23 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.selection = max(0, min(m.selection, len(m.matches())-1))
 		return m, m.next()
 	case workMsg:
-		m.work = Work(msg)
+		if m.work.Cancel == nil {
+			m.started = time.Now()
+			m.now = m.started
+		}
+		m.work = Work{Agent: safeText(msg.Agent), Tool: safeText(msg.Tool), Cancel: msg.Cancel}
 		m.stopping = m.stopping && m.work.Cancel != nil
+		if m.work.Cancel != nil && !m.ticking {
+			m.ticking = true
+			return m, tea.Batch(m.next(), tick())
+		}
 		return m, m.next()
+	case tickMsg:
+		m.now = time.Time(msg)
+		m.ticking = m.work.Cancel != nil
+		if m.ticking {
+			return m, tick()
+		}
 	case questionMsg:
 		msg.prompt.Text = safeText(msg.prompt.Text)
 		m.questions = append(m.questions, msg)

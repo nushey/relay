@@ -96,6 +96,8 @@ func TestClaudeProcess(t *testing.T) {
 	case "orchestrator", "failed-turn":
 		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"model":"configured-only"}`+"\n", session)
 		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model"}}`)
+		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test\n./... test-secret"}}]}}`)
+		fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`)
 		if scenario == "failed-turn" {
 			fmt.Printf(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"provider diagnostic","session_id":%q}`+"\n", session)
 		} else {
@@ -346,7 +348,9 @@ func TestClaudeSession(t *testing.T) {
 		}
 		return fake(ctx, executable, args...)
 	}
-	claude, err := startClaude(ctx, command, Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret"}, "requested-model", "")
+	var progress []string
+	report := func(tool string) { progress = append(progress, tool) }
+	claude, err := startClaude(ctx, command, Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret", Progress: report}, "requested-model", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,6 +361,9 @@ func TestClaudeSession(t *testing.T) {
 		if err != nil || answer != "finished" || claude.Model() != "observed-provider-model" || claude.ID() != id {
 			t.Fatalf("turn %q returned %q, %q, %q, %v", input, answer, claude.Model(), claude.ID(), err)
 		}
+	}
+	if want := []string{"Bash: go test ./... [redacted]", "", "Bash: go test ./... [redacted]", ""}; !reflect.DeepEqual(progress, want) {
+		t.Fatalf("progress = %q", progress)
 	}
 	claude.Close()
 	if _, err := claude.Turn(ctx, "after close"); !errors.Is(err, context.Canceled) {

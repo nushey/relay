@@ -144,6 +144,9 @@ func (m *model) statusBadge() (string, string) {
 		return "● Ready", styleBrand.Render("● Ready")
 	case m.stopping:
 		return "◌ Cancelling…", styleAmberBold.Render("◌ Cancelling…")
+	case m.work.Cancel != nil:
+		text := "◌ Working " + m.elapsed()
+		return text, styleOrchLabel.Render(text)
 	default:
 		return "◌ Working…", styleOrchLabel.Render("◌ Working…")
 	}
@@ -254,6 +257,17 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 		promptStyle := styleDim
 		if m.cancellable() {
 			hints = "Esc Cancel turn · " + hints
+		}
+		if m.work.Cancel != nil {
+			title = m.work.Agent
+			if m.work.Tool != "" {
+				title += " · " + m.work.Tool
+			}
+			if framed {
+				title = clip(title, max(1, width-6))
+			} else {
+				hints = title + " · " + hints
+			}
 		}
 		if m.chat() {
 			hints = "F2 Model · /help Commands · PgUp/PgDn Scroll · Ctrl+C Quit"
