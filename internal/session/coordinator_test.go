@@ -413,3 +413,22 @@ func TestPrincipalQuotaOnReturnTurn(t *testing.T) {
 		t.Fatal(job)
 	}
 }
+
+func TestFailedTurnKeepsHandoff(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	c.Handoff = "HANDOFF"
+	var inputs []string
+	fail := errors.New("boom")
+	turn := func(_ context.Context, text string) (string, error) {
+		inputs = append(inputs, text)
+		return "", fail
+	}
+	worker := func(context.Context, Job, string) (string, string, error) { return "", "", nil }
+	if _, err := c.Chat(t.Context(), "go", turn, worker, func(Job) {}); !errors.Is(err, fail) || c.Handoff != "HANDOFF" {
+		t.Fatal(err, c.Handoff)
+	}
+	fail = nil
+	if _, err := c.Chat(t.Context(), "again", turn, worker, func(Job) {}); err != nil || inputs[1] != "HANDOFF\n\nagain" || c.Handoff != "" {
+		t.Fatal(err, inputs, c.Handoff)
+	}
+}

@@ -2,16 +2,41 @@ package session
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
+const (
+	messageLimit = 240
+	replyHead    = 200
+	replyTail    = 400
+	statusLimit  = 10
+)
+
+type exchange struct {
+	message string
+	replies []string
+}
+
 func Handoff(h *History, gitStatus string) string {
 	var lines []string
-	if len(h.Goals) > 0 {
-		start := max(0, len(h.Goals)-3)
-		lines = append(lines, "Recent goal:")
-		for _, g := range h.Goals[start:] {
-			lines = append(lines, "- "+snippet(g, 240))
+	if h.Paused != nil {
+		lines = append(lines, "Pending: a subagent paused on quota is waiting for retry.")
+	}
+	if h.Principal != nil {
+		lines = append(lines, "Pending: the previous orchestrator turn paused on quota; Relay sends its pending input next.")
+	}
+	recent := recentExchanges(h.Entries, 3)
+	if len(h.Goals) > 0 && !slices.ContainsFunc(recent, func(e exchange) bool { return e.message == h.Goals[0] }) {
+		lines = append(lines, "First request:", "- "+snippet(h.Goals[0], messageLimit))
+	}
+	if len(recent) > 0 {
+		lines = append(lines, "Recent exchanges:")
+		for _, e := range recent {
+			lines = append(lines, "- User: "+snippet(e.message, messageLimit))
+			if reply := headTail(strings.Join(e.replies, " "), replyHead, replyTail); reply != "" {
+				lines = append(lines, "  Orchestrator: "+reply)
+			}
 		}
 	}
 	if len(h.Jobs) > 0 {
@@ -28,23 +53,43 @@ func Handoff(h *History, gitStatus string) string {
 			lines = append(lines, entry)
 		}
 	}
-	if status := strings.TrimSpace(gitStatus); status != "" {
+	if status := strings.TrimRight(gitStatus, " \r\n"); status != "" {
+		files := strings.Split(status, "\n")
 		lines = append(lines, "Git status:")
-		lines = append(lines, strings.Split(status, "\n")...)
-	}
-	if h.Paused != nil {
-		lines = append(lines, "Pending: a subagent paused on quota is waiting for retry.")
-	}
-	if h.Principal != nil {
-		lines = append(lines, "Pending: the previous orchestrator turn paused on quota; Relay sends its pending input next.")
+		lines = append(lines, files[:min(len(files), statusLimit)]...)
+		if len(files) > statusLimit {
+			lines = append(lines, fmt.Sprintf("+%d more", len(files)-statusLimit))
+		}
 	}
 	if len(lines) == 0 {
 		return ""
 	}
-	if len(lines) > 25 {
-		lines = lines[:25]
-	}
 	return "Relay handoff from a previous thread:\n" + strings.Join(lines, "\n")
+}
+
+func recentExchanges(entries []Entry, limit int) []exchange {
+	var list []exchange
+	for _, entry := range entries {
+		switch entry.Role {
+		case RoleUser:
+			if command, _, _ := strings.Cut(entry.Text, " "); command != "/model" && command != "/retry" {
+				list = append(list, exchange{message: entry.Text})
+			}
+		case RoleOrchestrator:
+			if len(list) > 0 {
+				list[len(list)-1].replies = append(list[len(list)-1].replies, entry.Text)
+			}
+		}
+	}
+	return list[max(0, len(list)-limit):]
+}
+
+func headTail(text string, head, tail int) string {
+	runes := []rune(strings.Join(strings.Fields(text), " "))
+	if len(runes) <= head+tail {
+		return string(runes)
+	}
+	return string(runes[:head]) + "…" + string(runes[len(runes)-tail:])
 }
 
 func snippet(text string, limit int) string {
