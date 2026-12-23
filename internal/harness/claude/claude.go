@@ -19,30 +19,30 @@ import (
 	"github.com/nushey/relay/internal/harness/process"
 )
 
-type claudeCommand func(context.Context, string, ...string) *exec.Cmd
+type launcher func(context.Context, string, ...string) *exec.Cmd
 
 type Provider struct{}
 
 func (Provider) Name() string { return "claude" }
 
 func (Provider) Open(ctx context.Context, options harness.Options, model, resume string) (harness.Agent, error) {
-	return startClaude(ctx, exec.CommandContext, options, model, resume)
+	return open(ctx, exec.CommandContext, options, model, resume)
 }
 
 func (Provider) Discover(ctx context.Context) (harness.Models, error) {
-	return claudeModels(ctx, exec.CommandContext)
+	return discover(ctx, exec.CommandContext)
 }
 
 func (Provider) Usage(ctx context.Context) harness.ProviderUsage {
-	return claudeUsage(ctx, exec.CommandContext)
+	return usage(ctx, exec.CommandContext)
 }
 
-type claudeModel struct {
+type modelEntry struct {
 	Value    string `json:"value"`
 	Resolved string `json:"resolvedModel"`
 }
 
-type claudeFrame struct {
+type frame struct {
 	Type            string                     `json:"type"`
 	Subtype         string                     `json:"subtype"`
 	PermissionMode  string                     `json:"permissionMode"`
@@ -66,25 +66,25 @@ type claudeFrame struct {
 	} `json:"rate_limit_info"`
 }
 
-type claudeControlResponse struct {
+type controlResponse struct {
 	RequestID string          `json:"request_id"`
 	Subtype   string          `json:"subtype"`
 	Error     string          `json:"error"`
 	Response  json.RawMessage `json:"response"`
 }
 
-type claudeActiveTurn struct {
+type activeTurn struct {
 	writeMu     sync.Mutex
 	closed      bool
 	in          *json.Encoder
 	launchedAsk bool
 	nextReqID   atomic.Int64
 	pendingMu   sync.Mutex
-	pending     map[string]chan claudeControlResponse
+	pending     map[string]chan controlResponse
 	done        chan struct{}
 }
 
-func (a *claudeActiveTurn) write(msg any) error {
+func (a *activeTurn) write(msg any) error {
 	a.writeMu.Lock()
 	defer a.writeMu.Unlock()
 	if a.closed {
@@ -93,7 +93,7 @@ func (a *claudeActiveTurn) write(msg any) error {
 	return a.in.Encode(msg)
 }
 
-func (a *claudeActiveTurn) close() {
+func (a *activeTurn) close() {
 	a.writeMu.Lock()
 	a.closed = true
 	a.writeMu.Unlock()
@@ -106,7 +106,7 @@ func (a *claudeActiveTurn) close() {
 	close(a.done)
 }
 
-func (a *claudeActiveTurn) deliver(resp claudeControlResponse) {
+func (a *activeTurn) deliver(resp controlResponse) {
 	a.pendingMu.Lock()
 	ch, ok := a.pending[resp.RequestID]
 	if ok {
@@ -119,10 +119,10 @@ func (a *claudeActiveTurn) deliver(resp claudeControlResponse) {
 	}
 }
 
-type Claude struct {
+type agent struct {
 	lifetime context.Context
 	cancel   context.CancelFunc
-	command  claudeCommand
+	command  launcher
 	options  harness.Options
 	server   string
 	config   []byte
@@ -135,17 +135,17 @@ type Claude struct {
 	id       string
 	observed string
 	mode     harness.Mode
-	active   *claudeActiveTurn
+	active   *activeTurn
 }
 
-var claudeEditTools = []string{"Edit", "MultiEdit", "Write", "NotebookEdit"}
+var editTools = []string{"Edit", "MultiEdit", "Write", "NotebookEdit"}
 
-const claudeAskRules = `{"permissions":{"ask":["Bash","PowerShell","Edit","Write","NotebookEdit"]}}`
+const askRules = `{"permissions":{"ask":["Bash","PowerShell","Edit","Write","NotebookEdit"]}}`
 
-func claudeModeArgs(mode harness.Mode) []string {
+func modeArgs(mode harness.Mode) []string {
 	switch mode {
 	case harness.ModeAsk:
-		return []string{"--permission-mode=manual", "--settings=" + claudeAskRules, "--allow-dangerously-skip-permissions"}
+		return []string{"--permission-mode=manual", "--settings=" + askRules, "--allow-dangerously-skip-permissions"}
 	case harness.ModeAuto:
 		return []string{"--permission-mode=auto", "--allow-dangerously-skip-permissions"}
 	case harness.ModeYolo:
@@ -154,7 +154,7 @@ func claudeModeArgs(mode harness.Mode) []string {
 	return []string{"--allow-dangerously-skip-permissions"}
 }
 
-func claudeModeApplied(mode harness.Mode, reported string) bool {
+func modeApplied(mode harness.Mode, reported string) bool {
 	switch mode {
 	case harness.ModeAsk:
 		return reported == "default" || reported == "manual"
@@ -166,7 +166,7 @@ func claudeModeApplied(mode harness.Mode, reported string) bool {
 	return true
 }
 
-func claudeReadOnlyTools(server string) []string {
+func readOnlyTools(server string) []string {
 	if server == "" {
 		return nil
 	}
@@ -177,8 +177,8 @@ func claudeReadOnlyTools(server string) []string {
 	}
 }
 
-func startClaude(ctx context.Context, command claudeCommand, options harness.Options, model, resume string) (*Claude, error) {
-	if err := claudeSubscription(ctx, command); err != nil {
+func open(ctx context.Context, command launcher, options harness.Options, model, resume string) (*agent, error) {
+	if err := checkSubscription(ctx, command); err != nil {
 		return nil, err
 	}
 	var server string
@@ -198,15 +198,15 @@ func startClaude(ctx context.Context, command claudeCommand, options harness.Opt
 	}
 	id := resume
 	if resume == "" {
-		id = claudeSessionID()
-	} else if err := claudeResumable(ctx, command, resume, options.WorkDir); err != nil {
+		id = newSessionID()
+	} else if err := checkResumable(ctx, command, resume, options.WorkDir); err != nil {
 		return nil, err
 	}
 	lifetime, cancel := context.WithCancel(ctx)
-	return &Claude{lifetime: lifetime, cancel: cancel, command: command, options: options, server: server, config: config, model: model, id: id, started: resume != "", mode: options.Mode}, nil
+	return &agent{lifetime: lifetime, cancel: cancel, command: command, options: options, server: server, config: config, model: model, id: id, started: resume != "", mode: options.Mode}, nil
 }
 
-func claudeSessionID() string {
+func newSessionID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	b[6] = b[6]&0x0f | 0x40
@@ -214,10 +214,10 @@ func claudeSessionID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-func claudeResumable(ctx context.Context, command claudeCommand, id, workDir string) error {
+func checkResumable(ctx context.Context, command launcher, id, workDir string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	return claudeStream(ctx, command, workDir, []string{"--no-session-persistence", "--resume=" + id}, nil, func(in *json.Encoder, out *json.Decoder) error {
+	return stream(ctx, command, workDir, []string{"--no-session-persistence", "--resume=" + id}, nil, func(in *json.Encoder, out *json.Decoder) error {
 		if err := in.Encode(map[string]any{
 			"type": "control_request", "request_id": "relay-init",
 			"request": map[string]string{"subtype": "initialize"},
@@ -225,7 +225,7 @@ func claudeResumable(ctx context.Context, command claudeCommand, id, workDir str
 			return err
 		}
 		for {
-			var event claudeFrame
+			var event frame
 			if err := out.Decode(&event); err != nil {
 				return err
 			}
@@ -234,7 +234,7 @@ func claudeResumable(ctx context.Context, command claudeCommand, id, workDir str
 			}
 			switch event.Type {
 			case "control_request":
-				if err := claudePermission(in, event, harness.Options{}, ""); err != nil {
+				if err := answerRequest(in, event, harness.Options{}, ""); err != nil {
 					return err
 				}
 			case "control_response":
@@ -249,12 +249,12 @@ func claudeResumable(ctx context.Context, command claudeCommand, id, workDir str
 	})
 }
 
-func (f claudeFrame) missing() bool {
+func (f frame) missing() bool {
 	return f.StartupFailure == "resume_target_not_found" ||
 		(len(f.Errors) != 0 && strings.HasPrefix(f.Errors[0], "No conversation found with session ID"))
 }
 
-func (f claudeFrame) track(progress *harness.Tracker) {
+func (f frame) track(progress *harness.Tracker) {
 	var blocks []struct {
 		Type      string          `json:"type"`
 		ID        string          `json:"id"`
@@ -268,14 +268,14 @@ func (f claudeFrame) track(progress *harness.Tracker) {
 	for _, block := range blocks {
 		switch block.Type {
 		case "tool_use":
-			progress.Start(block.ID, claudeTool(block.Name, block.Input))
+			progress.Start(block.ID, toolLabel(block.Name, block.Input))
 		case "tool_result":
 			progress.Finish(block.ToolUseID)
 		}
 	}
 }
 
-func claudeTool(name string, input json.RawMessage) string {
+func toolLabel(name string, input json.RawMessage) string {
 	var fields struct {
 		Command  string `json:"command"`
 		File     string `json:"file_path"`
@@ -292,27 +292,27 @@ func claudeTool(name string, input json.RawMessage) string {
 	return name
 }
 
-func (c *Claude) Close() {
+func (c *agent) Close() {
 	c.cancel()
 	c.turnMu.Lock()
 	defer c.turnMu.Unlock()
 }
 
-func (c *Claude) Alive() bool { return c.lifetime.Err() == nil }
+func (c *agent) Alive() bool { return c.lifetime.Err() == nil }
 
-func (c *Claude) Model() string {
+func (c *agent) Model() string {
 	c.stateMu.RLock()
 	defer c.stateMu.RUnlock()
 	return c.observed
 }
 
-func (c *Claude) ID() string {
+func (c *agent) ID() string {
 	c.stateMu.RLock()
 	defer c.stateMu.RUnlock()
 	return c.id
 }
 
-func (c *Claude) Turn(ctx context.Context, input string) (string, error) {
+func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 	c.turnMu.Lock()
 	defer c.turnMu.Unlock()
 	if err := c.lifetime.Err(); err != nil {
@@ -324,12 +324,12 @@ func (c *Claude) Turn(ctx context.Context, input string) (string, error) {
 	defer stop()
 
 	if c.unsure {
-		switch err := claudeResumable(ctx, c.command, c.ID(), c.options.WorkDir); {
+		switch err := checkResumable(ctx, c.command, c.ID(), c.options.WorkDir); {
 		case err == nil:
 			c.started = true
 		case errors.Is(err, harness.ErrSessionNotFound):
 			c.stateMu.Lock()
-			c.id = claudeSessionID()
+			c.id = newSessionID()
 			c.stateMu.Unlock()
 		default:
 			return "", err
@@ -341,9 +341,9 @@ func (c *Claude) Turn(ctx context.Context, input string) (string, error) {
 	c.stateMu.RLock()
 	opts.Mode = c.mode
 	c.stateMu.RUnlock()
-	args := claudeModeArgs(opts.Mode)
+	args := modeArgs(opts.Mode)
 	if opts.ReadOnly {
-		args = append(args, "--disallowedTools="+strings.Join(claudeEditTools, ","))
+		args = append(args, "--disallowedTools="+strings.Join(editTools, ","))
 	}
 	if c.model != "" {
 		args = append(args, "--model="+c.model)
@@ -365,12 +365,12 @@ func (c *Claude) Turn(ctx context.Context, input string) (string, error) {
 			return "", err
 		}
 		args = append(args, "--mcp-config", file.Name())
-		if allowed := claudeReadOnlyTools(c.server); len(allowed) != 0 {
+		if allowed := readOnlyTools(c.server); len(allowed) != 0 {
 			args = append(args, "--allowedTools="+strings.Join(allowed, ","))
 		}
 	}
 	launchedAsk := opts.Mode == harness.ModeAsk
-	text, model, reportedID, err := claudeTurnWith(ctx, c.command, args, id, input, opts, c.server, launchedAsk, func(active *claudeActiveTurn) {
+	text, model, reportedID, err := runTurn(ctx, c.command, args, id, input, opts, c.server, launchedAsk, func(active *activeTurn) {
 		c.stateMu.Lock()
 		c.active = active
 		c.stateMu.Unlock()
@@ -387,7 +387,7 @@ func (c *Claude) Turn(ctx context.Context, input string) (string, error) {
 	return text, err
 }
 
-func (c *Claude) SetMode(ctx context.Context, mode harness.Mode) error {
+func (c *agent) SetMode(ctx context.Context, mode harness.Mode) error {
 	if !mode.Valid() {
 		return mode.Rejected("claude", "Claude Code", "invalid mode")
 	}
@@ -406,7 +406,7 @@ func (c *Claude) SetMode(ctx context.Context, mode harness.Mode) error {
 		harness.ModeYolo: "bypassPermissions",
 	}[mode]
 	reqID := fmt.Sprintf("relay-mode-%d", active.nextReqID.Add(1))
-	ch := make(chan claudeControlResponse, 1)
+	ch := make(chan controlResponse, 1)
 	active.pendingMu.Lock()
 	select {
 	case <-active.done:
@@ -458,16 +458,16 @@ func (c *Claude) SetMode(ctx context.Context, mode harness.Mode) error {
 	}
 }
 
-func (c *Claude) Skills() []harness.Skill { return nil }
+func (c *agent) Skills() []harness.Skill { return nil }
 
-func claudeModels(ctx context.Context, command claudeCommand) (harness.Models, error) {
+func discover(ctx context.Context, command launcher) (harness.Models, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	if err := claudeSubscription(ctx, command); err != nil {
+	if err := checkSubscription(ctx, command); err != nil {
 		return harness.Models{}, err
 	}
 	var models harness.Models
-	err := claudeStream(ctx, command, "", []string{"--no-session-persistence"}, nil, func(in *json.Encoder, out *json.Decoder) error {
+	err := stream(ctx, command, "", []string{"--no-session-persistence"}, nil, func(in *json.Encoder, out *json.Decoder) error {
 		err := in.Encode(map[string]any{
 			"type": "control_request", "request_id": "relay-init",
 			"request": map[string]string{"subtype": "initialize"},
@@ -476,12 +476,12 @@ func claudeModels(ctx context.Context, command claudeCommand) (harness.Models, e
 			return err
 		}
 		for {
-			var event claudeFrame
+			var event frame
 			if err := out.Decode(&event); err != nil {
 				return err
 			}
 			if event.Type == "control_request" {
-				if err := claudePermission(in, event, harness.Options{}, ""); err != nil {
+				if err := answerRequest(in, event, harness.Options{}, ""); err != nil {
 					return err
 				}
 			}
@@ -492,7 +492,7 @@ func claudeModels(ctx context.Context, command claudeCommand) (harness.Models, e
 				RequestID string `json:"request_id"`
 				Subtype   string `json:"subtype"`
 				Response  struct {
-					Models   []claudeModel `json:"models"`
+					Models   []modelEntry `json:"models"`
 					Commands []struct {
 						Name            string `json:"name"`
 						Description     string `json:"description"`
@@ -546,13 +546,13 @@ func claudeModels(ctx context.Context, command claudeCommand) (harness.Models, e
 	return models, nil
 }
 
-func claudeUsage(ctx context.Context, command claudeCommand) harness.ProviderUsage {
+func usage(ctx context.Context, command launcher) harness.ProviderUsage {
 	u := harness.ProviderUsage{Provider: "claude"}
-	if err := claudeSubscription(ctx, command); err != nil {
+	if err := checkSubscription(ctx, command); err != nil {
 		u.Err = err.Error()
 		return u
 	}
-	err := claudeStream(ctx, command, "", []string{"--no-session-persistence"}, nil, func(in *json.Encoder, out *json.Decoder) error {
+	err := stream(ctx, command, "", []string{"--no-session-persistence"}, nil, func(in *json.Encoder, out *json.Decoder) error {
 		if err := in.Encode(map[string]any{
 			"type": "control_request", "request_id": "relay-init",
 			"request": map[string]string{"subtype": "initialize"},
@@ -560,12 +560,12 @@ func claudeUsage(ctx context.Context, command claudeCommand) harness.ProviderUsa
 			return err
 		}
 		for {
-			var event claudeFrame
+			var event frame
 			if err := out.Decode(&event); err != nil {
 				return err
 			}
 			if event.Type == "control_request" {
-				if err := claudePermission(in, event, harness.Options{}, ""); err != nil {
+				if err := answerRequest(in, event, harness.Options{}, ""); err != nil {
 					return err
 				}
 				continue
@@ -573,7 +573,7 @@ func claudeUsage(ctx context.Context, command claudeCommand) harness.ProviderUsa
 			if event.Type != "control_response" {
 				continue
 			}
-			var response claudeControlResponse
+			var response controlResponse
 			if err := json.Unmarshal(event.Response, &response); err != nil {
 				return err
 			}
@@ -592,12 +592,12 @@ func claudeUsage(ctx context.Context, command claudeCommand) harness.ProviderUsa
 			return err
 		}
 		for {
-			var event claudeFrame
+			var event frame
 			if err := out.Decode(&event); err != nil {
 				return err
 			}
 			if event.Type == "control_request" {
-				if err := claudePermission(in, event, harness.Options{}, ""); err != nil {
+				if err := answerRequest(in, event, harness.Options{}, ""); err != nil {
 					return err
 				}
 				continue
@@ -605,7 +605,7 @@ func claudeUsage(ctx context.Context, command claudeCommand) harness.ProviderUsa
 			if event.Type != "control_response" {
 				continue
 			}
-			var response claudeControlResponse
+			var response controlResponse
 			if err := json.Unmarshal(event.Response, &response); err != nil {
 				return err
 			}
@@ -629,7 +629,7 @@ func claudeUsage(ctx context.Context, command claudeCommand) harness.ProviderUsa
 				u.Note = "rate limits unavailable for this Claude Code account"
 				return nil
 			}
-			u.Groups = parseClaudeRateLimits(payload.RateLimits)
+			u.Groups = parseRateLimits(payload.RateLimits)
 			if len(u.Groups) == 0 {
 				u.Note = "no usage limits reported"
 			}
@@ -642,7 +642,7 @@ func claudeUsage(ctx context.Context, command claudeCommand) harness.ProviderUsa
 	return u
 }
 
-func parseClaudeRateLimits(raw map[string]json.RawMessage) []harness.UsageGroup {
+func parseRateLimits(raw map[string]json.RawMessage) []harness.UsageGroup {
 	type bucket struct {
 		Utilization        *float64 `json:"utilization"`
 		UtilizationPrecise *float64 `json:"utilization_precise"`
@@ -719,32 +719,24 @@ func parseClaudeRateLimits(raw map[string]json.RawMessage) []harness.UsageGroup 
 	return groups
 }
 
-func claudeTurn(ctx context.Context, command claudeCommand, args []string, expected, task string, options harness.Options, server string) (string, string, string, error) {
-	return claudeTurnWith(ctx, command, args, expected, task, options, server, options.Mode == harness.ModeAsk, nil)
-}
-
-func claudeTurnWith(ctx context.Context, command claudeCommand, args []string, expected, task string, options harness.Options, server string, launchedAsk bool, setActive func(*claudeActiveTurn)) (string, string, string, error) {
+func runTurn(ctx context.Context, command launcher, args []string, expected, task string, options harness.Options, server string, launchedAsk bool, setActive func(*activeTurn)) (string, string, string, error) {
 	var text, observedModel, id string
 	streamCtx, abort := context.WithCancelCause(ctx)
 	defer abort(nil)
-	err := claudeStream(streamCtx, command, options.WorkDir, args, options.Redact, func(in *json.Encoder, out *json.Decoder) error {
+	err := stream(streamCtx, command, options.WorkDir, args, options.Redact, func(in *json.Encoder, out *json.Decoder) error {
 		var permissions sync.WaitGroup
 		defer permissions.Wait()
-		active := &claudeActiveTurn{
+		active := &activeTurn{
 			in:          in,
 			launchedAsk: launchedAsk,
-			pending:     make(map[string]chan claudeControlResponse),
+			pending:     make(map[string]chan controlResponse),
 			done:        make(chan struct{}),
 		}
-		if setActive != nil {
-			setActive(active)
-			defer func() {
-				setActive(nil)
-				active.close()
-			}()
-		} else {
-			defer active.close()
-		}
+		setActive(active)
+		defer func() {
+			setActive(nil)
+			active.close()
+		}()
 		if err := active.write(map[string]any{
 			"type": "user", "session_id": expected, "parent_tool_use_id": nil,
 			"message": map[string]string{"role": "user", "content": task},
@@ -756,7 +748,7 @@ func claudeTurnWith(ctx context.Context, command claudeCommand, args []string, e
 		initialized := false
 		progress := harness.NewTracker(options)
 		for {
-			var event claudeFrame
+			var event frame
 			if err := out.Decode(&event); err != nil {
 				return err
 			}
@@ -767,7 +759,7 @@ func claudeTurnWith(ctx context.Context, command claudeCommand, args []string, e
 			case "system":
 				if event.Subtype == "init" && !initialized {
 					initialized = true
-					if !claudeModeApplied(options.Mode, event.PermissionMode) {
+					if !modeApplied(options.Mode, event.PermissionMode) {
 						return options.Mode.Rejected("claude", "Claude Code", event.PermissionMode)
 					}
 				}
@@ -777,12 +769,12 @@ func claudeTurnWith(ctx context.Context, command claudeCommand, args []string, e
 			case "control_request":
 				request := event
 				permissions.Go(func() {
-					if err := claudePermissionWith(active.write, request, options, server); err != nil && !errors.Is(err, harness.ErrLiveModeUnsupported) {
+					if err := answerRequestWith(active.write, request, options, server); err != nil && !errors.Is(err, harness.ErrLiveModeUnsupported) {
 						abort(err)
 					}
 				})
 			case "control_response":
-				var resp claudeControlResponse
+				var resp controlResponse
 				if json.Unmarshal(event.Response, &resp) == nil && resp.RequestID != "" {
 					active.deliver(resp)
 				}
@@ -844,7 +836,7 @@ func claudeTurnWith(ctx context.Context, command claudeCommand, args []string, e
 	return text, observedModel, id, err
 }
 
-func claudeSubscription(ctx context.Context, command claudeCommand) error {
+func checkSubscription(ctx context.Context, command launcher) error {
 	for _, name := range []string{
 		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
 		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
@@ -885,11 +877,11 @@ func claudeSubscription(ctx context.Context, command claudeCommand) error {
 	return nil
 }
 
-func claudePermission(in *json.Encoder, event claudeFrame, options harness.Options, server string) error {
-	return claudePermissionWith(in.Encode, event, options, server)
+func answerRequest(in *json.Encoder, event frame, options harness.Options, server string) error {
+	return answerRequestWith(in.Encode, event, options, server)
 }
 
-func claudePermissionWith(encode func(any) error, event claudeFrame, options harness.Options, server string) error {
+func answerRequestWith(encode func(any) error, event frame, options harness.Options, server string) error {
 	var request struct {
 		Subtype  string          `json:"subtype"`
 		ToolName string          `json:"tool_name"`
@@ -912,12 +904,12 @@ func claudePermissionWith(encode func(any) error, event claudeFrame, options har
 		response["subtype"] = "error"
 		response["error"] = "Unsupported Claude Code control request."
 	case request.ToolName == "AskUserQuestion":
-		response["response"] = claudeQuestions(request.Input, options)
-	case server != "" && len(request.Input) != 0 && slices.Contains(claudeReadOnlyTools(server), request.ToolName):
+		response["response"] = answerQuestions(request.Input, options)
+	case server != "" && len(request.Input) != 0 && slices.Contains(readOnlyTools(server), request.ToolName):
 		response["response"] = map[string]any{"behavior": "allow", "updatedInput": request.Input}
-	case options.ReadOnly && slices.Contains(claudeEditTools, request.ToolName):
+	case options.ReadOnly && slices.Contains(editTools, request.ToolName):
 		response["response"] = map[string]any{"behavior": "deny", "message": "This task is read-only."}
-	case request.ToolName != "" && len(request.Input) != 0 && options.Approve(claudeRequest(request.ToolName, request.Input)):
+	case request.ToolName != "" && len(request.Input) != 0 && options.Approve(toolRequest(request.ToolName, request.Input)):
 		response["response"] = map[string]any{"behavior": "allow", "updatedInput": request.Input}
 	default:
 		response["response"] = map[string]any{"behavior": "deny", "message": "The user did not approve this tool use."}
@@ -925,7 +917,7 @@ func claudePermissionWith(encode func(any) error, event claudeFrame, options har
 	return encode(map[string]any{"type": "control_response", "response": response})
 }
 
-func claudeRequest(tool string, input json.RawMessage) harness.Permission {
+func toolRequest(tool string, input json.RawMessage) harness.Permission {
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(input, &fields)
 	text := func(name string) (value string) {
@@ -949,7 +941,7 @@ func claudeRequest(tool string, input json.RawMessage) harness.Permission {
 	return harness.ToolPermission(tool, input)
 }
 
-func claudeQuestions(input json.RawMessage, options harness.Options) map[string]any {
+func answerQuestions(input json.RawMessage, options harness.Options) map[string]any {
 	cancelled := map[string]any{"behavior": "deny", "message": "The user cancelled the question."}
 	var fields map[string]json.RawMessage
 	var request struct {
@@ -985,7 +977,7 @@ func claudeQuestions(input json.RawMessage, options harness.Options) map[string]
 	return map[string]any{"behavior": "allow", "updatedInput": fields}
 }
 
-func claudeStream(ctx context.Context, command claudeCommand, workDir string, args []string, redact func(string) string, exchange func(*json.Encoder, *json.Decoder) error) error {
+func stream(ctx context.Context, command launcher, workDir string, args []string, redact func(string) string, exchange func(*json.Encoder, *json.Decoder) error) error {
 	return process.Stream(ctx, process.Spec{
 		Command: command, Name: "Claude Code", Executable: "claude", WorkDir: workDir, Redact: redact,
 		Args: append([]string{"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--permission-prompt-tool=stdio"}, args...),

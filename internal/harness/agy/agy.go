@@ -24,15 +24,15 @@ type Provider struct{}
 func (Provider) Name() string { return "agy" }
 
 func (Provider) Open(ctx context.Context, options harness.Options, model, resume string) (harness.Agent, error) {
-	return startAgy(ctx, exec.CommandContext, options, model, resume)
+	return open(ctx, exec.CommandContext, options, model, resume)
 }
 
 func (Provider) Discover(ctx context.Context) (harness.Models, error) {
-	return agyModels(ctx, exec.CommandContext, agyCommandsTimeout)
+	return discover(ctx, exec.CommandContext, commandsTimeout)
 }
 
 func (Provider) Usage(ctx context.Context) harness.ProviderUsage {
-	return agyUsage(ctx, exec.CommandContext)
+	return usage(ctx, exec.CommandContext)
 }
 
 type acpPending struct {
@@ -40,7 +40,7 @@ type acpPending struct {
 	ch     chan acpFrame
 }
 
-type Agy struct {
+type agent struct {
 	*process.Process[acpFrame]
 	options      harness.Options
 	launchedYolo bool
@@ -140,12 +140,12 @@ func (s acpModelState) modelOptions() (config, current string, ids []string) {
 	return "", s.Models.Current, ids
 }
 
-const agyReadOnlyGuard = "This task is strictly read-only. Do not create, edit, move, or delete files, and do not run commands that modify the workspace.\n\n"
+const readOnlyGuard = "This task is strictly read-only. Do not create, edit, move, or delete files, and do not run commands that modify the workspace.\n\n"
 
-var agyCommandsTimeout = 1500 * time.Millisecond
+var commandsTimeout = 1500 * time.Millisecond
 
-func agyModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, wait time.Duration) (harness.Models, error) {
-	agy, err := startAgy(ctx, command, harness.Options{}, "", "")
+func discover(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, wait time.Duration) (harness.Models, error) {
+	agy, err := open(ctx, command, harness.Options{}, "", "")
 	if err != nil {
 		return harness.Models{}, err
 	}
@@ -166,7 +166,7 @@ func agyModels(ctx context.Context, command func(context.Context, string, ...str
 	return harness.Models{IDs: agy.models, Skills: agy.Skills()}, nil
 }
 
-func agyUsage(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) harness.ProviderUsage {
+func usage(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) harness.ProviderUsage {
 	u := harness.ProviderUsage{Provider: "agy"}
 	cmd := command(ctx, "agy", "usage", "--json")
 	var stderr process.StderrTail
@@ -232,7 +232,7 @@ func agyUsage(ctx context.Context, command func(context.Context, string, ...stri
 	return u
 }
 
-func startAgy(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options harness.Options, model, resume string) (*Agy, error) {
+func open(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options harness.Options, model, resume string) (*agent, error) {
 	args := []string{"acp"}
 	launchedYolo := options.Mode == harness.ModeYolo && !options.ReadOnly
 	if launchedYolo {
@@ -247,7 +247,7 @@ func startAgy(ctx context.Context, command func(context.Context, string, ...stri
 	if err != nil {
 		return nil, err
 	}
-	a := &Agy{
+	a := &agent{
 		Process:       p,
 		options:       options,
 		launchedYolo:  launchedYolo,
@@ -270,7 +270,7 @@ func startAgy(ctx context.Context, command func(context.Context, string, ...stri
 	return a, nil
 }
 
-func (a *Agy) dispatch() {
+func (a *agent) dispatch() {
 	defer close(a.done)
 	defer func() {
 		a.pendingMu.Lock()
@@ -328,7 +328,7 @@ func (a *Agy) dispatch() {
 	}
 }
 
-func (a *Agy) Close() {
+func (a *agent) Close() {
 	a.Process.Close()
 	if a.done != nil {
 		<-a.done
@@ -336,7 +336,7 @@ func (a *Agy) Close() {
 	a.handlers.Wait()
 }
 
-func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume string) error {
+func (a *agent) setup(ctx context.Context, executable, endpoint, model, resume string) error {
 	var initialization struct {
 		Protocol int `json:"protocolVersion"`
 		Agent    struct {
@@ -448,7 +448,7 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 	return nil
 }
 
-func (a *Agy) setMode(ctx context.Context, state acpModelState) error {
+func (a *agent) setMode(ctx context.Context, state acpModelState) error {
 	id := map[harness.Mode]string{harness.ModeAsk: "default", harness.ModeAuto: "auto"}[a.options.Mode]
 	if a.options.ReadOnly && id == "" {
 		id = "default"
@@ -472,7 +472,7 @@ func (a *Agy) setMode(ctx context.Context, state acpModelState) error {
 	return nil
 }
 
-func (a *Agy) SetMode(ctx context.Context, mode harness.Mode) error {
+func (a *agent) SetMode(ctx context.Context, mode harness.Mode) error {
 	if !mode.Valid() {
 		return mode.Rejected("agy", "Antigravity", "invalid mode")
 	}
@@ -499,21 +499,21 @@ func (a *Agy) SetMode(ctx context.Context, mode harness.Mode) error {
 	return nil
 }
 
-func (a *Agy) ID() string {
+func (a *agent) ID() string {
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()
 	return a.id
 }
 
-func (a *Agy) Skills() []harness.Skill {
+func (a *agent) Skills() []harness.Skill {
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()
 	return slices.Clone(a.skills)
 }
 
-func (a *Agy) Model() string { return a.model.Load().(string) }
+func (a *agent) Model() string { return a.model.Load().(string) }
 
-func (a *Agy) Turn(ctx context.Context, input string) (string, error) {
+func (a *agent) Turn(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -521,7 +521,7 @@ func (a *Agy) Turn(ctx context.Context, input string) (string, error) {
 	defer done()
 	sessionID := a.ID()
 	if a.options.ReadOnly {
-		input = agyReadOnlyGuard + input
+		input = readOnlyGuard + input
 	}
 	stop := context.AfterFunc(ctx, func() {
 		_ = a.Send(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": sessionID}})
@@ -556,7 +556,7 @@ func (a *Agy) Turn(ctx context.Context, input string) (string, error) {
 	return a.options.Redact(text), nil
 }
 
-func (a *Agy) call(ctx context.Context, method string, params, result any) error {
+func (a *agent) call(ctx context.Context, method string, params, result any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -616,7 +616,7 @@ func (a *Agy) call(ctx context.Context, method string, params, result any) error
 	}
 }
 
-func (a *Agy) update(data json.RawMessage) error {
+func (a *agent) update(data json.RawMessage) error {
 	var event struct {
 		SessionID string `json:"sessionId"`
 		Update    struct {
@@ -686,7 +686,7 @@ func (a *Agy) update(data json.RawMessage) error {
 	return nil
 }
 
-func (a *Agy) reply(frame acpFrame) map[string]any {
+func (a *agent) reply(frame acpFrame) map[string]any {
 	reply := map[string]any{"jsonrpc": "2.0", "id": frame.ID}
 	if frame.Method != "session/request_permission" {
 		reply["error"] = map[string]any{"code": -32601, "message": "Unsupported Antigravity client method"}
@@ -716,7 +716,7 @@ func (a *Agy) reply(frame acpFrame) map[string]any {
 	}
 	_ = json.Unmarshal(request.ToolCall, &tool)
 	writes := a.options.ReadOnly && slices.Contains([]string{"edit", "delete", "move"}, tool.Kind)
-	permission := agyRequest(request.ToolCall, a.options.GrantRoot)
+	permission := toolRequest(request.ToolCall, a.options.GrantRoot)
 	if kinds["allow_once"] == "" {
 		permission.Detail += "\nApproving allows it permanently (allow_always)"
 		permission.Grant, permission.Paths = "", nil
@@ -734,7 +734,7 @@ func (a *Agy) reply(frame acpFrame) map[string]any {
 	return reply
 }
 
-func agyRequest(data json.RawMessage, grantRoot string) harness.Permission {
+func toolRequest(data json.RawMessage, grantRoot string) harness.Permission {
 	var call struct {
 		Kind      string                     `json:"kind"`
 		Name      string                     `json:"name"`
@@ -756,14 +756,14 @@ func agyRequest(data json.RawMessage, grantRoot string) harness.Permission {
 			command = ""
 		}
 		if command != "" {
-			return harness.CommandPermission(command, "Antigravity", harness.GrantDir(grantRoot, agyPath(text("Cwd"))))
+			return harness.CommandPermission(command, "Antigravity", harness.GrantDir(grantRoot, localPath(text("Cwd"))))
 		}
 	case "edit":
 		var paths []string
 		for _, location := range call.Locations {
-			paths = append(paths, agyPath(location.Path))
+			paths = append(paths, localPath(location.Path))
 		}
-		if path := agyPath(text("Path")); path != "" && !slices.Contains(paths, path) {
+		if path := localPath(text("Path")); path != "" && !slices.Contains(paths, path) {
 			paths = append(paths, path)
 		}
 		if len(paths) != 0 && !slices.Contains(paths, "") {
@@ -773,7 +773,7 @@ func agyRequest(data json.RawMessage, grantRoot string) harness.Permission {
 	return harness.ToolPermission(cmp.Or(call.Name, call.Title, "without a name"), data)
 }
 
-func agyPath(path string) string {
+func localPath(path string) string {
 	if len(path) > 2 && path[0] == '/' && path[2] == ':' {
 		return path[1:]
 	}

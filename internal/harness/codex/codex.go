@@ -17,7 +17,7 @@ import (
 	"github.com/nushey/relay/internal/harness/process"
 )
 
-var codexPolicies = map[harness.Mode]struct{ approval, reviewer, sandbox, applied string }{
+var policies = map[harness.Mode]struct{ approval, reviewer, sandbox, applied string }{
 	harness.ModeAsk:  {"untrusted", "user", "danger-full-access", "dangerFullAccess"},
 	harness.ModeAuto: {"on-request", "auto_review", "workspace-write", "workspaceWrite"},
 	harness.ModeYolo: {"never", "user", "danger-full-access", "dangerFullAccess"},
@@ -28,43 +28,43 @@ type Provider struct{}
 func (Provider) Name() string { return "codex" }
 
 func (Provider) Open(ctx context.Context, options harness.Options, model, resume string) (harness.Agent, error) {
-	return openCodex(ctx, exec.CommandContext, options, model, resume)
+	return open(ctx, exec.CommandContext, options, model, resume)
 }
 
 func (Provider) Discover(ctx context.Context) (harness.Models, error) {
-	return codexModels(ctx, exec.CommandContext)
+	return discover(ctx, exec.CommandContext)
 }
 
 func (Provider) Usage(ctx context.Context) harness.ProviderUsage {
-	return codexUsage(ctx, exec.CommandContext)
+	return usage(ctx, exec.CommandContext)
 }
 
-type Codex struct {
-	*process.Process[codexMessage]
+type agent struct {
+	*process.Process[rpcMessage]
 	options  harness.Options
 	threadID string
 	model    string
 	nextID   int
-	early    []codexMessage
+	early    []rpcMessage
 	progress harness.Tracker
 	edits    map[string][]string
 	grace    time.Duration
 }
 
-type codexMessage struct {
+type rpcMessage struct {
 	ID     json.RawMessage `json:"id,omitempty"`
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
 	Result json.RawMessage `json:"result"`
-	Error  *codexRPCError  `json:"error"`
+	Error  *rpcError       `json:"error"`
 }
 
-type codexRPCError struct {
+type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 }
 
-type codexTurn struct {
+type turnState struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
 	Error  *struct {
@@ -73,8 +73,8 @@ type codexTurn struct {
 	} `json:"error"`
 }
 
-func openCodex(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options harness.Options, model, resume string) (*Codex, error) {
-	c, err := startCodex(ctx, command, options)
+func open(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options harness.Options, model, resume string) (*agent, error) {
+	c, err := start(ctx, command, options)
 	if err != nil {
 		return nil, err
 	}
@@ -85,14 +85,14 @@ func openCodex(ctx context.Context, command func(context.Context, string, ...str
 	return c, nil
 }
 
-func startCodex(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options harness.Options) (*Codex, error) {
-	p, err := process.Start[codexMessage](ctx, process.Spec{
+func start(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options harness.Options) (*agent, error) {
+	p, err := process.Start[rpcMessage](ctx, process.Spec{
 		Command: command, Name: "Codex", Executable: "codex", Args: []string{"app-server", "--stdio"}, WorkDir: options.WorkDir, Redact: options.Redact,
 	})
 	if err != nil {
 		return nil, err
 	}
-	c := &Codex{Process: p, options: options, progress: harness.NewTracker(options), grace: process.DefaultGrace}
+	c := &agent{Process: p, options: options, progress: harness.NewTracker(options), grace: process.DefaultGrace}
 	if err := c.initialize(ctx); err != nil {
 		c.Close()
 		if strings.Contains(p.Stderr(), "failed to initialize sqlite state runtime") {
@@ -103,7 +103,7 @@ func startCodex(ctx context.Context, command func(context.Context, string, ...st
 	return c, nil
 }
 
-func (c *Codex) initialize(ctx context.Context) error {
+func (c *agent) initialize(ctx context.Context) error {
 	if err := c.call(ctx, "initialize", map[string]any{
 		"clientInfo": map[string]string{"name": "relay", "title": "Relay", "version": "0.1.0"},
 	}, nil); err != nil {
@@ -126,7 +126,7 @@ func (c *Codex) initialize(ctx context.Context) error {
 	return nil
 }
 
-func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, resume string) error {
+func (c *agent) openThread(ctx context.Context, executable, endpoint, model, resume string) error {
 	method := "thread/start"
 	params := make(map[string]any)
 	if resume != "" {
@@ -149,7 +149,7 @@ func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, res
 	if c.options.WorkDir != "" {
 		params["cwd"] = c.options.WorkDir
 	}
-	policy, managed := codexPolicies[c.options.Mode]
+	policy, managed := policies[c.options.Mode]
 	if c.options.ReadOnly {
 		if c.options.Mode != harness.ModeAsk {
 			policy.approval = "never"
@@ -192,22 +192,22 @@ func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, res
 	return nil
 }
 
-func (c *Codex) ID() string {
+func (c *agent) ID() string {
 	return c.threadID
 }
 
-func (c *Codex) Model() string {
+func (c *agent) Model() string {
 	return c.model
 }
 
-func (c *Codex) SetMode(context.Context, harness.Mode) error {
+func (c *agent) SetMode(context.Context, harness.Mode) error {
 	return harness.ErrLiveModeUnsupported
 }
 
-func (c *Codex) Skills() []harness.Skill { return nil }
+func (c *agent) Skills() []harness.Skill { return nil }
 
-func codexModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) (harness.Models, error) {
-	c, err := startCodex(ctx, command, harness.Options{})
+func discover(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) (harness.Models, error) {
+	c, err := start(ctx, command, harness.Options{})
 	if err != nil {
 		return harness.Models{}, err
 	}
@@ -287,25 +287,25 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 	return models, nil
 }
 
-type codexRateWindow struct {
+type rateWindow struct {
 	UsedPercent        float64 `json:"usedPercent"`
 	WindowDurationMins int     `json:"windowDurationMins"`
 	ResetsAt           int64   `json:"resetsAt"`
 }
 
-type codexRateLimit struct {
-	LimitID   string           `json:"limitId"`
-	LimitName string           `json:"limitName"`
-	PlanType  string           `json:"planType"`
-	Primary   *codexRateWindow `json:"primary"`
-	Secondary *codexRateWindow `json:"secondary"`
+type rateLimit struct {
+	LimitID   string      `json:"limitId"`
+	LimitName string      `json:"limitName"`
+	PlanType  string      `json:"planType"`
+	Primary   *rateWindow `json:"primary"`
+	Secondary *rateWindow `json:"secondary"`
 }
 
-func (r codexRateLimit) windows() []harness.UsageWindow {
+func (r rateLimit) windows() []harness.UsageWindow {
 	var out []harness.UsageWindow
 	for _, item := range []struct {
 		fallback string
-		w        *codexRateWindow
+		w        *rateWindow
 	}{
 		{"primary", r.Primary},
 		{"secondary", r.Secondary},
@@ -326,9 +326,9 @@ func (r codexRateLimit) windows() []harness.UsageWindow {
 	return out
 }
 
-func codexUsage(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) harness.ProviderUsage {
+func usage(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) harness.ProviderUsage {
 	u := harness.ProviderUsage{Provider: "codex"}
-	c, err := startCodex(ctx, command, harness.Options{})
+	c, err := start(ctx, command, harness.Options{})
 	if err != nil {
 		u.Err = err.Error()
 		return u
@@ -336,15 +336,15 @@ func codexUsage(ctx context.Context, command func(context.Context, string, ...st
 	defer c.Close()
 
 	var res struct {
-		RateLimits          *codexRateLimit           `json:"rateLimits"`
-		RateLimitsByLimitID map[string]codexRateLimit `json:"rateLimitsByLimitId"`
+		RateLimits          *rateLimit           `json:"rateLimits"`
+		RateLimitsByLimitID map[string]rateLimit `json:"rateLimitsByLimitId"`
 	}
 	if err := c.call(ctx, "account/rateLimits/read", map[string]any{}, &res); err != nil {
 		u.Err = err.Error()
 		return u
 	}
 	seen := map[string]bool{}
-	add := func(fallbackID string, rl codexRateLimit) {
+	add := func(fallbackID string, rl rateLimit) {
 		id := cmp.Or(rl.LimitID, fallbackID)
 		if id != "" {
 			if seen[id] {
@@ -379,7 +379,7 @@ func codexUsage(ctx context.Context, command func(context.Context, string, ...st
 	return u
 }
 
-func (c *Codex) Turn(ctx context.Context, input string) (string, error) {
+func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -393,9 +393,9 @@ func (c *Codex) Turn(ctx context.Context, input string) (string, error) {
 	return text, err
 }
 
-func (c *Codex) turn(ctx, wait context.Context, input string) (string, error) {
+func (c *agent) turn(ctx, wait context.Context, input string) (string, error) {
 	var started struct {
-		Turn codexTurn `json:"turn"`
+		Turn turnState `json:"turn"`
 	}
 	params := map[string]any{
 		"threadId": c.threadID,
@@ -416,7 +416,7 @@ func (c *Codex) turn(ctx, wait context.Context, input string) (string, error) {
 	defer stop()
 	var answer []string
 	for {
-		var message codexMessage
+		var message rpcMessage
 		if len(c.early) != 0 {
 			message, c.early = c.early[0], c.early[1:]
 		} else {
@@ -432,7 +432,7 @@ func (c *Codex) turn(ctx, wait context.Context, input string) (string, error) {
 		var event struct {
 			ThreadID string    `json:"threadId"`
 			TurnID   string    `json:"turnId"`
-			Turn     codexTurn `json:"turn"`
+			Turn     turnState `json:"turn"`
 			ToModel  string    `json:"toModel"`
 			Item     struct {
 				Type  string `json:"type"`
@@ -480,11 +480,11 @@ func (c *Codex) turn(ctx, wait context.Context, input string) (string, error) {
 	}
 }
 
-func (m codexMessage) turnEvent() bool {
+func (m rpcMessage) turnEvent() bool {
 	return m.Method == "item/completed" || m.Method == "model/rerouted" || m.Method == "turn/completed"
 }
 
-func (c *Codex) call(ctx context.Context, method string, params, result any) error {
+func (c *agent) call(ctx context.Context, method string, params, result any) error {
 	c.nextID++
 	id := strconv.Itoa(c.nextID)
 	if err := c.Send(map[string]any{"id": c.nextID, "method": method, "params": params}); err != nil {
@@ -518,7 +518,7 @@ func (c *Codex) call(ctx context.Context, method string, params, result any) err
 	}
 }
 
-func (c *Codex) receive(ctx context.Context) (codexMessage, error) {
+func (c *agent) receive(ctx context.Context) (rpcMessage, error) {
 	for {
 		message, err := c.Process.Receive(ctx)
 		if err != nil {
@@ -538,7 +538,7 @@ func (c *Codex) receive(ctx context.Context) (codexMessage, error) {
 	}
 }
 
-type codexItem struct {
+type turnItem struct {
 	ID      string `json:"id"`
 	Type    string `json:"type"`
 	Command string `json:"command"`
@@ -556,14 +556,14 @@ type codexItem struct {
 	Query  string `json:"query"`
 }
 
-func (i codexItem) command() string {
+func (i turnItem) command() string {
 	if len(i.Actions) == 1 && i.Actions[0].Command != "" {
 		return i.Actions[0].Command
 	}
 	return i.Command
 }
 
-func (i codexItem) paths() []string {
+func (i turnItem) paths() []string {
 	var paths []string
 	for _, change := range i.Changes {
 		paths = append(paths, change.Path)
@@ -574,13 +574,13 @@ func (i codexItem) paths() []string {
 	return paths
 }
 
-func (c *Codex) track(message codexMessage) {
+func (c *agent) track(message rpcMessage) {
 	if message.Method != "item/started" && message.Method != "item/completed" {
 		return
 	}
 	var event struct {
-		ThreadID string    `json:"threadId"`
-		Item     codexItem `json:"item"`
+		ThreadID string   `json:"threadId"`
+		Item     turnItem `json:"item"`
 	}
 	if json.Unmarshal(message.Params, &event) != nil || event.ThreadID != c.threadID {
 		return
@@ -607,7 +607,7 @@ func (c *Codex) track(message codexMessage) {
 	}
 }
 
-func (c *Codex) reply(message codexMessage) (map[string]any, error) {
+func (c *agent) reply(message rpcMessage) (map[string]any, error) {
 	reply := map[string]any{"id": message.ID}
 	switch message.Method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
@@ -664,7 +664,7 @@ func (c *Codex) reply(message codexMessage) (map[string]any, error) {
 			answers, ok = c.options.Ask(questions)
 		}
 		if !ok {
-			reply["error"] = codexRPCError{Code: -32800, Message: "The user cancelled the request"}
+			reply["error"] = rpcError{Code: -32800, Message: "The user cancelled the request"}
 			break
 		}
 		result := make(map[string]any, len(questions))
@@ -697,14 +697,14 @@ func (c *Codex) reply(message codexMessage) (map[string]any, error) {
 		c.options.Notify(c.options.Redact(fmt.Sprintf("Codex MCP server %s requested input that Relay cannot collect: %s", request.ServerName, request.Message)))
 		reply["result"] = map[string]any{"action": "cancel", "content": nil, "_meta": nil}
 	default:
-		reply["error"] = codexRPCError{Code: -32601, Message: "Unsupported Codex server request"}
+		reply["error"] = rpcError{Code: -32601, Message: "Unsupported Codex server request"}
 	}
 	return reply, nil
 }
 
-func (c *Codex) permission(message codexMessage) (harness.Permission, error) {
+func (c *agent) permission(message rpcMessage) (harness.Permission, error) {
 	var request struct {
-		codexItem
+		turnItem
 		ItemID     string `json:"itemId"`
 		Kind       string `json:"kind"`
 		ApprovalID string `json:"approvalId"`

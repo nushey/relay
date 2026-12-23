@@ -54,7 +54,7 @@ func TestAgyACP(t *testing.T) {
 			requested := false
 			var progress []string
 			var activities []harness.ActivityEvent
-			var agy *Agy
+			var agy *agent
 			approve := func(request harness.Permission) bool {
 				prompt := request.Action + request.Detail
 				requested = true
@@ -69,7 +69,7 @@ func TestAgyACP(t *testing.T) {
 				}
 				return mode == "orchestrator" || mode == "always"
 			}
-			agy, err := startAgy(t.Context(), command, harness.Options{
+			agy, err := open(t.Context(), command, harness.Options{
 				Executable: executable,
 				Endpoint:   "localhost:8080",
 				Secret:     "sensitive",
@@ -132,13 +132,13 @@ func TestAgyACP(t *testing.T) {
 }
 
 func TestAgyCancel(t *testing.T) {
-	start := func(t *testing.T, mode string) *Agy {
+	start := func(t *testing.T, mode string) *agent {
 		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
 			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
 			return cmd
 		}
-		agy, err := startAgy(t.Context(), command, harness.Options{}, "chosen", "")
+		agy, err := open(t.Context(), command, harness.Options{}, "chosen", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +157,7 @@ func TestAgyCancel(t *testing.T) {
 		}
 	})
 	t.Run("ends a stuck process", func(t *testing.T) {
-		var agy *Agy
+		var agy *agent
 		testkit.CancelWithChild(t, func(ctx context.Context) error {
 			agy = start(t, "stuck")
 			agy.grace = 200 * time.Millisecond
@@ -389,7 +389,7 @@ func TestAgyProcess(t *testing.T) {
 }
 
 func TestAgyPermissionPreservedForRelayToolTitle(t *testing.T) {
-	a := &Agy{id: "native-session"}
+	a := &agent{id: "native-session"}
 	prompted := false
 	a.options.Host = harnesstest.Host{OnApprove: func(harness.Permission) bool {
 		prompted = true
@@ -411,7 +411,7 @@ func TestAgyRequestIsReadable(t *testing.T) {
 		`{"kind":"edit","title":"Edit","locations":[{"path":"/C:/p/a.go"}],"rawInput":{"Path":"C:/p/a.go","Content":"x"}}`:                                                                   {Action: "edit files", Detail: "C:/p/a.go", Paths: []string{"C:/p/a.go"}},
 		`{"kind":"other","title":"publish"}`: {Action: "use the tool publish", Detail: "{\n  \"kind\": \"other\",\n  \"title\": \"publish\"\n}"},
 	} {
-		if got := agyRequest(json.RawMessage(call), ""); !reflect.DeepEqual(got, want) {
+		if got := toolRequest(json.RawMessage(call), ""); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s = %+v", call, got)
 		}
 	}
@@ -419,14 +419,14 @@ func TestAgyRequestIsReadable(t *testing.T) {
 
 func TestAgyModes(t *testing.T) {
 	var args []string
-	start := func(scenario string, mode harness.Mode) (*Agy, error) {
+	start := func(scenario string, mode harness.Mode) (*agent, error) {
 		command := func(ctx context.Context, _ string, given ...string) *exec.Cmd {
 			args = given
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
 			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
 			return cmd
 		}
-		return startAgy(t.Context(), command, harness.Options{Mode: mode}, "chosen", "")
+		return open(t.Context(), command, harness.Options{Mode: mode}, "chosen", "")
 	}
 	for scenario, mode := range map[string]harness.Mode{"mode:default": harness.ModeAsk, "mode:auto": harness.ModeAuto, "mode:yolo": harness.ModeYolo} {
 		agy, err := start(scenario, mode)
@@ -449,7 +449,7 @@ func TestAgyModes(t *testing.T) {
 	}
 
 	asked := false
-	a := &Agy{id: "s", options: harness.Options{Mode: harness.ModeYolo, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { asked = true; return false }}}}
+	a := &agent{id: "s", options: harness.Options{Mode: harness.ModeYolo, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { asked = true; return false }}}}
 	params := json.RawMessage(`{"sessionId":"s","toolCall":{},"options":[{"optionId":"forever","kind":"allow_always"},{"optionId":"no","kind":"reject_once"}]}`)
 	if reply := encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params})); !asked || !strings.Contains(reply, `"optionId":"no"`) {
 		t.Fatalf("permanent approval = %s, asked = %t", reply, asked)
@@ -457,13 +457,13 @@ func TestAgyModes(t *testing.T) {
 }
 
 func TestAgyLiveModeSwitching(t *testing.T) {
-	start := func(scenario string, opts harness.Options) (*Agy, error) {
+	start := func(scenario string, opts harness.Options) (*agent, error) {
 		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
 			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
 			return cmd
 		}
-		return startAgy(t.Context(), command, opts, "chosen", "")
+		return open(t.Context(), command, opts, "chosen", "")
 	}
 
 	t.Run("switches ask <-> auto concurrently during session/prompt", func(t *testing.T) {
@@ -583,7 +583,7 @@ func TestAgySkillsDiscovery(t *testing.T) {
 		}
 	}
 
-	models, err := agyModels(t.Context(), command("commands"), 1500*time.Millisecond)
+	models, err := discover(t.Context(), command("commands"), 1500*time.Millisecond)
 	wantSkills := []harness.Skill{
 		{Name: "build", Description: "Build app"},
 		{Name: "plan", Description: "Plan task"},
@@ -596,21 +596,21 @@ func TestAgySkillsDiscovery(t *testing.T) {
 	}
 
 	start := time.Now()
-	models, err = agyModels(t.Context(), command("no-commands"), 80*time.Millisecond)
+	models, err = discover(t.Context(), command("no-commands"), 80*time.Millisecond)
 	if err != nil || !reflect.DeepEqual(models.IDs, []string{"default", "chosen"}) || len(models.Skills) != 0 || time.Since(start) > 2*time.Second {
 		t.Fatalf("no-commands models = %+v, err = %v, elapsed = %s", models, err, time.Since(start))
 	}
 }
 
 func TestAgyMalformedPermissionAndCloseWaits(t *testing.T) {
-	start := func(scenario string, opts harness.Options) *Agy {
+	start := func(scenario string, opts harness.Options) *agent {
 		t.Helper()
 		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
 			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
 			return cmd
 		}
-		agy, err := startAgy(t.Context(), command, opts, "chosen", "")
+		agy, err := open(t.Context(), command, opts, "chosen", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -681,7 +681,7 @@ func TestAgyUsage(t *testing.T) {
 	}
 
 	t.Run("normalizes remaining_fraction and parses reset_time", func(t *testing.T) {
-		got := agyUsage(t.Context(), command("usage-ok"))
+		got := usage(t.Context(), command("usage-ok"))
 		t1, _ := time.Parse(time.RFC3339, "2026-12-22T21:00:00Z")
 		t2, _ := time.Parse(time.RFC3339, "2026-12-31T00:00:00Z")
 		want := harness.ProviderUsage{
@@ -708,20 +708,20 @@ func TestAgyUsage(t *testing.T) {
 	})
 
 	t.Run("reports note when no groups returned", func(t *testing.T) {
-		got := agyUsage(t.Context(), command("usage-empty"))
+		got := usage(t.Context(), command("usage-empty"))
 		if got.Err != "" || got.Note == "" || len(got.Groups) != 0 {
 			t.Fatalf("usage-empty = %+v", got)
 		}
 	})
 
 	t.Run("reports status, stderr, and decode errors", func(t *testing.T) {
-		if got := agyUsage(t.Context(), command("usage-fail")); !strings.Contains(got.Err, "not signed in") {
+		if got := usage(t.Context(), command("usage-fail")); !strings.Contains(got.Err, "not signed in") {
 			t.Fatalf("usage-fail = %+v", got)
 		}
-		if got := agyUsage(t.Context(), command("usage-stderr")); !strings.Contains(got.Err, "usage command failed") {
+		if got := usage(t.Context(), command("usage-stderr")); !strings.Contains(got.Err, "usage command failed") {
 			t.Fatalf("usage-stderr = %+v", got)
 		}
-		if got := agyUsage(t.Context(), command("usage-invalid")); !strings.Contains(got.Err, "decode Antigravity usage") {
+		if got := usage(t.Context(), command("usage-invalid")); !strings.Contains(got.Err, "decode Antigravity usage") {
 			t.Fatalf("usage-invalid = %+v", got)
 		}
 	})
@@ -739,7 +739,7 @@ func TestAgyReadOnly(t *testing.T) {
 		if mode == harness.ModeAsk {
 			t.Setenv("RELAY_TEST_GUARD", "1")
 		}
-		agy, err := startAgy(t.Context(), command, harness.Options{Mode: mode, ReadOnly: true, WorkDir: t.TempDir()}, "chosen", "")
+		agy, err := open(t.Context(), command, harness.Options{Mode: mode, ReadOnly: true, WorkDir: t.TempDir()}, "chosen", "")
 		if err != nil {
 			t.Fatal(mode, err)
 		}
@@ -757,7 +757,7 @@ func TestAgyReadOnly(t *testing.T) {
 	}
 
 	for _, kind := range []string{"edit", "delete", "move"} {
-		a := &Agy{id: "s", options: harness.Options{Mode: harness.ModeYolo, ReadOnly: true, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { return true }}}}
+		a := &agent{id: "s", options: harness.Options{Mode: harness.ModeYolo, ReadOnly: true, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { return true }}}}
 		params := json.RawMessage(`{"sessionId":"s","toolCall":{"kind":"` + kind + `"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
 		if reply := encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params})); !strings.Contains(reply, `"optionId":"no"`) {
 			t.Fatalf("%s reply = %s", kind, reply)
@@ -766,7 +766,7 @@ func TestAgyReadOnly(t *testing.T) {
 
 	for _, kind := range []string{"execute", "other"} {
 		asked := 0
-		a := &Agy{id: "s", options: harness.Options{Mode: harness.ModeYolo, ReadOnly: true, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { asked++; return false }}}}
+		a := &agent{id: "s", options: harness.Options{Mode: harness.ModeYolo, ReadOnly: true, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { asked++; return false }}}}
 		params := json.RawMessage(`{"sessionId":"s","toolCall":{"kind":"` + kind + `"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
 		if reply := encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params})); asked != 1 || !strings.Contains(reply, `"optionId":"no"`) {
 			t.Fatalf("%s reply = %s, asked = %d", kind, reply, asked)
@@ -774,14 +774,14 @@ func TestAgyReadOnly(t *testing.T) {
 	}
 
 	call := json.RawMessage(`{"kind":"execute","rawInput":{"CommandLine":"go test","Cwd":"/repo/pkg"}}`)
-	if got := agyRequest(call, "/repo").Grant; got != "Antigravity\x00pkg\x00go test" {
+	if got := toolRequest(call, "/repo").Grant; got != "Antigravity\x00pkg\x00go test" {
 		t.Fatalf("grant = %q", got)
 	}
 }
 
 func TestApprovals(t *testing.T) {
 	harnesstest.CheckApproval(t, `"optionId":"yes"`, `"optionId":"no"`, func(t *testing.T, options harness.Options) string {
-		a := &Agy{id: "s", options: options}
+		a := &agent{id: "s", options: options}
 		return encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: json.RawMessage(`{"sessionId":"s","toolCall":{"kind":"execute","rawInput":{"CommandLine":"echo hidden"}},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)}))
 	})
 }

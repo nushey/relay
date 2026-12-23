@@ -23,30 +23,30 @@ func TestAgentConformance(t *testing.T) {
 		Approve: true, RedactsApproval: true,
 		Open: func(t *testing.T, options harness.Options) (harness.Agent, error) {
 			options.Executable, options.Endpoint = "relay", "localhost:8080"
-			return startAgy(t.Context(), command("orchestrator"), options, "chosen", "")
+			return open(t.Context(), command("orchestrator"), options, "chosen", "")
 		},
 		Quota: func(t *testing.T, options harness.Options) (harness.Agent, error) {
-			return startAgy(t.Context(), command("quota"), options, "chosen", "")
+			return open(t.Context(), command("quota"), options, "chosen", "")
 		},
 		FailWithSecret: func(t *testing.T, options harness.Options) (harness.Agent, error) {
-			return startAgy(t.Context(), command("exit"), options, "chosen", "")
+			return open(t.Context(), command("exit"), options, "chosen", "")
 		},
 		MissingSession: func(t *testing.T) (harness.Agent, error) {
-			agent, err := startAgy(t.Context(), command("missing"), harness.Options{}, "chosen", "missing-session")
+			agent, err := open(t.Context(), command("missing"), harness.Options{}, "chosen", "missing-session")
 			if err != nil {
 				return nil, err
 			}
 			return agent, nil
 		},
 		RejectMode: func(t *testing.T) (harness.Agent, error) {
-			agent, err := startAgy(t.Context(), command("worker"), harness.Options{Mode: harness.ModeAuto}, "chosen", "")
+			agent, err := open(t.Context(), command("worker"), harness.Options{Mode: harness.ModeAuto}, "chosen", "")
 			if err != nil {
 				return nil, err
 			}
 			return agent, nil
 		},
 		Cancel: func(t *testing.T) (harness.Agent, error) {
-			return startAgy(t.Context(), command("cancel"), harness.Options{}, "chosen", "")
+			return open(t.Context(), command("cancel"), harness.Options{}, "chosen", "")
 		},
 	}.Run(t)
 }

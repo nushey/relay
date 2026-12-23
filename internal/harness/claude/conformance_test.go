@@ -13,16 +13,16 @@ func TestAgentConformance(t *testing.T) {
 		Name: "claude", Prompt: "delegate", Secret: "test-secret",
 		RedactsProgress: true,
 		Open: func(t *testing.T, options harness.Options) (harness.Agent, error) {
-			return startClaude(t.Context(), fakeClaude(t, "deny"), options, "detected-provider-model", "")
+			return open(t.Context(), fakeClaude(t, "deny"), options, "detected-provider-model", "")
 		},
 		Quota: func(t *testing.T, options harness.Options) (harness.Agent, error) {
-			return startClaude(t.Context(), fakeClaude(t, "quota"), options, "detected-provider-model", "")
+			return open(t.Context(), fakeClaude(t, "quota"), options, "detected-provider-model", "")
 		},
 		FailWithSecret: func(t *testing.T, options harness.Options) (harness.Agent, error) {
-			return startClaude(t.Context(), fakeClaude(t, "failed-secret-result"), options, "", "")
+			return open(t.Context(), fakeClaude(t, "failed-secret-result"), options, "", "")
 		},
 		MissingSession: func(t *testing.T) (harness.Agent, error) {
-			agent, err := startClaude(t.Context(), fakeClaude(t, "orchestrator"), harness.Options{}, "", "missing-id")
+			agent, err := open(t.Context(), fakeClaude(t, "orchestrator"), harness.Options{}, "", "missing-id")
 			if err != nil {
 				return nil, err
 			}
@@ -30,7 +30,7 @@ func TestAgentConformance(t *testing.T) {
 		},
 		RejectMode: func(t *testing.T) (harness.Agent, error) {
 			t.Setenv("RELAY_TEST_MODE", "bypassPermissions")
-			agent, err := startClaude(t.Context(), fakeClaude(t, "orchestrator"), harness.Options{Mode: harness.ModeAsk}, "", "")
+			agent, err := open(t.Context(), fakeClaude(t, "orchestrator"), harness.Options{Mode: harness.ModeAsk}, "", "")
 			if err != nil {
 				return nil, err
 			}
@@ -38,7 +38,7 @@ func TestAgentConformance(t *testing.T) {
 		},
 		Cancel: func(t *testing.T) (harness.Agent, error) {
 			testkit.ListenForChild(t)
-			return startClaude(t.Context(), fakeClaude(t, "hang"), harness.Options{}, "", "")
+			return open(t.Context(), fakeClaude(t, "hang"), harness.Options{}, "", "")
 		},
 	}.Run(t)
 }

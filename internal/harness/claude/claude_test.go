@@ -22,7 +22,7 @@ import (
 
 func TestSurvivingChild(t *testing.T) { testkit.SurvivingChild() }
 
-func fakeClaude(t *testing.T, scenario string) claudeCommand {
+func fakeClaude(t *testing.T, scenario string) launcher {
 	for _, key := range []string{
 		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
 		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
@@ -63,7 +63,7 @@ func TestClaudeProcess(t *testing.T) {
 		}
 	}
 	decoder := json.NewDecoder(os.Stdin)
-	var request claudeFrame
+	var request frame
 	if decoder.Decode(&request) != nil {
 		os.Exit(13)
 	}
@@ -78,7 +78,7 @@ func TestClaudeProcess(t *testing.T) {
 		if scenario == "usage" || scenario == "usage-unavailable" || scenario == "usage-error" {
 			fmt.Println(`{"type":"system","subtype":"hook_started","hook_name":"pre"}`)
 			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[]}}}`)
-			var usageReq claudeFrame
+			var usageReq frame
 			if decoder.Decode(&usageReq) != nil || usageReq.Type != "control_request" || usageReq.RequestID != "relay-usage" || !strings.Contains(string(usageReq.Request), `"get_usage"`) {
 				os.Exit(16)
 			}
@@ -194,7 +194,7 @@ func TestClaudeProcess(t *testing.T) {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
 	case "question", "question-cancel", "question-secret":
-		claudeQuestionProcess(decoder, scenario)
+		questionProcess(decoder, scenario)
 		os.Exit(0)
 	}
 	if scenario == "early-exit" {
@@ -242,7 +242,7 @@ func TestClaudeProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-func claudeQuestionProcess(decoder *json.Decoder, scenario string) {
+func questionProcess(decoder *json.Decoder, scenario string) {
 	questions := `[{"question":"Which scope?","header":"Scope","options":[{"label":"Narrow","description":"One file"},{"label":"Wide","description":"All files"}],"multiSelect":false},` +
 		`{"question":"Which checks?","header":"Checks","options":[{"label":"Tests","description":"Run tests"},{"label":"Lint","description":"Run lint"}],"multiSelect":true}]`
 	if scenario == "question-secret" {
@@ -300,6 +300,10 @@ func claudeQuestionProcess(decoder *json.Decoder, scenario string) {
 	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
+func runTestTurn(ctx context.Context, command launcher, args []string, expected, task string, options harness.Options, server string) (string, string, string, error) {
+	return runTurn(ctx, command, args, expected, task, options, server, options.Mode == harness.ModeAsk, func(*activeTurn) {})
+}
+
 func TestClaudeQuestions(t *testing.T) {
 	for _, test := range []struct {
 		scenario string
@@ -329,7 +333,7 @@ func TestClaudeQuestions(t *testing.T) {
 			if test.nilAsk {
 				host.OnAsk = nil
 			}
-			text, _, _, err := claudeTurn(ctx, fakeClaude(t, test.scenario), nil, "", "Ask me", harness.Options{Host: host}, "")
+			text, _, _, err := runTestTurn(ctx, fakeClaude(t, test.scenario), nil, "", "Ask me", harness.Options{Host: host}, "")
 			if err != nil || text != "finished" {
 				t.Fatalf("turn = %q, %v", text, err)
 			}
@@ -355,7 +359,7 @@ func TestClaudeRejectsMismatchedSessionBeforeApproval(t *testing.T) {
 		t.Fatal("received an approval for a different session")
 		return false
 	}}}
-	agent, err := startClaude(t.Context(), fakeClaude(t, "different-session"), options, "", "original-thread")
+	agent, err := open(t.Context(), fakeClaude(t, "different-session"), options, "", "original-thread")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +372,7 @@ func TestClaudeRejectsMismatchedSessionBeforeApproval(t *testing.T) {
 func TestClaudeNativeID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := startClaude(ctx, fakeClaude(t, "orchestrator"), harness.Options{}, "", "missing-id"); !errors.Is(err, harness.ErrSessionNotFound) {
+	if _, err := open(ctx, fakeClaude(t, "orchestrator"), harness.Options{}, "", "missing-id"); !errors.Is(err, harness.ErrSessionNotFound) {
 		t.Fatalf("missing session error = %v", err)
 	}
 	fake := fakeClaude(t, "failed-turn")
@@ -379,7 +383,7 @@ func TestClaudeNativeID(t *testing.T) {
 		}
 		return fake(ctx, executable, args...)
 	}
-	claude, err := startClaude(ctx, command, harness.Options{}, "", "")
+	claude, err := open(ctx, command, harness.Options{}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,11 +403,11 @@ func TestClaudeNativeID(t *testing.T) {
 }
 
 func TestClaudeModels(t *testing.T) {
-	models, err := claudeModels(context.Background(), fakeClaude(t, "models"))
+	models, err := discover(context.Background(), fakeClaude(t, "models"))
 	if err != nil || !reflect.DeepEqual(models.IDs, []string{"detected-provider-model"}) || !reflect.DeepEqual(models.Aliases, []string{"detected-alias"}) {
 		t.Fatalf("models = %+v, err = %v", models, err)
 	}
-	models, err = claudeModels(context.Background(), fakeClaude(t, "models-skills"))
+	models, err = discover(context.Background(), fakeClaude(t, "models-skills"))
 	wantSkills := []harness.Skill{
 		{Name: "deploy", Description: "Deploy app"},
 		{Name: "review", Description: "Code review"},
@@ -462,7 +466,7 @@ func TestClaudeSession(t *testing.T) {
 	var activities []harness.ActivityEvent
 	report := func(tool string) { progress = append(progress, tool) }
 	activity := func(e harness.ActivityEvent) { activities = append(activities, e) }
-	claude, err := startClaude(ctx, command, harness.Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret", Host: harnesstest.Host{OnProgress: report, OnActivity: activity}}, "requested-model", "")
+	claude, err := open(ctx, command, harness.Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret", Host: harnesstest.Host{OnProgress: report, OnActivity: activity}}, "requested-model", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +494,7 @@ func TestClaudeSession(t *testing.T) {
 	if _, err := claude.Turn(ctx, "after close"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("closed session returned %v", err)
 	}
-	worker, err := startClaude(ctx, command, harness.Options{}, "", id)
+	worker, err := open(ctx, command, harness.Options{}, "", id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +510,7 @@ func TestClaudeSession(t *testing.T) {
 			t.Fatalf("temporary MCP configuration still exists: %v", err)
 		}
 	}
-	allowed := "--allowedTools=" + strings.Join(claudeReadOnlyTools(toolNames[0]), ",")
+	allowed := "--allowedTools=" + strings.Join(readOnlyTools(toolNames[0]), ",")
 	for i, want := range [][]string{
 		{"--allow-dangerously-skip-permissions", "--model=requested-model", "--session-id=" + id, "--mcp-config", paths[0], allowed},
 		{"--allow-dangerously-skip-permissions", "--model=requested-model", "--resume=" + id, "--mcp-config", paths[1], allowed},
@@ -533,7 +537,7 @@ func TestClaudeCancel(t *testing.T) {
 	}
 	for _, missing = range []bool{false, true} {
 		scenario, flags = "hang", nil
-		claude, err := startClaude(t.Context(), command, harness.Options{}, "", "")
+		claude, err := open(t.Context(), command, harness.Options{}, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -586,12 +590,12 @@ func TestClaudeReadOnlyMCPAutoAllow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			frame := claudeFrame{Type: "control_request", RequestID: "req-1", Request: req}
+			frame := frame{Type: "control_request", RequestID: "req-1", Request: req}
 			opts := harness.Options{Host: harnesstest.Host{OnApprove: func(harness.Permission) bool {
 				prompted = true
 				return false
 			}}}
-			if err := claudePermission(json.NewEncoder(&out), frame, opts, server); err != nil {
+			if err := answerRequest(json.NewEncoder(&out), frame, opts, server); err != nil {
 				t.Fatal(err)
 			}
 			if prompted != tc.wantPrompt {
@@ -624,7 +628,7 @@ func TestClaudeSecretRedaction(t *testing.T) {
 			OnNotify: func(message string) { notices = append(notices, message) },
 		},
 	}
-	text, _, _, err := claudeTurn(ctx, fakeClaude(t, "question-secret"), nil, "", "Ask me", options, "")
+	text, _, _, err := runTestTurn(ctx, fakeClaude(t, "question-secret"), nil, "", "Ask me", options, "")
 	if err != nil || text != "finished" {
 		t.Fatalf("turn = %q, %v", text, err)
 	}
@@ -636,7 +640,7 @@ func TestClaudeSecretRedaction(t *testing.T) {
 	}
 	for _, scenario := range []string{"failed-secret-result", "failed-secret-subtype"} {
 		t.Run(scenario, func(t *testing.T) {
-			claude, err := startClaude(ctx, fakeClaude(t, scenario), harness.Options{Secret: secret}, "", "")
+			claude, err := open(ctx, fakeClaude(t, scenario), harness.Options{Secret: secret}, "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -676,7 +680,7 @@ func TestClaudeTurns(t *testing.T) {
 					return test.scenario == "allow"
 				}
 			}
-			claude, err := startClaude(ctx, fakeClaude(t, test.scenario), harness.Options{Host: harnesstest.Host{OnApprove: approve}}, "detected-provider-model", "")
+			claude, err := open(ctx, fakeClaude(t, test.scenario), harness.Options{Host: harnesstest.Host{OnApprove: approve}}, "detected-provider-model", "")
 			var result, model string
 			if err == nil {
 				defer claude.Close()
@@ -711,7 +715,7 @@ func TestClaudeRequestIsReadable(t *testing.T) {
 		{"mcp__docs__publish", `{"page":"home"}`,
 			harness.Permission{Action: "use the tool mcp__docs__publish", Detail: "{\n  \"page\": \"home\"\n}"}},
 	} {
-		if got := claudeRequest(test.tool, json.RawMessage(test.input)); !reflect.DeepEqual(got, test.want) {
+		if got := toolRequest(test.tool, json.RawMessage(test.input)); !reflect.DeepEqual(got, test.want) {
 			t.Errorf("%s %s = %+v", test.tool, test.input, got)
 		}
 	}
@@ -742,7 +746,7 @@ func TestClaudeModes(t *testing.T) {
 			flags = args
 			return fake(ctx, name, args...)
 		}
-		claude, err := startClaude(t.Context(), command, harness.Options{Mode: test.mode}, "", "")
+		claude, err := open(t.Context(), command, harness.Options{Mode: test.mode}, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -762,7 +766,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 	defer cancel()
 
 	t.Run("idle returns ErrLiveModeUnsupported", func(t *testing.T) {
-		claude, err := startClaude(ctx, fakeClaude(t, "live-mode"), harness.Options{Mode: harness.ModeAsk}, "", "")
+		claude, err := open(ctx, fakeClaude(t, "live-mode"), harness.Options{Mode: harness.ModeAsk}, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -789,7 +793,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 				}
 			}},
 		}
-		claude, err := startClaude(ctx, fakeClaude(t, "live-mode"), opts, "", "")
+		claude, err := open(ctx, fakeClaude(t, "live-mode"), opts, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -838,7 +842,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 				}
 			}},
 		}
-		claude, err := startClaude(ctx, fakeClaude(t, "live-mode"), opts, "", "")
+		claude, err := open(ctx, fakeClaude(t, "live-mode"), opts, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -866,7 +870,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 	t.Run("reports rejected control_response as ErrModeRejected", func(t *testing.T) {
 		started := make(chan struct{}, 1)
 		opts := harness.Options{Mode: harness.ModeAsk, Host: harnesstest.Host{OnActivity: func(harness.ActivityEvent) { started <- struct{}{} }}}
-		claude, err := startClaude(ctx, fakeClaude(t, "live-mode-reject"), opts, "", "")
+		claude, err := open(ctx, fakeClaude(t, "live-mode-reject"), opts, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -890,7 +894,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 	t.Run("emits activity in yolo mode", func(t *testing.T) {
 		t.Setenv("RELAY_TEST_MODE", "bypassPermissions")
 		var activities []harness.ActivityEvent
-		claude, err := startClaude(ctx, fakeClaude(t, "orchestrator"), harness.Options{
+		claude, err := open(ctx, fakeClaude(t, "orchestrator"), harness.Options{
 			Mode:   harness.ModeYolo,
 			Secret: "test-secret",
 			Host:   harnesstest.Host{OnActivity: func(e harness.ActivityEvent) { activities = append(activities, e) }},
@@ -917,7 +921,7 @@ func TestClaudeUsage(t *testing.T) {
 	defer cancel()
 
 	t.Run("parses five_hour, seven_day, and model-scoped limits skipping unrelated frames", func(t *testing.T) {
-		got := claudeUsage(ctx, fakeClaude(t, "usage"))
+		got := usage(ctx, fakeClaude(t, "usage"))
 		t5h, _ := time.Parse(time.RFC3339, "2026-12-22T20:00:00Z")
 		t7d, _ := time.Parse(time.RFC3339, "2026-12-28T00:00:00Z")
 		want := harness.ProviderUsage{
@@ -944,21 +948,21 @@ func TestClaudeUsage(t *testing.T) {
 	})
 
 	t.Run("handles rate_limits_available false as non-fatal note", func(t *testing.T) {
-		got := claudeUsage(ctx, fakeClaude(t, "usage-unavailable"))
+		got := usage(ctx, fakeClaude(t, "usage-unavailable"))
 		if got.Err != "" || got.Plan != "pro" || got.Note == "" || len(got.Groups) != 0 {
 			t.Fatalf("usage-unavailable = %+v", got)
 		}
 	})
 
 	t.Run("handles unsupported get_usage control_response as non-fatal note", func(t *testing.T) {
-		got := claudeUsage(ctx, fakeClaude(t, "usage-error"))
+		got := usage(ctx, fakeClaude(t, "usage-error"))
 		if got.Err != "" || !strings.Contains(got.Note, "get_usage unsupported") || len(got.Groups) != 0 {
 			t.Fatalf("usage-error = %+v", got)
 		}
 	})
 
 	t.Run("reports auth error when not on Claude subscription", func(t *testing.T) {
-		got := claudeUsage(ctx, fakeClaude(t, "api-key"))
+		got := usage(ctx, fakeClaude(t, "api-key"))
 		if !strings.Contains(got.Err, "without a Claude subscription") {
 			t.Fatalf("api-key usage = %+v", got)
 		}
@@ -973,7 +977,7 @@ func TestClaudeReadOnly(t *testing.T) {
 		}
 		return fakeClaude(t, "orchestrator")(ctx, name, args...)
 	}
-	claude, err := startClaude(t.Context(), command, harness.Options{ReadOnly: true, WorkDir: t.TempDir()}, "", "")
+	claude, err := open(t.Context(), command, harness.Options{ReadOnly: true, WorkDir: t.TempDir()}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -984,18 +988,18 @@ func TestClaudeReadOnly(t *testing.T) {
 	if !slices.Contains(flags, "--disallowedTools=Edit,MultiEdit,Write,NotebookEdit") {
 		t.Fatalf("flags = %q", flags)
 	}
-	for _, tool := range claudeEditTools {
+	for _, tool := range editTools {
 		var reply strings.Builder
-		event := claudeFrame{RequestID: "r1", Request: json.RawMessage(`{"subtype":"can_use_tool","tool_name":"` + tool + `","input":{"file_path":"a.go"}}`)}
+		event := frame{RequestID: "r1", Request: json.RawMessage(`{"subtype":"can_use_tool","tool_name":"` + tool + `","input":{"file_path":"a.go"}}`)}
 		options := harness.Options{ReadOnly: true, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { t.Fatal("read-only edit reached approval"); return true }}}
-		if err := claudePermission(json.NewEncoder(&reply), event, options, ""); err != nil || !strings.Contains(reply.String(), `"behavior":"deny"`) {
+		if err := answerRequest(json.NewEncoder(&reply), event, options, ""); err != nil || !strings.Contains(reply.String(), `"behavior":"deny"`) {
 			t.Fatalf("%s reply = %s, %v", tool, reply.String(), err)
 		}
 	}
 }
 
 func TestClaudeCloseWaitsForTurn(t *testing.T) {
-	claude, err := startClaude(t.Context(), fakeClaude(t, "hang"), harness.Options{}, "", "")
+	claude, err := open(t.Context(), fakeClaude(t, "hang"), harness.Options{}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1020,7 +1024,7 @@ func TestClaudeSetModeDuringOpenPermission(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	asked, release := make(chan struct{}), make(chan struct{})
-	claude, err := startClaude(ctx, fakeClaude(t, "blocked-permission"), harness.Options{Mode: harness.ModeAsk, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool {
+	claude, err := open(ctx, fakeClaude(t, "blocked-permission"), harness.Options{Mode: harness.ModeAsk, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool {
 		close(asked)
 		<-release
 		return true
@@ -1048,7 +1052,7 @@ func TestClaudeSetModeDuringOpenPermission(t *testing.T) {
 func answer(t *testing.T, options harness.Options, request string) string {
 	t.Helper()
 	var out strings.Builder
-	if err := claudePermission(json.NewEncoder(&out), claudeFrame{RequestID: "r1", Request: json.RawMessage(request)}, options, ""); err != nil {
+	if err := answerRequest(json.NewEncoder(&out), frame{RequestID: "r1", Request: json.RawMessage(request)}, options, ""); err != nil {
 		t.Fatal(err)
 	}
 	return out.String()
