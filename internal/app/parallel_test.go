@@ -95,11 +95,11 @@ func (r *parallelRun) run(t *testing.T, input string) {
 
 func (r *parallelRun) job(t *testing.T, task string) session.Job {
 	t.Helper()
-	i := slices.IndexFunc(r.history.Jobs, func(j session.Job) bool { return j.Task == task })
+	i := slices.IndexFunc(r.conversation.history.Jobs, func(j session.Job) bool { return j.Task == task })
 	if i < 0 {
-		t.Fatalf("no job %q in %+v", task, r.history.Jobs)
+		t.Fatalf("no job %q in %+v", task, r.conversation.history.Jobs)
 	}
-	return r.history.Jobs[i]
+	return r.conversation.history.Jobs[i]
 }
 
 func barrier(n int) func() error {
@@ -138,8 +138,8 @@ func TestParallelReadFanOut(t *testing.T) {
 	a.run(t, "review")
 	for _, task := range []string{"a", "b", "c"} {
 		job := a.job(t, task)
-		if job.State != session.StateCompleted || job.Result != "done "+task || a.history.Diffs[job.ID] != "Read-only job." {
-			t.Fatalf("job = %+v diff = %q", job, a.history.Diffs[job.ID])
+		if job.State != session.StateCompleted || job.Result != "done "+task || a.conversation.history.Diffs[job.ID] != "Read-only job." {
+			t.Fatalf("job = %+v diff = %q", job, a.conversation.history.Diffs[job.ID])
 		}
 		if len(a.returns) != 1 || !strings.Contains(a.returns[0], job.ID) {
 			t.Fatalf("return prompt = %q", a.returns)
@@ -253,7 +253,7 @@ func TestParallelPartialFailure(t *testing.T) {
 	})
 	a.run(t, "review")
 	if a.job(t, "a").State != session.StateFailed || a.job(t, "b").State != session.StateCompleted {
-		t.Fatalf("jobs = %+v", a.history.Jobs)
+		t.Fatalf("jobs = %+v", a.conversation.history.Jobs)
 	}
 	if len(a.returns) != 1 || !strings.Contains(a.returns[0], "Delegation is disabled") || !strings.Contains(a.log(), "read-only drift check skipped") {
 		t.Fatalf("returns = %q log = %q", a.returns, a.log())
@@ -281,16 +281,16 @@ func TestParallelPartialQuotaAndRetry(t *testing.T) {
 	b := a.job(t, "b")
 	a.run(t, "/retry "+b.ID+" alt/x")
 	if a.job(t, "b").State != session.StateCompleted || a.job(t, "a").State != session.StatePaused || len(a.returns) != 0 {
-		t.Fatalf("jobs = %+v", a.history.Jobs)
+		t.Fatalf("jobs = %+v", a.conversation.history.Jobs)
 	}
 	if saved, _, _ = a.store.List(); len(saved[0].PausedJobs) != 1 {
 		t.Fatalf("paused = %+v", saved[0].PausedJobs)
 	}
 	a.run(t, "/retry alt/x")
 	if a.job(t, "a").State != session.StateCompleted || len(a.returns) != 1 || len(a.coord.Snapshot().PausedJobs) != 0 {
-		t.Fatalf("jobs = %+v returns = %q", a.history.Jobs, a.returns)
+		t.Fatalf("jobs = %+v returns = %q", a.conversation.history.Jobs, a.returns)
 	}
-	for _, job := range a.history.Jobs {
+	for _, job := range a.conversation.history.Jobs {
 		if !strings.Contains(a.returns[0], job.ID) {
 			t.Fatalf("return prompt misses %s: %q", job.ID, a.returns[0])
 		}
@@ -458,7 +458,7 @@ func TestWorktreeParallelWritersMerge(t *testing.T) {
 	r.expectPatch(t, a, "gone.txt")
 	r.expectPatch(t, b, "GIT binary patch")
 	r.expectWorktrees(t, 0)
-	if diff := r.history.Diffs[a.ID]; !strings.Contains(diff, "base.txt") || strings.Contains(diff, "new.txt") {
+	if diff := r.conversation.history.Diffs[a.ID]; !strings.Contains(diff, "base.txt") || strings.Contains(diff, "new.txt") {
 		t.Fatalf("diff is not isolated: %q", diff)
 	}
 	if _, err := r.command(t.Context(), "/diff "+b.ID); err != nil || !strings.Contains(r.log(), "new.txt") {
@@ -490,7 +490,7 @@ func TestWorktreeConflictIsPreservedAcrossBatches(t *testing.T) {
 	b := r.job(t, "b")
 	preserved = b.WorktreePath
 	if r.job(t, "a").WorktreePath != "" || b.State != session.StateCompleted || !slices.Equal(b.ConflictFiles, []string{"base.txt"}) || preserved == "" {
-		t.Fatalf("jobs = %+v\n%s", r.history.Jobs, r.log())
+		t.Fatalf("jobs = %+v\n%s", r.conversation.history.Jobs, r.log())
 	}
 	if len(r.returns) != 1 || !strings.Contains(r.returns[0], "Delegation is disabled") || !strings.Contains(r.returns[0], preserved) {
 		t.Fatalf("returns = %q", r.returns)
@@ -526,7 +526,7 @@ func TestWorktreeNewSessionRemovesPreserved(t *testing.T) {
 	}
 	r.run(t, "write")
 	r.expectWorktrees(t, 1)
-	old := r.history.ID
+	old := r.conversation.history.ID
 	if _, err := r.command(t.Context(), "/new"); err != nil {
 		t.Fatal(err)
 	}
@@ -579,7 +579,7 @@ func TestWorktreeMixedBatch(t *testing.T) {
 	r.run(t, "both")
 	expectFile(t, "base.txt", "written\n")
 	if r.job(t, "read").State != session.StateCompleted || r.job(t, "write").State != session.StateCompleted || strings.Contains(r.log(), "working tree changed") {
-		t.Fatalf("jobs = %+v\n%s", r.history.Jobs, r.log())
+		t.Fatalf("jobs = %+v\n%s", r.conversation.history.Jobs, r.log())
 	}
 	r.expectWorktrees(t, 0)
 }
@@ -700,14 +700,14 @@ func TestWorktreeQuotaAndRetry(t *testing.T) {
 	expectFile(t, "a.txt", "a\n")
 	b := r.job(t, "b")
 	if b.State != session.StatePaused || len(r.coord.Snapshot().PausedJobs) != 3 || len(r.returns) != 0 {
-		t.Fatalf("jobs = %+v", r.history.Jobs)
+		t.Fatalf("jobs = %+v", r.conversation.history.Jobs)
 	}
 	r.expectPatch(t, b, "b.partial")
 	r.expectWorktrees(t, 0)
 	r.run(t, "/retry "+b.ID+" alt/x")
 	expectFile(t, "b.txt", "b\n")
 	if dirs["b"] != "" || r.job(t, "b").State != session.StateCompleted || len(r.coord.Snapshot().PausedJobs) != 2 {
-		t.Fatalf("single retry: dir = %q jobs = %+v", dirs["b"], r.history.Jobs)
+		t.Fatalf("single retry: dir = %q jobs = %+v", dirs["b"], r.conversation.history.Jobs)
 	}
 	r.run(t, "/retry alt/x")
 	expectFile(t, "c.txt", "c\n")
@@ -763,7 +763,7 @@ func TestWorktreeSetupApproval(t *testing.T) {
 			replies = []string{"n"}
 			r.run(t, "denied")
 			if prompts != 1 || launched != 0 || runs() != 0 || r.job(t, "a").State != session.StateFailed {
-				t.Fatalf("prompts=%d launched=%d jobs=%+v", prompts, launched, r.history.Jobs)
+				t.Fatalf("prompts=%d launched=%d jobs=%+v", prompts, launched, r.conversation.history.Jobs)
 			}
 			r.expectWorktrees(t, 0)
 			for _, task := range batch {
@@ -869,13 +869,13 @@ func TestCleanKeepsOtherSessionsWorktrees(t *testing.T) {
 		return path
 	}
 	current, other, integrating, elsewhere, orphan := dir("current"), dir("other"), dir("integrating-"), dir("elsewhere"), dir("orphan")
-	r.history = session.History{ID: "current-session", Jobs: []session.Job{{ID: "c", State: session.StateCompleted, WorktreePath: current}}}
+	r.conversation.history = session.History{ID: "current-session", Jobs: []session.Job{{ID: "c", State: session.StateCompleted, WorktreePath: current}}}
 	save := func(store *session.Store, h session.History) {
 		if err := store.Save(&h); err != nil {
 			t.Fatal(err)
 		}
 	}
-	save(r.store, r.history)
+	save(r.store, r.conversation.history)
 	save(r.store, session.History{ID: "other-session", Jobs: []session.Job{
 		{ID: "o", State: session.StateCompleted, WorktreePath: other},
 		{ID: "integrating-job", State: session.StateIntegrating},
@@ -910,8 +910,8 @@ func TestCleanKeepsOtherSessionsWorktrees(t *testing.T) {
 			t.Fatal("kept", path, err, r.log())
 		}
 	}
-	if r.history.Jobs[0].WorktreePath != "" {
-		t.Fatalf("job = %+v", r.history.Jobs[0])
+	if r.conversation.history.Jobs[0].WorktreePath != "" {
+		t.Fatalf("job = %+v", r.conversation.history.Jobs[0])
 	}
 }
 

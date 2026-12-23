@@ -67,7 +67,7 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		}
 	case "/model":
 		if args == "" {
-			a.system("Orchestrator · " + a.activeTarget())
+			a.system("Orchestrator · " + a.conversation.target())
 			return true, nil
 		}
 		name, model, err := c.Target(args)
@@ -77,9 +77,10 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		a.liveModeMu.Lock()
 		defer a.liveModeMu.Unlock()
 		state := c.Snapshot()
-		a.history.Paused, a.history.PausedJobs, a.history.Principal = state.Paused, state.PausedJobs, state.Principal
+		h := a.conversation.snapshot()
+		h.Paused, h.PausedJobs, h.Principal = state.Paused, state.PausedJobs, state.Principal
 		gitStatus, _ := changes.Status(ctx)
-		handoff := session.Handoff(&a.history, gitStatus)
+		handoff := session.Handoff(&h, gitStatus)
 		if err = a.open(ctx, name, model, ""); err != nil {
 			return true, err
 		}
@@ -88,9 +89,7 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		if c.Principal != nil {
 			return false, nil
 		}
-		if a.history.ID != "" {
-			return true, a.save()
-		}
+		return true, a.saveStarted()
 	case "/mode":
 		if args == "" {
 			a.stateMu.Lock()
@@ -143,17 +142,15 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		}
 		a.system(fmt.Sprintf("Removed %d preserved worktree(s).", removed))
 		a.activity.publish()
-		if a.history.ID != "" {
-			return true, a.save()
-		}
+		return true, a.saveStarted()
 	case "/skill":
 		skills := a.activeSkills()
 		if len(skills) > 0 {
 			a.publishSkills()
 		}
 		if len(skills) == 0 {
-			if a.history.Harness != "" {
-				a.system("No skills available for " + a.history.Harness + ".")
+			if name, _ := a.conversation.active(); name != "" {
+				a.system("No skills available for " + name + ".")
 			} else {
 				a.system("No skills available.")
 			}
@@ -183,14 +180,16 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		}
 		a.system(strings.Join(lines, "\n"))
 	case "/jobs":
-		if len(a.history.Jobs) == 0 {
+		jobs := a.conversation.jobs()
+		if len(jobs) == 0 {
 			a.system("No delegations yet.")
 			return true, nil
 		}
-		for _, job := range a.history.Jobs {
+		for _, job := range jobs {
 			a.ui.Entry(tui.RoleSubagent, jobLabel(job), jobBody(job))
 		}
 	case "/diff":
+		h := a.conversation.snapshot()
 		if args == "" {
 			head, err := changes.Head(ctx)
 			if errors.Is(err, changes.ErrOutsideRepository) {
@@ -205,10 +204,10 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 				return true, err
 			}
 			a.diff("Current state", describe(current, nil))
-			if a.history.TurnDiff != "" {
-				a.diff("Changes during the last turn", a.history.TurnDiff)
+			if h.TurnDiff != "" {
+				a.diff("Changes during the last turn", h.TurnDiff)
 			}
-		} else if diff, ok := a.history.Diffs[args]; ok {
+		} else if diff, ok := h.Diffs[args]; ok {
 			a.diff("Changes during delegation "+args, diff)
 		} else {
 			return true, errors.New("unknown delegation")
@@ -257,13 +256,8 @@ func (a *app) switchModeLocked(ctx context.Context, mode, fallback harness.Mode)
 	a.stateMu.Lock()
 	a.options.Mode = mode
 	a.pendingMode = ""
-	agent := a.agent
-	hasThread := agent != nil || a.history.NativeID != "" || a.history.ID == ""
 	a.stateMu.Unlock()
-	if agent != nil {
-		agent.Close()
-	}
-	if hasThread {
+	if a.conversation.stop() {
 		if err := a.openThread(ctx); err != nil {
 			a.stateMu.Lock()
 			a.options.Mode = fallback
@@ -278,10 +272,8 @@ func (a *app) switchModeLocked(ctx context.Context, mode, fallback harness.Mode)
 		harness.ModeAuto: "each CLI decides what needs your approval",
 		harness.ModeYolo: "commands and file edits run without approval",
 	}[mode])
-	if a.history.ID != "" {
-		if err := a.save(); err != nil {
-			return err
-		}
+	if err := a.saveStarted(); err != nil {
+		return err
 	}
 	return a.store.SaveMode(string(mode))
 }

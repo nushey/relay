@@ -1,0 +1,236 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"maps"
+	"slices"
+	"sync"
+
+	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/session"
+)
+
+type conversation struct {
+	saveMu    sync.Mutex
+	stateMu   sync.Mutex
+	history   session.History
+	agent     harness.Agent
+	agentMode harness.Mode
+	fresh     bool
+	unproven  bool
+}
+
+func (c *conversation) load(h session.History) {
+	if h.Diffs == nil {
+		h.Diffs = map[string]string{}
+	}
+	c.stateMu.Lock()
+	c.history = h
+	c.stateMu.Unlock()
+}
+
+func (c *conversation) snapshot() session.History {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.snapshotLocked()
+}
+
+func (c *conversation) snapshotLocked() session.History {
+	h := c.history
+	h.Entries = slices.Clone(h.Entries)
+	h.Goals = slices.Clone(h.Goals)
+	h.Jobs = slices.Clone(h.Jobs)
+	h.Diffs = maps.Clone(h.Diffs)
+	return h
+}
+
+func (c *conversation) save(store *session.Store, coord *session.Coordinator) error {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	state := coord.Snapshot()
+	c.stateMu.Lock()
+	if c.agent != nil {
+		c.history.NativeID = c.agent.ID()
+	}
+	if c.history.ID == "" {
+		c.history.ID = rand.Text()
+	}
+	c.history.Paused, c.history.PausedJobs, c.history.Batch = state.Paused, state.PausedJobs, state.Batch
+	c.history.Principal, c.history.Handoff = state.Principal, state.Handoff
+	saved := c.snapshotLocked()
+	c.stateMu.Unlock()
+	return store.Save(&saved)
+}
+
+func (c *conversation) id() string {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.history.ID
+}
+
+func (c *conversation) target() string {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return formatTarget(c.history.Harness, c.history.Model, c.history.Observed)
+}
+
+func (c *conversation) setTarget(name, model string) {
+	c.stateMu.Lock()
+	c.history.Harness, c.history.Model = name, model
+	c.stateMu.Unlock()
+}
+
+func (c *conversation) active() (string, harness.Agent) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.history.Harness, c.agent
+}
+
+func (c *conversation) launched() (harness.Agent, harness.Mode) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.agent, c.agentMode
+}
+
+func (c *conversation) thread() (name, model, resume string, unproven bool) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	resume = c.history.NativeID
+	if c.fresh {
+		resume = ""
+	}
+	return c.history.Harness, c.history.Model, resume, c.unproven
+}
+
+func (c *conversation) swap(agent harness.Agent, name, model string, mode harness.Mode, fresh bool) {
+	c.stateMu.Lock()
+	prev := c.agent
+	c.agent, c.agentMode, c.fresh, c.unproven = agent, mode, fresh, fresh
+	c.history.Harness, c.history.Model, c.history.NativeID, c.history.Observed = name, model, agent.ID(), agent.Model()
+	c.stateMu.Unlock()
+	if prev != nil {
+		prev.Close()
+	}
+}
+
+func (c *conversation) setAgentMode(agent harness.Agent, mode harness.Mode) bool {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if c.agent != agent {
+		return false
+	}
+	c.agentMode = mode
+	return true
+}
+
+func (c *conversation) stop() (reopen bool) {
+	c.stateMu.Lock()
+	agent := c.agent
+	reopen = agent != nil || c.history.NativeID != "" || c.history.ID == ""
+	c.stateMu.Unlock()
+	if agent != nil {
+		agent.Close()
+	}
+	return reopen
+}
+
+func (c *conversation) close() {
+	c.stateMu.Lock()
+	prev := c.agent
+	c.agent, c.agentMode, c.fresh, c.unproven = nil, "", false, false
+	c.stateMu.Unlock()
+	if prev != nil {
+		prev.Close()
+	}
+}
+
+func (c *conversation) turn(ctx context.Context, agent harness.Agent, input string) (string, error) {
+	c.stateMu.Lock()
+	c.fresh = false
+	c.stateMu.Unlock()
+	text, err := agent.Turn(ctx, input)
+	c.stateMu.Lock()
+	c.unproven = c.unproven && err != nil
+	c.stateMu.Unlock()
+	return text, err
+}
+
+func (c *conversation) observe() (name, model string, changed bool) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if c.agent == nil {
+		return "", "", false
+	}
+	model = c.agent.Model()
+	if model == "" || model == c.history.Observed {
+		return "", "", false
+	}
+	c.history.Observed = model
+	return c.history.Harness, model, true
+}
+
+func (c *conversation) addGoal(goal string) {
+	c.stateMu.Lock()
+	c.history.Goals = append(c.history.Goals, goal)
+	c.stateMu.Unlock()
+}
+
+func (c *conversation) addEntry(entry session.Entry) {
+	c.stateMu.Lock()
+	c.history.Entries = append(c.history.Entries, entry)
+	c.stateMu.Unlock()
+}
+
+func (c *conversation) setDiff(jobID, diff string) {
+	c.stateMu.Lock()
+	c.history.Diffs[jobID] = diff
+	c.stateMu.Unlock()
+}
+
+func (c *conversation) setTurnDiff(diff string) {
+	c.stateMu.Lock()
+	c.history.TurnDiff = diff
+	c.stateMu.Unlock()
+}
+
+func (c *conversation) jobs() []session.Job {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return slices.Clone(c.history.Jobs)
+}
+
+func (c *conversation) record(job session.Job) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.recordLocked(job)
+}
+
+func (c *conversation) refresh(coord *session.Coordinator, id string) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if job, err := coord.Lookup(id); err == nil {
+		c.recordLocked(job)
+	}
+}
+
+func (c *conversation) recordLocked(job session.Job) {
+	for i := range c.history.Jobs {
+		if c.history.Jobs[i].ID == job.ID {
+			c.history.Jobs[i] = job
+			return
+		}
+	}
+	c.history.Jobs = append(c.history.Jobs, job)
+}
+
+func (c *conversation) dropWorktree(coord *session.Coordinator, dir string) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	for i := range c.history.Jobs {
+		if c.history.Jobs[i].WorktreePath == dir {
+			c.history.Jobs[i].WorktreePath = ""
+			coord.SetWorktree(c.history.Jobs[i].ID, "")
+		}
+	}
+}

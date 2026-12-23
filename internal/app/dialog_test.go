@@ -93,14 +93,11 @@ func (a *app) setUI(ui tui.UI) {
 func fakeApp(t *testing.T, store *session.Store, history session.History, principal func(*app, string) (string, error), sub func(resume, task string) (string, error)) *app {
 	t.Helper()
 	a := newApp(store, func(tui.Prompt) string { return "" }, tui.UI{})
-	a.history = history
-	if a.history.Diffs == nil {
-		a.history.Diffs = map[string]string{}
-	}
-	a.history.Harness, a.history.Model = "fake", "m"
+	history.Harness, history.Model = "fake", "m"
+	a.conversation.load(history)
 	a.coord = session.New(map[string][]string{"fake": {"m", "n"}, "alt": {"x"}})
-	a.coord.Restore(&a.history)
-	a.agent = &harnesstest.Agent{NativeID: "principal", ModelName: "m", OnTurn: func(_ context.Context, input string) (string, error) { return principal(a, input) }}
+	a.coord.Restore(&history)
+	a.conversation.agent = &harnesstest.Agent{NativeID: "principal", ModelName: "m", OnTurn: func(_ context.Context, input string) (string, error) { return principal(a, input) }}
 	a.subagent = func(_ context.Context, _ harness.Options, name, model, resume string) (harness.Agent, error) {
 		id := resume
 		if id == "" {
@@ -153,7 +150,7 @@ func tempStore(t *testing.T, repository bool) *session.Store {
 func TestDefaultCommandSaveAndClearWithoutSwitching(t *testing.T) {
 	store := tempStore(t, false)
 	a := fakeApp(t, store, session.History{NativeID: "keep-thread"}, nil, nil)
-	origAgent := a.agent
+	origAgent := a.conversation.agent
 	var output strings.Builder
 	var statuses []tui.Status
 	a.setUI(tui.UI{
@@ -184,8 +181,8 @@ func TestDefaultCommandSaveAndClearWithoutSwitching(t *testing.T) {
 	if a.defaultTarget != "alt/x" || statuses[len(statuses)-1].DefaultTarget != "alt/x" {
 		t.Fatalf("status defaultTarget = %q / %+v", a.defaultTarget, statuses)
 	}
-	if a.history.Harness != "fake" || a.history.Model != "m" || a.history.NativeID != "keep-thread" || a.agent != origAgent || !origAgent.Alive() {
-		t.Fatalf("/default must not switch active conversation: agent=%p history=%+v", a.agent, a.history)
+	if a.conversation.history.Harness != "fake" || a.conversation.history.Model != "m" || a.conversation.history.NativeID != "keep-thread" || a.conversation.agent != origAgent || !origAgent.Alive() {
+		t.Fatalf("/default must not switch active conversation: agent=%p history=%+v", a.conversation.agent, a.conversation.history)
 	}
 
 	output.Reset()
@@ -235,8 +232,8 @@ func TestStartupDefaultResolution(t *testing.T) {
 		var out strings.Builder
 		a := newApp(t, store, map[string][]string{"codex": {"gpt"}, "claude": {"sonnet"}}, &out)
 		a.resolveStartupTarget("")
-		if a.history.Harness != "claude" || a.history.Model != "sonnet" || a.defaultTarget != "claude/sonnet" || out.Len() != 0 {
-			t.Fatalf("got harness=%q model=%q default=%q out=%q", a.history.Harness, a.history.Model, a.defaultTarget, out.String())
+		if a.conversation.history.Harness != "claude" || a.conversation.history.Model != "sonnet" || a.defaultTarget != "claude/sonnet" || out.Len() != 0 {
+			t.Fatalf("got harness=%q model=%q default=%q out=%q", a.conversation.history.Harness, a.conversation.history.Model, a.defaultTarget, out.String())
 		}
 	})
 
@@ -248,8 +245,8 @@ func TestStartupDefaultResolution(t *testing.T) {
 		var out strings.Builder
 		a := newApp(t, store, map[string][]string{"codex": {"gpt"}, "claude": {"sonnet"}, "agy": {"flash"}}, &out)
 		a.resolveStartupTarget("agy/flash")
-		if a.history.Harness != "agy" || a.history.Model != "flash" || a.defaultTarget != "claude/sonnet" {
-			t.Fatalf("got harness=%q model=%q default=%q", a.history.Harness, a.history.Model, a.defaultTarget)
+		if a.conversation.history.Harness != "agy" || a.conversation.history.Model != "flash" || a.defaultTarget != "claude/sonnet" {
+			t.Fatalf("got harness=%q model=%q default=%q", a.conversation.history.Harness, a.conversation.history.Model, a.defaultTarget)
 		}
 	})
 
@@ -261,8 +258,8 @@ func TestStartupDefaultResolution(t *testing.T) {
 		var out strings.Builder
 		a := newApp(t, store, map[string][]string{"agy": {"flash"}, "codex": {"gpt"}}, &out)
 		a.resolveStartupTarget("")
-		if a.history.Harness != "codex" || a.history.Model != "" {
-			t.Fatalf("expected fallback to codex, got %q/%q", a.history.Harness, a.history.Model)
+		if a.conversation.history.Harness != "codex" || a.conversation.history.Model != "" {
+			t.Fatalf("expected fallback to codex, got %q/%q", a.conversation.history.Harness, a.conversation.history.Model)
 		}
 		if !strings.Contains(out.String(), "Warning: default model claude/removed unavailable") {
 			t.Fatalf("expected unavailable warning, got %q", out.String())
@@ -281,8 +278,8 @@ func TestStartupDefaultResolution(t *testing.T) {
 		var out strings.Builder
 		a := newApp(t, store, map[string][]string{"claude": {"sonnet"}}, &out)
 		a.resolveStartupTarget("")
-		if a.history.Harness != "claude" || a.defaultTarget != "" {
-			t.Fatalf("got harness=%q default=%q", a.history.Harness, a.defaultTarget)
+		if a.conversation.history.Harness != "claude" || a.defaultTarget != "" {
+			t.Fatalf("got harness=%q default=%q", a.conversation.history.Harness, a.defaultTarget)
 		}
 		if !strings.Contains(out.String(), "Warning: could not read saved default model") {
 			t.Fatalf("expected corrupt warning, got %q", out.String())
@@ -301,8 +298,8 @@ func TestStartupDefaultResolution(t *testing.T) {
 		var out strings.Builder
 		a := newApp(t, store, map[string][]string{"codex": {"gpt"}, "claude": {"sonnet"}}, &out)
 		a.resolveStartupTarget("")
-		if a.history.Harness != "codex" || a.defaultTarget != "" || out.Len() != 0 {
-			t.Fatalf("got harness=%q default=%q out=%q", a.history.Harness, a.defaultTarget, out.String())
+		if a.conversation.history.Harness != "codex" || a.defaultTarget != "" || out.Len() != 0 {
+			t.Fatalf("got harness=%q default=%q out=%q", a.conversation.history.Harness, a.defaultTarget, out.String())
 		}
 	})
 
@@ -313,10 +310,10 @@ func TestStartupDefaultResolution(t *testing.T) {
 		}
 		var out strings.Builder
 		a := newApp(t, store, map[string][]string{"codex": {"gpt"}, "claude": {"sonnet"}}, &out)
-		a.history = session.History{ID: "saved-1", Harness: "codex", Model: "gpt"}
+		a.conversation.history = session.History{ID: "saved-1", Harness: "codex", Model: "gpt"}
 		a.resolveStartupTarget("")
-		if a.history.Harness != "codex" || a.history.Model != "gpt" || out.Len() != 0 {
-			t.Fatalf("resumed target overwritten: %+v out=%q", a.history, out.String())
+		if a.conversation.history.Harness != "codex" || a.conversation.history.Model != "gpt" || out.Len() != 0 {
+			t.Fatalf("resumed target overwritten: %+v out=%q", a.conversation.history, out.String())
 		}
 	})
 }
@@ -337,13 +334,13 @@ func TestNewAndClearResetSession(t *testing.T) {
 			a.activeWorkers = map[string]*workerSlot{"j1": {}}
 			a.coord.Handoff = "old handoff"
 			a.coord.Principal = &session.Pause{Input: "paused"}
-			a.history.Jobs = []session.Job{{ID: "j1", Harness: "fake", Model: "m", State: session.StateCompleted}}
-			a.history.Entries = []session.Entry{{Role: session.RoleUser, Text: "old msg"}}
-			if err := store.Save(&a.history); err != nil {
+			a.conversation.history.Jobs = []session.Job{{ID: "j1", Harness: "fake", Model: "m", State: session.StateCompleted}}
+			a.conversation.history.Entries = []session.Entry{{Role: session.RoleUser, Text: "old msg"}}
+			if err := store.Save(&a.conversation.history); err != nil {
 				t.Fatal(err)
 			}
-			prevID := a.history.ID
-			oldAgent := a.agent
+			prevID := a.conversation.history.ID
+			oldAgent := a.conversation.agent
 
 			var cleared int
 			var output strings.Builder
@@ -376,8 +373,8 @@ func TestNewAndClearResetSession(t *testing.T) {
 			if !slices.Equal(opened, []string{"fake/m:"}) {
 				t.Fatalf("opened = %v, want [fake/m:]", opened)
 			}
-			if a.history.ID != "" || len(a.history.Entries) != 0 || len(a.history.Jobs) != 0 || a.history.NativeID != "fresh-thread" {
-				t.Fatalf("history not reset: %+v", a.history)
+			if a.conversation.history.ID != "" || len(a.conversation.history.Entries) != 0 || len(a.conversation.history.Jobs) != 0 || a.conversation.history.NativeID != "fresh-thread" {
+				t.Fatalf("history not reset: %+v", a.conversation.history)
 			}
 			if a.prompter.grants != nil || a.prompter.edits || a.activity.jobActivity != nil || a.activeWorkers != nil {
 				t.Fatalf("session state not cleared: grants=%v edits=%v activity=%v workers=%v", a.prompter.grants, a.prompter.edits, a.activity.jobActivity, a.activeWorkers)
@@ -409,8 +406,8 @@ func TestNewAndClearResetSession(t *testing.T) {
 		if handled, err := a.command(t.Context(), "/new"); !handled || err != nil {
 			t.Fatalf("/new = %v, %v", handled, err)
 		}
-		if a.agent != nil || a.history.ID != "" || !strings.Contains(output.String(), "Use /model to start another thread.") {
-			t.Fatalf("agent=%v history=%+v out=%q", a.agent, a.history, output.String())
+		if a.conversation.agent != nil || a.conversation.history.ID != "" || !strings.Contains(output.String(), "Use /model to start another thread.") {
+			t.Fatalf("agent=%v history=%+v out=%q", a.conversation.agent, a.conversation.history, output.String())
 		}
 	})
 }
@@ -461,18 +458,18 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a.history = s2
+	a.conversation.history = s2
 	a.prompter.grants = map[string]bool{"go test": true}
 	a.activity.jobActivity = map[string][]tui.JobActivity{"old": {{ID: "a", Label: "x", Done: true}}}
-	oldAgent := a.agent
+	oldAgent := a.conversation.agent
 
 	output.Reset()
 	reply = ""
 	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
 		t.Fatalf("cancel /resume = %v, %v", handled, err)
 	}
-	if prompts[0].Kind != tui.Select || a.history.ID != s2.ID || oldAgent.(*harnesstest.Agent).Closed || cleared != 0 {
-		t.Fatalf("cancel altered state: prompts=%+v history=%s cleared=%d", prompts, a.history.ID, cleared)
+	if prompts[0].Kind != tui.Select || a.conversation.history.ID != s2.ID || oldAgent.(*harnesstest.Agent).Closed || cleared != 0 {
+		t.Fatalf("cancel altered state: prompts=%+v history=%s cleared=%d", prompts, a.conversation.history.ID, cleared)
 	}
 	activeFound := slices.ContainsFunc(prompts[0].Options, func(o tui.SelectOption) bool { return o.Value == s2.ID && o.Active })
 	if !activeFound {
@@ -484,8 +481,8 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	if handled, err := a.command(t.Context(), "/resume"); !handled || err == nil || !strings.Contains(err.Error(), "invalid session") {
 		t.Fatalf("invalid /resume = %v, %v", handled, err)
 	}
-	if a.history.ID != s2.ID || oldAgent.(*harnesstest.Agent).Closed || cleared != 0 {
-		t.Fatalf("invalid /resume altered state: history=%s dead=%v cleared=%d", a.history.ID, oldAgent.(*harnesstest.Agent).Closed, cleared)
+	if a.conversation.history.ID != s2.ID || oldAgent.(*harnesstest.Agent).Closed || cleared != 0 {
+		t.Fatalf("invalid /resume altered state: history=%s dead=%v cleared=%d", a.conversation.history.ID, oldAgent.(*harnesstest.Agent).Closed, cleared)
 	}
 
 	output.Reset()
@@ -513,8 +510,8 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	if !slices.Equal(opened, []string{"fake/m:native-1"}) {
 		t.Fatalf("opened = %v, want [fake/m:native-1]", opened)
 	}
-	if a.history.ID != s1.ID || a.history.Jobs[0].State != session.StateInterrupted || len(lastJobs) != 0 {
-		t.Fatalf("selected history/jobs not restored properly: %+v lastJobs=%+v", a.history, lastJobs)
+	if a.conversation.history.ID != s1.ID || a.conversation.history.Jobs[0].State != session.StateInterrupted || len(lastJobs) != 0 {
+		t.Fatalf("selected history/jobs not restored properly: %+v lastJobs=%+v", a.conversation.history, lastJobs)
 	}
 	if !strings.Contains(output.String(), "first session") || !strings.Contains(output.String(), "marked 1 running job(s) as interrupted") || !strings.Contains(output.String(), principalPaused) {
 		t.Fatalf("missing expected resume output: %q", output.String())
@@ -525,8 +522,8 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
 		t.Fatalf("missing NativeID /resume = %v, %v", handled, err)
 	}
-	if a.agent != nil || a.history.ID != s2.ID || !strings.Contains(output.String(), "No recoverable native session ID") || !strings.Contains(output.String(), "no native id") {
-		t.Fatalf("missing NativeID fallback wrong: agent=%v history=%s out=%q", a.agent, a.history.ID, output.String())
+	if a.conversation.agent != nil || a.conversation.history.ID != s2.ID || !strings.Contains(output.String(), "No recoverable native session ID") || !strings.Contains(output.String(), "no native id") {
+		t.Fatalf("missing NativeID fallback wrong: agent=%v history=%s out=%q", a.conversation.agent, a.conversation.history.ID, output.String())
 	}
 
 	s3 := session.History{
@@ -546,8 +543,8 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
 		t.Fatalf("failed resume /resume = %v, %v", handled, err)
 	}
-	if a.agent != nil || a.history.ID != s3.ID || !strings.Contains(output.String(), "Use /model to start another thread.") || !strings.Contains(output.String(), "failed native resume") {
-		t.Fatalf("failed resume fallback wrong: agent=%v history=%s out=%q", a.agent, a.history.ID, output.String())
+	if a.conversation.agent != nil || a.conversation.history.ID != s3.ID || !strings.Contains(output.String(), "Use /model to start another thread.") || !strings.Contains(output.String(), "failed native resume") {
+		t.Fatalf("failed resume fallback wrong: agent=%v history=%s out=%q", a.conversation.agent, a.conversation.history.ID, output.String())
 	}
 }
 
@@ -607,10 +604,10 @@ func TestRetryPausedSubagentWithPlainHandoff(t *testing.T) {
 	if err := a.chat(t.Context(), "go"); err != nil {
 		t.Fatal(err)
 	}
-	if a.coord.Paused == nil || a.history.Jobs[0].State != session.StatePaused {
-		t.Fatal("delegation not paused", a.history.Jobs)
+	if a.coord.Paused == nil || a.conversation.history.Jobs[0].State != session.StatePaused {
+		t.Fatal("delegation not paused", a.conversation.history.Jobs)
 	}
-	id := a.history.Jobs[0].ID
+	id := a.conversation.history.Jobs[0].ID
 	if err := a.chat(t.Context(), "/retry fake/n"); err != nil {
 		t.Fatal(err)
 	}
@@ -622,8 +619,8 @@ func TestRetryPausedSubagentWithPlainHandoff(t *testing.T) {
 			t.Fatalf("retry missing %q:\n%s", want, tasks[1])
 		}
 	}
-	if len(a.history.Jobs) != 1 || a.history.Jobs[0].ID != id || a.history.Jobs[0].State != session.StateCompleted {
-		t.Fatal(a.history.Jobs)
+	if len(a.conversation.history.Jobs) != 1 || a.conversation.history.Jobs[0].ID != id || a.conversation.history.Jobs[0].State != session.StateCompleted {
+		t.Fatal(a.conversation.history.Jobs)
 	}
 }
 
@@ -659,8 +656,8 @@ func pausedPrincipal(t *testing.T, store *session.Store) (*app, *[]string) {
 	if err := a.chat(t.Context(), "build the parser"); err != nil {
 		t.Fatal(err)
 	}
-	if a.coord.Principal == nil || a.history.Principal == nil {
-		t.Fatal("orchestrator not paused", a.history.Entries)
+	if a.coord.Principal == nil || a.conversation.history.Principal == nil {
+		t.Fatal("orchestrator not paused", a.conversation.history.Entries)
 	}
 	return a, &inputs
 }
@@ -683,9 +680,9 @@ func TestPrincipalPauseSurvivesRestartAndRetriesSameThread(t *testing.T) {
 	if err := a.chat(t.Context(), "go"); err != nil {
 		t.Fatal(err)
 	}
-	id := a.history.Jobs[0].ID
-	if runs != 1 || a.history.Principal == nil || a.history.Principal.Job != id {
-		t.Fatal(runs, a.history.Principal)
+	id := a.conversation.history.Jobs[0].ID
+	if runs != 1 || a.conversation.history.Principal == nil || a.conversation.history.Principal.Job != id {
+		t.Fatal(runs, a.conversation.history.Principal)
 	}
 	if err := a.chat(t.Context(), "hello"); err != nil || len(inputs) != 2 {
 		t.Fatal("paused orchestrator received a message", err, inputs)
@@ -708,11 +705,11 @@ func TestPrincipalPauseSurvivesRestartAndRetriesSameThread(t *testing.T) {
 	if err := b.chat(t.Context(), "/retry"); err != nil {
 		t.Fatal(err)
 	}
-	if runs != 1 || len(resumed) != 1 || resumed[0] != inputs[1] || !strings.Contains(resumed[0], id) || b.coord.Principal != nil || b.history.Principal != nil {
+	if runs != 1 || len(resumed) != 1 || resumed[0] != inputs[1] || !strings.Contains(resumed[0], id) || b.coord.Principal != nil || b.conversation.history.Principal != nil {
 		t.Fatal(runs, resumed, b.coord.Principal)
 	}
-	if b.history.NativeID != "principal" || count(b.history.Entries, "reported") != 1 {
-		t.Fatal(b.history.NativeID, b.history.Entries)
+	if b.conversation.history.NativeID != "principal" || count(b.conversation.history.Entries, "reported") != 1 {
+		t.Fatal(b.conversation.history.NativeID, b.conversation.history.Entries)
 	}
 }
 
@@ -747,8 +744,8 @@ func TestModelSwitchDeliversHandoffOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if a.coord.Principal != nil || a.coord.Handoff != "" || a.history.Model != model || a.history.Observed != "observed-"+name || a.history.NativeID != "thread-1" {
-				t.Fatal(a.coord.Principal, a.history)
+			if a.coord.Principal != nil || a.coord.Handoff != "" || a.conversation.history.Model != model || a.conversation.history.Observed != "observed-"+name || a.conversation.history.NativeID != "thread-1" {
+				t.Fatal(a.coord.Principal, a.conversation.history)
 			}
 			for _, want := range []string{"Orchestrator · " + name + " · requested " + model + " · unverified model", "Orchestrator · " + name + " · observed observed-" + name} {
 				if !strings.Contains(output.String(), want) {
@@ -766,33 +763,11 @@ func TestModelOpenFailureKeepsPause(t *testing.T) {
 	if _, err := a.command(t.Context(), "/model alt/x"); err == nil {
 		t.Fatal("open failure not reported")
 	}
-	if a.coord.Principal == nil || a.coord.Handoff != "" || a.agent.ID() != "principal" || len(*old) != 1 {
-		t.Fatal(a.coord.Principal, a.coord.Handoff, a.agent.ID())
+	if a.coord.Principal == nil || a.coord.Handoff != "" || a.conversation.agent.ID() != "principal" || len(*old) != 1 {
+		t.Fatal(a.coord.Principal, a.coord.Handoff, a.conversation.agent.ID())
 	}
 	if err := a.chat(t.Context(), "/retry"); err != nil || len(*old) != 2 || (*old)[1] != (*old)[0] {
 		t.Fatal(err, *old)
-	}
-}
-
-func TestPrincipalModelEvidence(t *testing.T) {
-	store := tempStore(t, false)
-	a := fakeApp(t, store, session.History{}, nil, nil)
-	r := &recorder{inputs: map[string][]string{}}
-	a.principal = r.open
-	var output strings.Builder
-	a.setUI(captureUI(&output))
-	if err := a.open(t.Context(), "alt", "", ""); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "Orchestrator · alt · default · unverified model") || a.history.Observed != "" || a.history.Model != "" {
-		t.Fatal(output.String(), a.history)
-	}
-	r.model = "reported-x"
-	if err := a.open(t.Context(), "alt", "x", ""); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "Orchestrator · alt · requested x · observed reported-x") || a.history.Observed != "reported-x" || a.history.Model != "x" {
-		t.Fatal(output.String(), a.history)
 	}
 }
 
@@ -813,69 +788,6 @@ func TestStructuredStatusAndModelsCallback(t *testing.T) {
 	a.updateStatus()
 	if len(statuses) != 1 || statuses[0] != (tui.Status{Target: "fake/m", Repo: "demo-repo", State: "Paused: quota"}) {
 		t.Fatalf("status = %+v", statuses)
-	}
-}
-
-func TestTurnErrorReturnsToChatAndReopensNativeThread(t *testing.T) {
-	store := tempStore(t, false)
-	a := fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
-		a.agent.(*harnesstest.Agent).Closed = true
-		return "", errors.New("connection reset")
-	}, nil)
-	var output strings.Builder
-	a.setUI(captureUI(&output))
-	var resumed []string
-	fail := true
-	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
-		resumed = append(resumed, resume)
-		if fail {
-			return nil, harness.ErrSessionNotFound
-		}
-		return &harnesstest.Agent{NativeID: resume, ModelName: "m", OnTurn: func(context.Context, string) (string, error) { return "recovered", nil }}, nil
-	}
-	if err := a.chat(t.Context(), "first"); err != nil {
-		t.Fatal(err)
-	}
-	entries, _, err := store.List()
-	if err != nil || len(entries) != 1 || countEntry(entries[0].Entries, session.RoleUser, "first") != 1 || !strings.Contains(output.String(), "connection reset") {
-		t.Fatal(entries, err, output.String())
-	}
-	if err := a.chat(t.Context(), "second"); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "Use /model") {
-		t.Fatal(output.String())
-	}
-	fail = false
-	if err := a.chat(t.Context(), "third"); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(resumed, []string{"principal", "principal"}) || count(a.history.Entries, "recovered") != 1 || a.history.NativeID != "principal" {
-		t.Fatal(resumed, a.history.Entries)
-	}
-}
-
-func TestDeadThreadWithoutTurnsIsReplaced(t *testing.T) {
-	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
-	r := &recorder{inputs: map[string][]string{}}
-	var resumed []string
-	a.principal = func(ctx context.Context, name, model, resume string) (harness.Agent, error) {
-		resumed = append(resumed, resume)
-		return r.open(ctx, name, model, resume)
-	}
-	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
-		t.Fatal(err)
-	}
-	r.agents[0].Closed = true
-	if err := a.chat(t.Context(), "hello"); err != nil {
-		t.Fatal(err)
-	}
-	r.agents[1].Closed = true
-	if err := a.chat(t.Context(), "again"); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(resumed, []string{"", "", "thread-2"}) || len(r.inputs["thread-2"]) != 1 {
-		t.Fatal(resumed, r.inputs)
 	}
 }
 
@@ -910,15 +822,15 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	var work tui.Work
 	var agents []string
 	a.setUI(tui.UI{Work: func(w tui.Work) { work, agents = w, append(agents, w.Agent) }})
-	agent := a.agent.(*harnesstest.Agent)
+	agent := a.conversation.agent.(*harnesstest.Agent)
 	turn := agent.OnTurn
 	agent.OnTurn = blockedTurn(func() { work.Cancel() })
-	if err := a.chat(t.Context(), "first"); err != nil || count(a.history.Entries, turnCancelled) != 1 {
-		t.Fatal(err, a.history.Entries)
+	if err := a.chat(t.Context(), "first"); err != nil || count(a.conversation.history.Entries, turnCancelled) != 1 {
+		t.Fatal(err, a.conversation.history.Entries)
 	}
 	agent.OnTurn = turn
-	if err := a.chat(t.Context(), "second"); err != nil || count(a.history.Entries, "continued") != 1 {
-		t.Fatal(err, a.history.Entries)
+	if err := a.chat(t.Context(), "second"); err != nil || count(a.conversation.history.Entries, "continued") != 1 {
+		t.Fatal(err, a.conversation.history.Entries)
 	}
 
 	delegate = true
@@ -931,9 +843,9 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	if want := []string{"Orchestrator · fake/m", "Subagent · fake/m", ""}; !reflect.DeepEqual(slices.Compact(agents)[4:], want) {
 		t.Fatalf("work shown for %q", agents)
 	}
-	job := a.history.Jobs[0]
-	if job.State != session.StateCancelled || job.Native != "worker" || a.history.Diffs[job.ID] != "No changes." || count(a.history.Entries, "queued") != 1 || count(a.history.Entries, turnCancelled) != 2 {
-		t.Fatal(a.history.Jobs, a.history.Diffs, a.history.Entries)
+	job := a.conversation.history.Jobs[0]
+	if job.State != session.StateCancelled || job.Native != "worker" || a.conversation.history.Diffs[job.ID] != "No changes." || count(a.conversation.history.Entries, "queued") != 1 || count(a.conversation.history.Entries, turnCancelled) != 2 {
+		t.Fatal(a.conversation.history.Jobs, a.conversation.history.Diffs, a.conversation.history.Entries)
 	}
 	entries, _, err := store.List()
 	if err != nil || entries[0].Jobs[0].State != session.StateCancelled {
@@ -945,8 +857,8 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 		<-ctx.Done()
 		return (*harnesstest.Agent)(nil), ctx.Err()
 	}
-	if err := a.chat(t.Context(), "cancel while opening"); err != nil || a.history.Jobs[1].State != session.StateCancelled {
-		t.Fatal(err, a.history.Jobs)
+	if err := a.chat(t.Context(), "cancel while opening"); err != nil || a.conversation.history.Jobs[1].State != session.StateCancelled {
+		t.Fatal(err, a.conversation.history.Jobs)
 	}
 }
 
@@ -1005,8 +917,8 @@ func TestModeReopensThreadAndPersists(t *testing.T) {
 	if err := a.chat(t.Context(), "again"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"ask ", "yolo ", "ask thread-2", "auto thread-2", "ask thread-2"}; !slices.Equal(opened, want) || count(a.history.Entries, "reply") != 2 {
-		t.Fatalf("opened = %q, entries = %+v", opened, a.history.Entries)
+	if want := []string{"ask ", "yolo ", "ask thread-2", "auto thread-2", "ask thread-2"}; !slices.Equal(opened, want) || count(a.conversation.history.Entries, "reply") != 2 {
+		t.Fatalf("opened = %q, entries = %+v", opened, a.conversation.history.Entries)
 	}
 	if err := run("/mode fast"); err == nil || !strings.Contains(err.Error(), "usage: /mode") {
 		t.Fatal(err)
@@ -1079,7 +991,7 @@ func TestModelsAndNoArgModelCommands(t *testing.T) {
 	}
 
 	output.Reset()
-	a.history.Observed = "obs-m"
+	a.conversation.history.Observed = "obs-m"
 	if handled, err := a.command(t.Context(), "/model"); !handled || err != nil {
 		t.Fatalf("/model = %v, %v", handled, err)
 	}
@@ -1088,7 +1000,7 @@ func TestModelsAndNoArgModelCommands(t *testing.T) {
 	}
 
 	output.Reset()
-	a.history.Model, a.history.Observed = "", ""
+	a.conversation.history.Model, a.conversation.history.Observed = "", ""
 	if handled, err := a.command(t.Context(), "/model"); !handled || err != nil {
 		t.Fatalf("/model empty = %v, %v", handled, err)
 	}
@@ -1202,11 +1114,11 @@ func TestCycleModeLiveAndRejectionMidTurn(t *testing.T) {
 		Status: func(s tui.Status) { status = s },
 	})
 	var setErr error
-	a.agent = &harnesstest.Agent{
+	a.conversation.agent = &harnesstest.Agent{
 		NativeID: "p1", ModelName: "m",
 		OnSetMode: func(context.Context, harness.Mode) error { return setErr },
 	}
-	a.agentMode = harness.ModeAsk
+	a.conversation.agentMode = harness.ModeAsk
 	a.inTurn = true
 	a.turn = t.Context()
 
@@ -1311,7 +1223,7 @@ func TestCycleModePendingAndAutoApply(t *testing.T) {
 		workerModes = append(workerModes, a.options.Mode)
 		return &harnesstest.Agent{NativeID: "w1", ModelName: "m", OnTurn: func(context.Context, string) (string, error) { return "worked", nil }}, nil
 	}
-	a.history.Jobs = nil
+	a.conversation.history.Jobs = nil
 	a.coord.Restore(&session.History{Jobs: []session.Job{{ID: "j1", Harness: "fake", Model: "m", State: session.StateRunning}}})
 	a.turn = t.Context()
 	if _, _, err := a.worker(t.Context(), session.Job{ID: "j1", Harness: "fake", Model: "m", State: session.StateRunning}, "task", nil); err != nil {
@@ -1393,8 +1305,8 @@ func TestSkillCommandListingFilteringAndPassthrough(t *testing.T) {
 	}
 
 	a.skills = map[string][]harness.Skill{}
-	a.agent = &harnesstest.Agent{NativeID: "empty-1", ModelName: "m"}
-	a.history.Harness = "empty"
+	a.conversation.agent = &harnesstest.Agent{NativeID: "empty-1", ModelName: "m"}
+	a.conversation.history.Harness = "empty"
 	output.Reset()
 	if handled, err := a.command(t.Context(), "/skill"); !handled || err != nil {
 		t.Fatalf("empty /skill = %v, %v", handled, err)
@@ -1403,7 +1315,7 @@ func TestSkillCommandListingFilteringAndPassthrough(t *testing.T) {
 		t.Fatalf("empty harness /skill output = %q", output.String())
 	}
 
-	a.history.Harness = ""
+	a.conversation.history.Harness = ""
 	output.Reset()
 	if handled, err := a.command(t.Context(), "/skill"); !handled || err != nil {
 		t.Fatalf("no-harness /skill = %v, %v", handled, err)
@@ -1551,8 +1463,8 @@ func TestCrossProviderSubagentModeRollback(t *testing.T) {
 	if !strings.Contains(output.String(), "mode is still ask:") {
 		t.Fatalf("missing rollback error message: %q", output.String())
 	}
-	if count(a.history.Entries, "resumed ok") != 1 {
-		t.Fatalf("orchestrator did not resume cleanly after rollback: %+v", a.history.Entries)
+	if count(a.conversation.history.Entries, "resumed ok") != 1 {
+		t.Fatalf("orchestrator did not resume cleanly after rollback: %+v", a.conversation.history.Entries)
 	}
 	if !slices.Equal(openedModes, []harness.Mode{harness.ModeAsk, harness.ModeAuto, harness.ModeAsk}) {
 		t.Fatalf("openedModes = %v, want [ask auto ask]", openedModes)

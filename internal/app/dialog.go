@@ -3,7 +3,6 @@ package app
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -30,22 +29,17 @@ const delegatePaused = "Delegation paused on quota. Choose a target with /retry 
 type app struct {
 	prompter      prompter
 	activity      activity
+	conversation  conversation
 	ui            tui.UI
 	repo          string
 	branch        string
 	store         *session.Store
-	history       session.History
 	coord         *session.Coordinator
 	skills        map[string][]harness.Skill
-	agent         harness.Agent
-	agentMode     harness.Mode
 	activeWorkers map[string]*workerSlot
-	fresh         bool
-	unproven      bool
 	turn          context.Context
 	liveModeMu    sync.Mutex
 	stateMu       sync.Mutex
-	saveMu        sync.Mutex
 	inTurn        bool
 	pendingMode   harness.Mode
 	options       harness.Options
@@ -64,7 +58,8 @@ type workerSlot struct {
 func newApp(store *session.Store, ask func(tui.Prompt) string, ui tui.UI) *app {
 	a := &app{store: store, ui: ui}
 	a.prompter = prompter{ask: ask, ui: ui, turn: a.turnCtx, cancelled: a.cancelled, agent: a.activity.agent, deny: a.denyJob}
-	a.activity = activity{ui: ui, jobs: a.jobs}
+	a.activity = activity{ui: ui, jobs: a.conversation.jobs}
+	a.conversation.load(session.History{})
 	return a
 }
 
@@ -116,8 +111,8 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 				return err
 			}
 		}
-		a.history = selected
-		a.replayHistory(interrupted)
+		a.conversation.load(selected)
+		a.replayHistory(selected.Entries, interrupted)
 		a.activity.publish()
 	} else if len(args) == 1 {
 		requestedTarget = args[0]
@@ -130,18 +125,16 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 		a.fail(name + " unavailable · " + unavailable[name])
 	}
 	if len(models) == 0 {
-		if a.history.ID != "" {
+		if a.conversation.id() != "" {
 			ask(tui.Prompt{Kind: tui.Question, Text: "No CLI available. Press Enter to close history."})
 			return nil
 		}
 		return errors.New("no authenticated CLI with available models")
 	}
-	if a.history.Diffs == nil {
-		a.history.Diffs = map[string]string{}
-	}
 	a.coord = session.New(models)
 	a.coord.Aliases = aliases
-	a.coord.Restore(&a.history)
+	restored := a.conversation.snapshot()
+	a.coord.Restore(&restored)
 	a.prepareWorktrees(ctx)
 	a.publishModels()
 	a.resolveStartupTarget(requestedTarget)
@@ -156,11 +149,7 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 	defer stop()
 	a.options = harness.Options{Mode: a.options.Mode, Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, GrantRoot: projectRoot(ctx), Host: orchestratorHost{a}}
 	a.openSession(ctx)
-	defer func() {
-		if a.agent != nil {
-			a.agent.Close()
-		}
-	}()
+	defer a.conversation.close()
 	a.updateStatus()
 	a.publishSkills()
 	a.system(help)
@@ -191,7 +180,7 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 				continue
 			}
 		}
-		if a.agent == nil && !(strings.HasPrefix(text, "/retry ") && a.coord.Paused != nil) {
+		if _, agent := a.conversation.active(); agent == nil && !(strings.HasPrefix(text, "/retry ") && a.coord.Paused != nil) {
 			a.system("Use /model CLI/model")
 			continue
 		}
@@ -225,13 +214,6 @@ func formatTarget(harnessName, model, observed string) string {
 	return harnessName + "/" + model
 }
 
-func (a *app) activeTarget() string {
-	a.stateMu.Lock()
-	h, m, obs := a.history.Harness, a.history.Model, a.history.Observed
-	a.stateMu.Unlock()
-	return formatTarget(h, m, obs)
-}
-
 func (a *app) refreshBranch(ctx context.Context) {
 	branch := changes.Branch(ctx)
 	a.stateMu.Lock()
@@ -247,7 +229,6 @@ func (a *app) updateStatus() {
 	a.stateMu.Lock()
 	mode := a.options.Mode
 	pendingMode := a.pendingMode
-	target := formatTarget(a.history.Harness, a.history.Model, a.history.Observed)
 	defaultTarget := a.defaultTarget
 	branch := a.branch
 	a.stateMu.Unlock()
@@ -255,7 +236,7 @@ func (a *app) updateStatus() {
 	if pendingMode != "" && pendingMode != mode {
 		pending = string(pendingMode)
 	}
-	a.ui.SetStatus(tui.Status{Target: target, DefaultTarget: defaultTarget, Repo: a.repo, Branch: branch, State: state, Mode: string(mode), PendingMode: pending})
+	a.ui.SetStatus(tui.Status{Target: a.conversation.target(), DefaultTarget: defaultTarget, Repo: a.repo, Branch: branch, State: state, Mode: string(mode), PendingMode: pending})
 }
 
 func (a *app) setDefaultTarget(target string) {
@@ -276,28 +257,30 @@ func (a *app) loadDefaultModel() string {
 
 func (a *app) resolveStartupTarget(requestedTarget string) {
 	a.setDefaultTarget(a.loadDefaultModel())
+	h := a.conversation.snapshot()
+	name, model := h.Harness, h.Model
 	if requestedTarget != "" {
-		if name, model, err := a.coord.Target(requestedTarget); err == nil {
-			a.history.Harness, a.history.Model = name, model
-		} else {
-			a.history.Harness, a.history.Model, _ = strings.Cut(requestedTarget, "/")
+		var err error
+		if name, model, err = a.coord.Target(requestedTarget); err != nil {
+			name, model, _ = strings.Cut(requestedTarget, "/")
 		}
-	} else if a.history.ID == "" && a.defaultTarget != "" {
-		if name, model, err := a.coord.Target(a.defaultTarget); err == nil {
-			a.history.Harness, a.history.Model = name, model
+	} else if h.ID == "" && a.defaultTarget != "" {
+		if defaultName, defaultModel, err := a.coord.Target(a.defaultTarget); err == nil {
+			name, model = defaultName, defaultModel
 		} else {
 			a.fail("Warning: default model " + a.defaultTarget + " unavailable; falling back.")
 		}
 	}
-	if a.history.Harness == "" {
+	if name == "" {
 		models := a.coord.Models()
-		for _, name := range registry.DefaultOrder() {
-			if len(models[name]) > 0 {
-				a.history.Harness = name
+		for _, candidate := range registry.DefaultOrder() {
+			if len(models[candidate]) > 0 {
+				name = candidate
 				break
 			}
 		}
 	}
+	a.conversation.setTarget(name, model)
 }
 
 func sessionOptions(sessions []session.History, activeID string) []tui.SelectOption {
@@ -312,8 +295,8 @@ func sessionOptions(sessions []session.History, activeID string) []tui.SelectOpt
 	return opts
 }
 
-func (a *app) replayHistory(interrupted int) {
-	for _, entry := range a.history.Entries {
+func (a *app) replayHistory(entries []session.Entry, interrupted int) {
+	for _, entry := range entries {
 		a.ui.Entry(tuiRole(entry.Role), entry.Title, entry.Text)
 	}
 	if interrupted > 0 {
@@ -322,23 +305,11 @@ func (a *app) replayHistory(interrupted int) {
 }
 
 func (a *app) openSession(ctx context.Context) {
-	if a.history.ID != "" && a.history.NativeID == "" {
+	h := a.conversation.snapshot()
+	if h.ID != "" && h.NativeID == "" {
 		a.system("No recoverable native session ID. History is loaded; use /model to start another thread.")
-	} else if err := a.open(ctx, a.history.Harness, a.history.Model, a.history.NativeID); err != nil {
+	} else if err := a.open(ctx, h.Harness, h.Model, h.NativeID); err != nil {
 		a.fail(err.Error() + " · Use /model to start another thread.")
-	}
-}
-
-func (a *app) closeAgent() {
-	a.stateMu.Lock()
-	prev := a.agent
-	a.agent = nil
-	a.agentMode = ""
-	a.fresh = false
-	a.unproven = false
-	a.stateMu.Unlock()
-	if prev != nil {
-		prev.Close()
 	}
 }
 
@@ -362,16 +333,14 @@ func (a *app) resetSession(ctx context.Context) error {
 	if a.coord != nil {
 		cleaned = a.removeWorktrees(ctx, a.sessionWorktrees())
 	}
-	if cleaned > 0 && a.history.ID != "" {
-		if err := a.store.Save(&a.history); err != nil {
+	h := a.conversation.snapshot()
+	if cleaned > 0 && h.ID != "" {
+		if err := a.store.Save(&h); err != nil {
 			return err
 		}
 	}
-	a.closeAgent()
-	a.stateMu.Lock()
-	curHarness, curModel := a.history.Harness, a.history.Model
-	a.history = session.History{Harness: curHarness, Model: curModel, Diffs: map[string]string{}}
-	a.stateMu.Unlock()
+	a.conversation.close()
+	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model})
 	a.resetSessionState()
 	a.ui.Clear()
 	a.activity.publish()
@@ -379,7 +348,7 @@ func (a *app) resetSession(ctx context.Context) error {
 	if cleaned > 0 {
 		a.system(fmt.Sprintf("Removed %d preserved worktree(s).", cleaned))
 	}
-	if err := a.open(ctx, curHarness, curModel, ""); err != nil {
+	if err := a.open(ctx, h.Harness, h.Model, ""); err != nil {
 		a.fail(err.Error() + " · Use /model to start another thread.")
 	}
 	a.refreshBranch(ctx)
@@ -401,9 +370,7 @@ func (a *app) resumeSession(ctx context.Context) error {
 		a.system("No saved sessions in this directory.")
 		return nil
 	}
-	a.stateMu.Lock()
-	activeID := a.history.ID
-	a.stateMu.Unlock()
+	activeID := a.conversation.id()
 	id := a.prompter.ask(tui.Prompt{Kind: tui.Select, Text: "Resume session", Options: sessionOptions(sessions, activeID)})
 	if id == "" {
 		return nil
@@ -417,9 +384,6 @@ func (a *app) resumeSession(ctx context.Context) error {
 		return errors.New("invalid session")
 	}
 	selected := sessions[idx]
-	if selected.Diffs == nil {
-		selected.Diffs = map[string]string{}
-	}
 	a.recoverWorktrees(&selected)
 	interrupted := markInterrupted(&selected)
 	if interrupted > 0 {
@@ -434,13 +398,13 @@ func (a *app) resumeSession(ctx context.Context) error {
 			return err
 		}
 	}
-	a.closeAgent()
+	a.conversation.close()
 	a.resetSessionState()
 	a.ui.Clear()
-	a.history = selected
-	a.replayHistory(interrupted)
+	a.conversation.load(selected)
+	a.replayHistory(selected.Entries, interrupted)
 	if a.coord != nil {
-		a.coord.Restore(&a.history)
+		a.coord.Restore(&selected)
 	}
 	a.prepareWorktrees(ctx)
 	a.activity.publish()
@@ -479,10 +443,7 @@ func (a *app) publishModels() {
 }
 
 func (a *app) activeSkills() []harness.Skill {
-	a.stateMu.Lock()
-	harnessName := a.history.Harness
-	agent := a.agent
-	a.stateMu.Unlock()
+	harnessName, agent := a.conversation.active()
 	skills := a.skills[harnessName]
 	if len(skills) == 0 && agent != nil {
 		skills = agent.Skills()
@@ -568,11 +529,11 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 	if len(a.coord.Models()[name]) == 0 || model != "" && !a.coord.Available(name, model) {
 		return fmt.Errorf("target unavailable: %s/%s", name, model)
 	}
+	a.stateMu.Lock()
+	opts := a.options
+	a.stateMu.Unlock()
 	open := a.principal
 	if open == nil {
-		a.stateMu.Lock()
-		opts := a.options
-		a.stateMu.Unlock()
 		open = func(ctx context.Context, name, model, resume string) (harness.Agent, error) {
 			return registry.Open(ctx, opts, name, model, resume)
 		}
@@ -581,14 +542,7 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
-	a.stateMu.Lock()
-	prev := a.agent
-	a.agent, a.agentMode, a.fresh, a.unproven = agent, a.options.Mode, resume == "", resume == ""
-	a.history.Harness, a.history.Model, a.history.NativeID, a.history.Observed = name, model, agent.ID(), agent.Model()
-	a.stateMu.Unlock()
-	if prev != nil {
-		prev.Close()
-	}
+	a.conversation.swap(agent, name, model, opts.Mode, resume == "")
 	requested := "default"
 	if model != "" {
 		requested = "requested " + model
@@ -635,9 +589,9 @@ func (a *app) cycleMode(ctx context.Context) {
 	effective := a.options.Mode
 	pending := a.pendingMode
 	slots := slices.Collect(maps.Values(a.activeWorkers))
-	principal := a.agent
 	turnCtx := a.turn
 	a.stateMu.Unlock()
+	_, principal := a.conversation.active()
 
 	if !inTurn {
 		next := nextMode(effective)
@@ -674,6 +628,9 @@ func (a *app) cycleMode(ctx context.Context) {
 			continue
 		}
 		err := setAgentMode(setCtx, slot.agent, next)
+		if err == nil && isPrincipal && !a.conversation.setAgentMode(principal, next) {
+			err = harness.ErrLiveModeUnsupported
+		}
 		if setCtx.Err() != nil && errors.Is(err, setCtx.Err()) {
 			a.liveModeMu.Unlock()
 			return
@@ -701,9 +658,6 @@ func (a *app) cycleMode(ctx context.Context) {
 		failures = append(failures, stuck...)
 	case behind == 0:
 		a.options.Mode, a.pendingMode = next, ""
-		if isPrincipal {
-			a.agentMode = next
-		}
 		line, save = "Mode · "+string(next)+" (applied live)", true
 	case len(failures) > 0 && applied == 0:
 		a.pendingMode = ""
@@ -837,23 +791,19 @@ func (a *app) syncAgentModeLocked(ctx context.Context) error {
 	a.stateMu.Lock()
 	pending := a.pendingMode
 	effective := a.options.Mode
-	agentMode := a.agentMode
-	hasAgent := a.agent != nil
 	a.stateMu.Unlock()
+	agent, agentMode := a.conversation.launched()
 	if pending != "" && pending != effective {
 		a.applyPendingModeLocked(ctx)
 		return nil
 	}
-	if hasAgent && agentMode != "" && agentMode != effective {
+	if agent != nil && agentMode != "" && agentMode != effective {
 		if err := a.switchModeLocked(ctx, effective, agentMode); err != nil {
 			if saveErr := a.store.SaveMode(string(agentMode)); saveErr != nil {
 				a.fail(saveErr.Error())
 			}
 			a.fail(err.Error())
-			a.stateMu.Lock()
-			ag := a.agent
-			a.stateMu.Unlock()
-			if ag != nil && !ag.Alive() {
+			if _, agent = a.conversation.active(); agent != nil && !agent.Alive() {
 				return a.reopen(ctx)
 			}
 		}
@@ -891,16 +841,7 @@ func (a *app) opening(ctx context.Context, open func(context.Context) error) err
 }
 
 func (a *app) openThread(ctx context.Context) error {
-	a.stateMu.Lock()
-	resume := a.history.NativeID
-	fresh := a.fresh
-	unproven := a.unproven
-	harnessName := a.history.Harness
-	model := a.history.Model
-	a.stateMu.Unlock()
-	if fresh {
-		resume = ""
-	}
+	harnessName, model, resume, unproven := a.conversation.thread()
 	err := a.open(ctx, harnessName, model, resume)
 	if unproven && errors.Is(err, harness.ErrSessionNotFound) {
 		return a.open(ctx, harnessName, model, "")
@@ -909,9 +850,7 @@ func (a *app) openThread(ctx context.Context) error {
 }
 
 func (a *app) reopen(ctx context.Context) error {
-	a.stateMu.Lock()
-	harnessName := a.history.Harness
-	a.stateMu.Unlock()
+	harnessName, _ := a.conversation.active()
 	a.system("Restarting " + harnessName + "…")
 	err := a.opening(ctx, a.openThread)
 	if turn := a.turnCtx(); turn != nil && turn.Err() != nil {
@@ -924,72 +863,37 @@ func (a *app) reopen(ctx context.Context) error {
 }
 
 func (a *app) observe() {
-	a.stateMu.Lock()
-	agent := a.agent
-	prev := a.history.Observed
-	harnessName := a.history.Harness
-	a.stateMu.Unlock()
-	if agent == nil {
-		return
-	}
-	if model := agent.Model(); model != "" && model != prev {
-		a.stateMu.Lock()
-		a.history.Observed = model
-		a.stateMu.Unlock()
-		a.systemMessage("Orchestrator · " + harnessName + " · observed " + model)
+	if name, model, changed := a.conversation.observe(); changed {
+		a.systemMessage("Orchestrator · " + name + " · observed " + model)
 		a.updateStatus()
 	}
 }
 
-func (a *app) appendEntry(entry session.Entry) {
-	a.stateMu.Lock()
-	a.history.Entries = append(a.history.Entries, entry)
-	a.stateMu.Unlock()
-}
-
 func (a *app) systemMessage(line string) {
-	a.appendEntry(session.Entry{Role: session.RoleSystem, Text: line})
+	a.conversation.addEntry(session.Entry{Role: session.RoleSystem, Text: line})
 	a.system(line)
 }
 
 func (a *app) errorMessage(line string) {
-	a.appendEntry(session.Entry{Role: session.RoleError, Text: line})
+	a.conversation.addEntry(session.Entry{Role: session.RoleError, Text: line})
 	a.fail(line)
 }
 
 func (a *app) replyMessage(line string) {
-	target := a.activeTarget()
-	a.appendEntry(session.Entry{Role: session.RoleOrchestrator, Title: target, Text: line})
+	target := a.conversation.target()
+	a.conversation.addEntry(session.Entry{Role: session.RoleOrchestrator, Title: target, Text: line})
 	a.ui.Entry(tui.RoleOrchestrator, target, line)
 }
 
 func (a *app) save() error {
-	a.saveMu.Lock()
-	defer a.saveMu.Unlock()
-	state := a.coord.Snapshot()
-	a.stateMu.Lock()
-	agent := a.agent
-	a.stateMu.Unlock()
-	native := ""
-	if agent != nil {
-		native = agent.ID()
+	return a.conversation.save(a.store, a.coord)
+}
+
+func (a *app) saveStarted() error {
+	if a.conversation.id() == "" {
+		return nil
 	}
-	a.stateMu.Lock()
-	if agent != nil {
-		a.history.NativeID = native
-	}
-	if a.history.ID == "" {
-		a.history.ID = rand.Text()
-	}
-	a.history.Paused, a.history.PausedJobs, a.history.Batch = state.Paused, state.PausedJobs, state.Batch
-	a.history.Principal, a.history.Handoff = state.Principal, state.Handoff
-	saved := a.history
-	saved.Entries = slices.Clone(saved.Entries)
-	saved.Goals = slices.Clone(saved.Goals)
-	saved.Jobs = slices.Clone(saved.Jobs)
-	saved.Diffs = maps.Clone(saved.Diffs)
-	a.stateMu.Unlock()
-	return a.store.Save(&saved)
+	return a.save()
 }
 
 func (a *app) chat(ctx context.Context, text string) error {
@@ -1023,9 +927,9 @@ func (a *app) chat(ctx context.Context, text string) error {
 	}
 	a.liveModeMu.Lock()
 	if !resume && cmd != "/retry" {
-		a.history.Goals = append(a.history.Goals, text)
+		a.conversation.addGoal(text)
 	}
-	a.history.Entries = append(a.history.Entries, session.Entry{Role: session.RoleUser, Text: text})
+	a.conversation.addEntry(session.Entry{Role: session.RoleUser, Text: text})
 	baseHead, headErr := changes.Head(ctx)
 	if err := a.save(); err != nil {
 		a.liveModeMu.Unlock()
@@ -1048,7 +952,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 		a.liveModeMu.Unlock()
 	}()
 	defer cancel()
-	a.activity.setWork(tui.Work{Agent: "Orchestrator · " + a.activeTarget(), Cancel: cancel})
+	a.activity.setWork(tui.Work{Agent: "Orchestrator · " + a.conversation.target(), Cancel: cancel})
 	defer func() { a.activity.setWork(tui.Work{}) }()
 	c.Hooks = batchHooks{a, ctx}
 	var persistErr error
@@ -1056,7 +960,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 		if ctx.Err() != nil {
 			return
 		}
-		a.record(j)
+		a.conversation.record(j)
 		a.activity.publish()
 		if j.State != session.StateRunning {
 			if err := a.save(); err != nil {
@@ -1068,7 +972,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 			return
 		}
 		label := jobLabel(j)
-		a.appendEntry(session.Entry{Role: session.RoleSubagent, Title: label, Text: j.Result})
+		a.conversation.addEntry(session.Entry{Role: session.RoleSubagent, Title: label, Text: j.Result})
 		a.ui.Entry(tui.RoleSubagent, label, j.Result)
 		if j.Error != "" {
 			a.errorMessage(j.Error)
@@ -1087,18 +991,18 @@ func (a *app) chat(ctx context.Context, text string) error {
 		if syncErr != nil {
 			return "", syncErr
 		}
-		if a.agent == nil {
+		_, agent := a.conversation.active()
+		if agent == nil {
 			return "", nil
 		}
-		if !a.agent.Alive() {
+		if !agent.Alive() {
 			if err := a.reopen(ctx); err != nil {
 				return "", err
 			}
+			_, agent = a.conversation.active()
 		}
-		a.fresh = false
-		a.activity.working("Orchestrator · " + a.activeTarget())
-		text, err := a.agent.Turn(turnCtx, input)
-		a.unproven = a.unproven && err != nil
+		a.activity.working("Orchestrator · " + a.conversation.target())
+		text, err := a.conversation.turn(turnCtx, agent, input)
 		a.observe()
 		if text != "" {
 			a.replyMessage(text)
@@ -1114,7 +1018,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 		_, err = c.Resume(turnCtx, turn, nil, show)
 	case cmd == "/retry":
 		gitStatus, _ := changes.Status(ctx)
-		h := a.history
+		h := a.conversation.snapshot()
 		h.Paused, h.PausedJobs = nil, nil
 		_, err = c.RetryJob(turnCtx, retryID, arg, session.Handoff(&h, gitStatus), turn, nil, show)
 	default:
@@ -1123,7 +1027,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 	if persistErr != nil {
 		return persistErr
 	}
-	a.history.TurnDiff = recordDiff(ctx, baseHead, headErr)
+	a.conversation.setTurnDiff(recordDiff(ctx, baseHead, headErr))
 	a.refreshBranch(ctx)
 	a.updateStatus()
 	a.publishSkills()
@@ -1176,12 +1080,7 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 		if !readOnly {
 			diff = recordDiff(ctx, baseHead, headErr)
 		}
-		a.stateMu.Lock()
-		defer a.stateMu.Unlock()
-		if a.history.Diffs == nil {
-			a.history.Diffs = map[string]string{}
-		}
-		a.history.Diffs[job.ID] = diff
+		a.conversation.setDiff(job.ID, diff)
 	}()
 	root, workDir := projectRoot(ctx), ""
 	if tree != nil {
@@ -1218,7 +1117,7 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 	a.adoptWorker(ctx, job.ID, worker)
 	if id := worker.ID(); id != job.Native {
 		if _, err = a.coord.Attach(job.ID, id); err == nil {
-			a.refreshJob(job.ID)
+			a.conversation.refresh(a.coord, job.ID)
 			err = a.save()
 		}
 		if err != nil {
@@ -1238,44 +1137,12 @@ func (a *app) jobTitle(job session.Job) string {
 	if len(a.coord.Snapshot().Batch) < 2 {
 		return "Subagent · " + target
 	}
-	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-	number := slices.IndexFunc(a.history.Jobs, func(j session.Job) bool { return j.ID == job.ID }) + 1
+	number := slices.IndexFunc(a.conversation.jobs(), func(j session.Job) bool { return j.ID == job.ID }) + 1
 	return fmt.Sprintf("Subagent [%d] · %s", number, target)
-}
-
-func (a *app) record(j session.Job) {
-	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-	a.recordLocked(j)
-}
-
-func (a *app) refreshJob(id string) {
-	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-	if job, err := a.coord.Lookup(id); err == nil {
-		a.recordLocked(job)
-	}
-}
-
-func (a *app) recordLocked(j session.Job) {
-	for i := range a.history.Jobs {
-		if a.history.Jobs[i].ID == j.ID {
-			a.history.Jobs[i] = j
-			return
-		}
-	}
-	a.history.Jobs = append(a.history.Jobs, j)
-}
-
-func (a *app) jobs() []session.Job {
-	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-	return slices.Clone(a.history.Jobs)
 }
 
 func (a *app) denyJob(id, summary string) {
 	a.coord.Deny(id, summary)
-	a.refreshJob(id)
+	a.conversation.refresh(a.coord, id)
 	a.activity.publish()
 }

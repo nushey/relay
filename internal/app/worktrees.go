@@ -232,7 +232,7 @@ func (h batchHooks) Integrate(ctx context.Context, plan session.BatchPlan, jobs 
 			warnings = append(warnings, "Warning: could not remove worktree: "+err.Error())
 		}
 		if r.job.State == r.before.State {
-			h.a.record(r.job)
+			h.a.conversation.record(r.job)
 		}
 		updated = append(updated, r.job)
 	}
@@ -292,12 +292,7 @@ func (a *app) capture(ctx context.Context, r *writerResult) {
 			diff = "Diff unavailable: " + capture.Blocked
 		}
 	}
-	a.stateMu.Lock()
-	if a.history.Diffs == nil {
-		a.history.Diffs = map[string]string{}
-	}
-	a.history.Diffs[r.job.ID] = describe(diff, nil)
-	a.stateMu.Unlock()
+	a.conversation.setDiff(r.job.ID, describe(diff, nil))
 	if len(capture.Patch) == 0 {
 		return
 	}
@@ -402,7 +397,7 @@ func (a *app) prepareWorktrees(ctx context.Context) {
 		return
 	}
 	var keep []string
-	for _, h := range append(sessions, a.history) {
+	for _, h := range append(sessions, a.conversation.snapshot()) {
 		for _, job := range h.Jobs {
 			if job.State == session.StateIntegrating {
 				keep = append(keep, worktreeName(job.ID))
@@ -456,9 +451,10 @@ func (a *app) cleanableWorktrees() []string {
 		a.fail("Warning: kept orphaned worktrees because saved sessions could not be read: " + reason)
 		return a.sessionWorktrees()
 	}
+	activeID := a.conversation.id()
 	var dirs, names []string
 	for _, h := range sessions {
-		if h.ID == a.history.ID {
+		if h.ID == activeID {
 			continue
 		}
 		for _, job := range h.Jobs {
@@ -476,10 +472,8 @@ func (a *app) cleanableWorktrees() []string {
 }
 
 func (a *app) sessionWorktrees() []string {
-	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
 	var dirs []string
-	for _, job := range a.history.Jobs {
+	for _, job := range a.conversation.jobs() {
 		if job.WorktreePath == "" {
 			continue
 		}
@@ -502,14 +496,7 @@ func (a *app) removeWorktrees(ctx context.Context, dirs []string) int {
 			continue
 		}
 		removed++
-		a.stateMu.Lock()
-		for i := range a.history.Jobs {
-			if a.history.Jobs[i].WorktreePath == dir {
-				a.history.Jobs[i].WorktreePath = ""
-				a.coord.SetWorktree(a.history.Jobs[i].ID, "")
-			}
-		}
-		a.stateMu.Unlock()
+		a.conversation.dropWorktree(a.coord, dir)
 	}
 	return removed
 }

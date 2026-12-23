@@ -80,10 +80,10 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 	if len(activities) < 2 || activities[0].ID != "o1" || activities[0].Done || !activities[1].Done {
 		t.Fatalf("orchestrator activities = %+v", activities)
 	}
-	if slices.ContainsFunc(a.history.Entries, func(e session.Entry) bool {
+	if slices.ContainsFunc(a.conversation.history.Entries, func(e session.Entry) bool {
 		return strings.Contains(e.Text, "go test ./...") || strings.Contains(e.Title, "go test ./...")
 	}) {
-		t.Fatalf("live activity leaked into persisted history entries: %+v", a.history.Entries)
+		t.Fatalf("live activity leaked into persisted history entries: %+v", a.conversation.history.Entries)
 	}
 	saved, _, err := store.List()
 	if err != nil || len(saved) != 1 {
@@ -110,8 +110,8 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 	if !sawLiveActivityAndDenial {
 		t.Fatalf("live activity and denied action not published while running: %+v", published)
 	}
-	if len(a.history.Jobs) != 1 || a.history.Jobs[0].State != session.StateCompleted || a.history.Jobs[0].Result != "done" || a.history.Jobs[0].Observed != "m" {
-		t.Fatalf("history job = %+v", a.history.Jobs)
+	if len(a.conversation.history.Jobs) != 1 || a.conversation.history.Jobs[0].State != session.StateCompleted || a.conversation.history.Jobs[0].Result != "done" || a.conversation.history.Jobs[0].Observed != "m" {
+		t.Fatalf("history job = %+v", a.conversation.history.Jobs)
 	}
 }
 

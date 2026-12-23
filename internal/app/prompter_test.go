@@ -138,12 +138,12 @@ func TestSessionGrantsAndDenials(t *testing.T) {
 	if err := a.chat(t.Context(), "delegate"); err != nil {
 		t.Fatal(err)
 	}
-	if job := a.history.Jobs[0]; job.State != session.StateCompleted || !reflect.DeepEqual(job.Denied, []string{"run a command: git push"}) {
+	if job := a.conversation.history.Jobs[0]; job.State != session.StateCompleted || !reflect.DeepEqual(job.Denied, []string{"run a command: git push"}) {
 		t.Fatalf("job = %+v", job)
 	}
-	wantTitle := jobLabel(a.history.Jobs[0])
-	if !slices.Contains(a.history.Entries, session.Entry{Role: session.RoleSubagent, Title: wantTitle, Text: "done"}) {
-		t.Fatalf("expected structured subagent entry with title %q and result, got %+v", wantTitle, a.history.Entries)
+	wantTitle := jobLabel(a.conversation.history.Jobs[0])
+	if !slices.Contains(a.conversation.history.Entries, session.Entry{Role: session.RoleSubagent, Title: wantTitle, Text: "done"}) {
+		t.Fatalf("expected structured subagent entry with title %q and result, got %+v", wantTitle, a.conversation.history.Entries)
 	}
 	if !strings.Contains(output.String(), "Subagent · fake/m wants to run a command\ngit push") {
 		t.Fatal(output.String())
@@ -232,7 +232,7 @@ func TestParallelCancelWithQueuedPrompt(t *testing.T) {
 	}
 	a.run(t, "review")
 	if prompts != 1 || a.job(t, "a").State != session.StateCancelled || a.job(t, "b").State != session.StateCancelled {
-		t.Fatalf("prompts = %d jobs = %+v", prompts, a.history.Jobs)
+		t.Fatalf("prompts = %d jobs = %+v", prompts, a.conversation.history.Jobs)
 	}
 	if len(a.returns) != 0 || len(a.activeWorkers) != 0 || !strings.Contains(a.log(), turnCancelled) {
 		t.Fatalf("returns = %q workers = %v", a.returns, a.activeWorkers)
