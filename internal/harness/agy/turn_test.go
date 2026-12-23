@@ -27,6 +27,21 @@ func (w heldWrite) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]string{"method": "test/noise", "params": strings.Repeat("a", w.size)})
 }
 
+type startedContext struct {
+	context.Context
+	started *sync.WaitGroup
+}
+
+func (startedContext) Value(any) any { return nil }
+
+func (c startedContext) AfterFunc(f func()) func() bool {
+	c.started.Add(1)
+	return context.AfterFunc(c.Context, func() {
+		defer c.started.Done()
+		f()
+	})
+}
+
 func openGated(t *testing.T, mode string) (agy *agent, reached, proceed chan struct{}) {
 	t.Helper()
 	reached, proceed = make(chan struct{}), make(chan struct{})
@@ -52,9 +67,10 @@ func openGated(t *testing.T, mode string) (agy *agent, reached, proceed chan str
 func cancelDuringHeldWrite(t *testing.T, agy *agent, reached, proceed chan struct{}, size int) (heldWrite, <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
+	callbacks := &sync.WaitGroup{}
 	turn := make(chan error, 1)
 	go func() {
-		_, err := agy.Turn(ctx, "first")
+		_, err := agy.Turn(startedContext{ctx, callbacks}, "first")
 		turn <- err
 	}()
 	<-reached
@@ -62,6 +78,7 @@ func cancelDuringHeldWrite(t *testing.T, agy *agent, reached, proceed chan struc
 	go func() { _ = agy.Send(held) }()
 	<-held.entered
 	cancel()
+	callbacks.Wait()
 	close(proceed)
 	return held, turn
 }
@@ -92,9 +109,10 @@ func TestAgyGraceReleasesBlockedCancellation(t *testing.T) {
 		agy.grace = 200 * time.Millisecond
 		turnCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
+		callbacks := &sync.WaitGroup{}
 		turn := make(chan error, 1)
 		go func() {
-			_, err := agy.Turn(turnCtx, "first")
+			_, err := agy.Turn(startedContext{turnCtx, callbacks}, "first")
 			turn <- err
 		}()
 		<-reached
@@ -103,6 +121,7 @@ func TestAgyGraceReleasesBlockedCancellation(t *testing.T) {
 		<-held.entered
 		close(held.release)
 		<-ctx.Done()
+		callbacks.Wait()
 		close(proceed)
 		return <-turn
 	})

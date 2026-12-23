@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -243,12 +242,11 @@ func TestAgyModeChangeCancellation(t *testing.T) {
 type slowContext struct {
 	context.Context
 	exited <-chan struct{}
-	skip   *atomic.Int32
 }
 
 func (c slowContext) Err() error {
 	err := c.Context.Err()
-	if err != nil && c.skip.Add(-1) < 0 {
+	if err != nil {
 		select {
 		case <-c.exited:
 		case <-time.After(time.Second):
@@ -280,19 +278,13 @@ func TestAgyGraceEndsWithTheReply(t *testing.T) {
 		agy.grace = 500 * time.Millisecond
 		return agy, read
 	}
-	slow := func(ctx context.Context, agy *agent, skip int32) slowContext {
-		c := slowContext{ctx, agy.done, &atomic.Int32{}}
-		c.skip.Store(skip)
-		return c
-	}
-
 	t.Run("turn", func(t *testing.T) {
 		agy, read := start(t, "live-mode-late-ack")
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		turn, set := make(chan error, 1), make(chan error, 1)
 		go func() {
-			_, err := agy.Turn(slow(ctx, agy, 1), "hello")
+			_, err := agy.Turn(slowContext{ctx, agy.done}, "hello")
 			turn <- err
 		}()
 		<-read
@@ -317,7 +309,7 @@ func TestAgyGraceEndsWithTheReply(t *testing.T) {
 			turn <- err
 		}()
 		<-read
-		go func() { set <- agy.SetMode(slow(setCtx, agy, 0), harness.ModeAuto) }()
+		go func() { set <- agy.SetMode(slowContext{setCtx, agy.done}, harness.ModeAuto) }()
 		<-read
 		cancelSet()
 		cancelTurn()
