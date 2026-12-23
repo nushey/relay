@@ -1,0 +1,190 @@
+package tui
+
+import (
+	"context"
+)
+
+type Kind int
+
+const (
+	Chat Kind = iota
+	Permission
+	Confirm
+	Question
+	Select
+)
+
+type SelectOption struct {
+	Label  string
+	Value  string
+	Active bool
+}
+
+type Prompt struct {
+	Kind    Kind
+	Text    string
+	Secret  bool
+	Session bool
+	Options []SelectOption
+	Ctx     context.Context
+	Title   string
+	Action  string
+	Detail  string
+}
+
+func (p Prompt) heading() string {
+	if p.Title != "" && p.Action != "" {
+		if p.Kind == Permission {
+			return p.Title + " wants to " + p.Action
+		}
+		return p.Title + " · " + p.Action
+	}
+	return p.Title + p.Action
+}
+
+type Role int
+
+const (
+	RoleSystem Role = iota
+	RoleUser
+	RoleOrchestrator
+	RoleSubagent
+	RoleError
+	RoleDiff
+	RolePermission
+	RoleQuestion
+	RoleActivity
+)
+
+type Entry struct {
+	Role   Role
+	ID     string
+	Title  string
+	Action string
+	Text   string
+	Done   bool
+}
+
+type Status struct {
+	Target        string
+	DefaultTarget string
+	Repo          string
+	Branch        string
+	State         string
+	Mode          string
+	PendingMode   string
+}
+
+type Skill struct {
+	Name        string
+	Description string
+}
+
+type JobActivity struct {
+	ID    string
+	Label string
+	Done  bool
+}
+
+type JobView struct {
+	ID            string
+	Target        string
+	State         string
+	Observed      string
+	Result        string
+	Error         string
+	Denied        []string
+	Activity      []JobActivity
+	Access        string
+	ConflictFiles []string
+	WorktreePath  string
+	PatchPath     string
+}
+
+type Work struct {
+	Agent   string
+	Tool    string
+	Cancel  func()
+	Workers int
+}
+
+type UI struct {
+	Emit      func(Entry)
+	Status    func(Status)
+	Models    func([]string)
+	Skills    func([]Skill)
+	Work      func(Work)
+	Activity  func(id, label string, done bool)
+	Jobs      func([]JobView)
+	BindCycle func(func())
+	Reset     func()
+}
+
+func (u UI) Entry(role Role, title, text string) {
+	if u.Emit != nil {
+		u.Emit(Entry{Role: role, Title: title, Text: text})
+	}
+}
+
+func (u UI) SetStatus(s Status) {
+	if u.Status != nil {
+		u.Status(s)
+	}
+}
+
+func (u UI) SetModels(models []string) {
+	if u.Models != nil {
+		u.Models(models)
+	}
+}
+
+func (u UI) SetSkills(skills []Skill) {
+	if u.Skills != nil {
+		u.Skills(skills)
+	}
+}
+
+func (u UI) SetWork(w Work) {
+	if u.Work != nil {
+		u.Work(w)
+	}
+}
+
+func (u UI) SetActivity(id, label string, done bool) {
+	if u.Activity != nil {
+		u.Activity(id, label, done)
+	}
+}
+
+func (u UI) SetJobs(jobs []JobView) {
+	if u.Jobs != nil {
+		u.Jobs(jobs)
+	}
+}
+
+func (u UI) SetCycleMode(fn func()) {
+	if u.BindCycle != nil {
+		u.BindCycle(fn)
+	}
+}
+
+func (u UI) Clear() {
+	if u.Reset != nil {
+		u.Reset()
+	}
+}
+
+type CommandHint struct {
+	Name        string
+	Description string
+}
+
+type Config struct {
+	PickTrigger    string
+	FormatPick     func(string) string
+	DefaultTrigger string
+	FormatDefault  func(string) string
+	SkillTrigger   string
+	FormatSkill    func(string) string
+	Commands       []CommandHint
+}

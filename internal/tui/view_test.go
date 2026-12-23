@@ -1,0 +1,137 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+func TestHeaderMarksAndRoles(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", State: "Paused: quota"})
+	chat := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, chat})
+
+	emptyView := m.View().Content
+	for _, want := range []string{"⇄ Relay", "claude/sonnet", "relay", "Paused: quota"} {
+		if !strings.Contains(emptyView, want) {
+			t.Fatalf("missing %q in wide view:\n%s", want, emptyView)
+		}
+	}
+
+	m.width = 40
+	narrowView := m.View().Content
+	if !strings.Contains(narrowView, "⇄ R") {
+		t.Fatalf("missing compact mark in narrow view:\n%s", narrowView)
+	}
+
+	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "yolo"})
+	for _, width := range []int{8, 16, 24, 40, 80} {
+		m.width = width
+		if header := m.renderHeader(width); !strings.Contains(header, "yolo") || lipgloss.Width(header) > width {
+			t.Fatalf("header at width %d: %q", width, header)
+		}
+	}
+	m.Update(entryMsg{Role: RoleUser, Text: "Run checks"})
+	m.Update(entryMsg{Role: RoleOrchestrator, Title: "claude/sonnet", Text: "Delegating now."})
+	m.Update(entryMsg{Role: RoleSubagent, Title: "[j1] codex/gpt", Text: "Tests pass."})
+	m.Update(entryMsg{Role: RoleError, Text: "Target unavailable"})
+	m.Update(entryMsg{Role: RoleDiff, Title: "Current state", Text: "@@ -1 +1 @@\n-old\n+new"})
+
+	full := m.View().Content
+	for _, want := range []string{"You", "Orchestrator", "Subagent", "Error", "Diff", "+new", "-old"} {
+		if !strings.Contains(full, want) {
+			t.Fatalf("missing %q in rendered entries:\n%s", want, full)
+		}
+	}
+}
+
+func TestHeaderBranchDisplayAndClipping(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Branch: "feat/ux", Mode: "ask"})
+	wide := ansi.Strip(m.renderHeader(80))
+	if !strings.Contains(wide, "relay (feat/ux)") {
+		t.Fatalf("wide header missing branch: %q", wide)
+	}
+	for _, width := range []int{8, 16, 24, 40, 56, 80} {
+		header := m.renderHeader(width)
+		if lipgloss.Width(header) > width {
+			t.Fatalf("header at width %d overflows: %q", width, ansi.Strip(header))
+		}
+	}
+	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Branch: "", Mode: "ask"})
+	noBranch := ansi.Strip(m.renderHeader(80))
+	if !strings.Contains(noBranch, "relay") || strings.Contains(noBranch, "()") {
+		t.Fatalf("header without branch wrong: %q", noBranch)
+	}
+}
+
+func TestPendingModeDisplayAndShiftTabCycle(t *testing.T) {
+	called := 0
+	m := &model{
+		width:       80,
+		height:      24,
+		jobBarRow:   -1,
+		onCycleMode: func() { called++ },
+	}
+	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "ask", PendingMode: "auto"})
+	wide := ansi.Strip(m.renderHeader(80))
+	if !strings.Contains(wide, "ask → auto") {
+		t.Fatalf("header missing pending mode: %q", wide)
+	}
+	for _, width := range []int{8, 16, 24, 40, 80} {
+		if header := m.renderHeader(width); lipgloss.Width(header) > width {
+			t.Fatalf("header at width %d overflows: %q", width, ansi.Strip(header))
+		}
+	}
+	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "auto", PendingMode: "auto"})
+	if header := ansi.Strip(m.renderHeader(80)); strings.Contains(header, "→") {
+		t.Fatalf("matching pending mode should not render arrow: %q", header)
+	}
+
+	shiftTab := tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
+	_, cmd := m.Update(shiftTab)
+	if cmd == nil {
+		t.Fatal("shift+tab did not return async command")
+	}
+	cmd()
+	if called != 1 {
+		t.Fatalf("called = %d, want 1", called)
+	}
+
+	m.Update(workMsg{Agent: "Orchestrator", Cancel: func() {}})
+	_, cmd = m.Update(shiftTab)
+	if cmd == nil {
+		t.Fatal("shift+tab during active work did not return command")
+	}
+	cmd()
+	if called != 2 {
+		t.Fatalf("called during work = %d, want 2", called)
+	}
+
+	m.Update(workMsg{})
+	reply := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow?"}, reply})
+	if _, cmd = m.Update(shiftTab); cmd != nil {
+		t.Fatal("shift+tab should be ignored during permission prompt")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	<-reply
+
+	m.Update(questionMsg{Prompt{Kind: Question, Text: "Why?"}, reply})
+	if _, cmd = m.Update(shiftTab); cmd != nil {
+		t.Fatal("shift+tab should be ignored during question prompt")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	<-reply
+
+	m.Update(modelsMsg{"claude/a"})
+	m.Update(questionMsg{Prompt{Kind: Chat}, reply})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
+	if _, cmd = m.Update(shiftTab); cmd != nil {
+		t.Fatal("shift+tab should be ignored during picker")
+	}
+}
