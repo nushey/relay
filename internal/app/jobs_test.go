@@ -36,3 +36,21 @@ func TestJobsCommand(t *testing.T) {
 		t.Fatalf("/jobs = %q, want %q", got, want)
 	}
 }
+
+func TestJobsCommandListsActiveAndFinishedJobs(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{Jobs: []session.Job{
+		{ID: "done", Harness: "fake", Model: "m", State: session.StateCompleted, Result: "ok", ConflictFiles: []string{"a.go"}, WorktreePath: "/wt/done", PatchPath: "/p/done.patch"},
+		{ID: "fail", Harness: "fake", Model: "m", State: session.StateFailed, Error: "boom"},
+		{ID: "run", Harness: "fake", Model: "m", State: session.StateRunning},
+	}}, nil, nil)
+	var output strings.Builder
+	a.setUI(captureUI(&output))
+	if handled, err := a.command(t.Context(), "/jobs"); !handled || err != nil {
+		t.Fatalf("/jobs = %v, %v", handled, err)
+	}
+	for _, want := range []string{"[done]", "Conflicts: a.go", "Preserved worktree: /wt/done", "Saved patch: /p/done.patch", "[fail]", "[run]"} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("/jobs output missing %q:\n%s", want, output.String())
+		}
+	}
+}

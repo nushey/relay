@@ -159,6 +159,14 @@ func TestAgyReadOnly(t *testing.T) {
 	}
 }
 
+func TestAgyPermanentApprovalNeedsConsent(t *testing.T) {
+	asked := false
+	a := &agent{id: "s", options: harness.Options{Mode: harness.ModeYolo, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { asked = true; return false }}}}
+	if reply := sent(t, a, `{"id":1,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{},"options":[{"optionId":"forever","kind":"allow_always"},{"optionId":"no","kind":"reject_once"}]}}`); !asked || reply != `{"id":1,"jsonrpc":"2.0","result":{"outcome":{"optionId":"no","outcome":"selected"}}}`+"\n" {
+		t.Fatalf("permanent approval = %q, asked = %t", reply, asked)
+	}
+}
+
 func TestApprovals(t *testing.T) {
 	harnesstest.CheckApproval(t, `"optionId":"yes"`, `"optionId":"no"`, func(t *testing.T, options harness.Options) string {
 		a := &agent{id: "s", options: options}
