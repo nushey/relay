@@ -1,4 +1,4 @@
-package harness
+package codex
 
 import (
 	"cmp"
@@ -13,39 +13,40 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/process"
 )
 
-var codexPolicies = map[Mode]struct{ approval, reviewer, sandbox, applied string }{
-	ModeAsk:  {"untrusted", "user", "danger-full-access", "dangerFullAccess"},
-	ModeAuto: {"on-request", "auto_review", "workspace-write", "workspaceWrite"},
-	ModeYolo: {"never", "user", "danger-full-access", "dangerFullAccess"},
+var codexPolicies = map[harness.Mode]struct{ approval, reviewer, sandbox, applied string }{
+	harness.ModeAsk:  {"untrusted", "user", "danger-full-access", "dangerFullAccess"},
+	harness.ModeAuto: {"on-request", "auto_review", "workspace-write", "workspaceWrite"},
+	harness.ModeYolo: {"never", "user", "danger-full-access", "dangerFullAccess"},
 }
 
-type codexProvider struct{}
+type Provider struct{}
 
-func (codexProvider) Name() string { return "codex" }
+func (Provider) Name() string { return "codex" }
 
-func (codexProvider) Open(ctx context.Context, options Options, model, resume string) (Agent, error) {
+func (Provider) Open(ctx context.Context, options harness.Options, model, resume string) (harness.Agent, error) {
 	return openCodex(ctx, exec.CommandContext, options, model, resume)
 }
 
-func (codexProvider) Discover(ctx context.Context) (Models, error) {
+func (Provider) Discover(ctx context.Context) (harness.Models, error) {
 	return codexModels(ctx, exec.CommandContext)
 }
 
-func (codexProvider) Usage(ctx context.Context) ProviderUsage {
+func (Provider) Usage(ctx context.Context) harness.ProviderUsage {
 	return codexUsage(ctx, exec.CommandContext)
 }
 
 type Codex struct {
 	*process.Process[codexMessage]
-	options  Options
+	options  harness.Options
 	threadID string
 	model    string
 	nextID   int
 	early    []codexMessage
-	progress tracker
+	progress harness.Tracker
 	edits    map[string][]string
 	grace    time.Duration
 }
@@ -72,7 +73,7 @@ type codexTurn struct {
 	} `json:"error"`
 }
 
-func openCodex(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options, model, resume string) (*Codex, error) {
+func openCodex(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options harness.Options, model, resume string) (*Codex, error) {
 	c, err := startCodex(ctx, command, options)
 	if err != nil {
 		return nil, err
@@ -84,14 +85,14 @@ func openCodex(ctx context.Context, command func(context.Context, string, ...str
 	return c, nil
 }
 
-func startCodex(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options) (*Codex, error) {
+func startCodex(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options harness.Options) (*Codex, error) {
 	p, err := process.Start[codexMessage](ctx, process.Spec{
-		Command: command, Name: "Codex", Executable: "codex", Args: []string{"app-server", "--stdio"}, WorkDir: options.WorkDir, Redact: options.redact,
+		Command: command, Name: "Codex", Executable: "codex", Args: []string{"app-server", "--stdio"}, WorkDir: options.WorkDir, Redact: options.Redact,
 	})
 	if err != nil {
 		return nil, err
 	}
-	c := &Codex{Process: p, options: options, progress: tracker{options: options}, grace: process.DefaultGrace}
+	c := &Codex{Process: p, options: options, progress: harness.NewTracker(options), grace: process.DefaultGrace}
 	if err := c.initialize(ctx); err != nil {
 		c.Close()
 		if strings.Contains(p.Stderr(), "failed to initialize sqlite state runtime") {
@@ -120,7 +121,7 @@ func (c *Codex) initialize(ctx context.Context) error {
 		return err
 	}
 	if account.Account.Type != "chatgpt" {
-		return harnessError("codex", KindAuth, "Codex requires an active ChatGPT sign-in", nil)
+		return harness.NewError("codex", harness.KindAuth, "Codex requires an active ChatGPT sign-in", nil)
 	}
 	return nil
 }
@@ -134,11 +135,11 @@ func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, res
 		params["excludeTurns"] = true
 	}
 	if executable != "" {
-		server := "mcp_servers." + relayServerName()
+		server := "mcp_servers." + harness.MCPServerName()
 		params["config"] = map[string]any{server: map[string]any{
 			"command":  executable,
 			"args":     []string{"mcp"},
-			"env":      mcpEnvMap(Options{Endpoint: endpoint, Secret: c.options.Secret}),
+			"env":      harness.MCPEnv(harness.Options{Endpoint: endpoint, Secret: c.options.Secret}),
 			"required": true,
 		}}
 	}
@@ -150,7 +151,7 @@ func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, res
 	}
 	policy, managed := codexPolicies[c.options.Mode]
 	if c.options.ReadOnly {
-		if c.options.Mode != ModeAsk {
+		if c.options.Mode != harness.ModeAsk {
 			policy.approval = "never"
 		} else {
 			policy.approval = "untrusted"
@@ -175,16 +176,16 @@ func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, res
 		return err
 	}
 	if resume != "" && thread.Thread.ID != resume {
-		return harnessError("codex", KindSessionNotFound, "Codex did not return the requested thread ID", nil)
+		return harness.NewError("codex", harness.KindSessionNotFound, "Codex did not return the requested thread ID", nil)
 	}
 	if thread.Thread.ID == "" {
-		return harnessError("codex", KindProtocol, "Codex did not return a thread ID", nil)
+		return harness.NewError("codex", harness.KindProtocol, "Codex did not return a thread ID", nil)
 	}
 	if model != "" && thread.Model != "" && thread.Model != model {
 		return fmt.Errorf("Codex selected %q for requested model %q", thread.Model, model)
 	}
 	if managed && (string(thread.Approval) != strconv.Quote(policy.approval) || thread.Reviewer != policy.reviewer || thread.Sandbox.Type != policy.applied) {
-		return c.options.Mode.rejected("codex", "Codex", fmt.Sprintf("%s, %s, %s", thread.Approval, thread.Reviewer, thread.Sandbox.Type))
+		return c.options.Mode.Rejected("codex", "Codex", fmt.Sprintf("%s, %s, %s", thread.Approval, thread.Reviewer, thread.Sandbox.Type))
 	}
 	c.threadID = thread.Thread.ID
 	c.model = thread.Model
@@ -199,23 +200,23 @@ func (c *Codex) Model() string {
 	return c.model
 }
 
-func (c *Codex) SetMode(context.Context, Mode) error {
-	return ErrLiveModeUnsupported
+func (c *Codex) SetMode(context.Context, harness.Mode) error {
+	return harness.ErrLiveModeUnsupported
 }
 
-func (c *Codex) Skills() []Skill { return nil }
+func (c *Codex) Skills() []harness.Skill { return nil }
 
-func codexModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) (Models, error) {
-	c, err := startCodex(ctx, command, Options{})
+func codexModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) (harness.Models, error) {
+	c, err := startCodex(ctx, command, harness.Options{})
 	if err != nil {
-		return Models{}, err
+		return harness.Models{}, err
 	}
 	defer c.Close()
 
 	params := map[string]any{"includeHidden": false}
 	seen := make(map[string]bool)
 	cursors := make(map[string]bool)
-	var models Models
+	var models harness.Models
 	for {
 		var page struct {
 			Data []struct {
@@ -227,7 +228,7 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 			NextCursor string `json:"nextCursor"`
 		}
 		if err := c.call(ctx, "model/list", params, &page); err != nil {
-			return Models{}, err
+			return harness.Models{}, err
 		}
 		for _, entry := range page.Data {
 			if entry.Hidden || (len(entry.InputModalities) > 0 && !slices.Contains(entry.InputModalities, "text")) {
@@ -246,7 +247,7 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 			break
 		}
 		if cursors[page.NextCursor] {
-			return Models{}, errors.New("Codex repeated a model list cursor")
+			return harness.Models{}, errors.New("Codex repeated a model list cursor")
 		}
 		cursors[page.NextCursor] = true
 		params["cursor"] = page.NextCursor
@@ -269,18 +270,18 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 					if s.Enabled != nil && !*s.Enabled {
 						continue
 					}
-					name := cleanSkillText(s.Name)
+					name := harness.CleanSkillText(s.Name)
 					if name == "" || seenSkill[name] {
 						continue
 					}
 					seenSkill[name] = true
-					models.Skills = append(models.Skills, Skill{
+					models.Skills = append(models.Skills, harness.Skill{
 						Name:        name,
-						Description: cmp.Or(cleanSkillText(s.ShortDescription), cleanSkillText(s.Description)),
+						Description: cmp.Or(harness.CleanSkillText(s.ShortDescription), harness.CleanSkillText(s.Description)),
 					})
 				}
 			}
-			slices.SortFunc(models.Skills, func(a, b Skill) int { return cmp.Compare(a.Name, b.Name) })
+			slices.SortFunc(models.Skills, func(a, b harness.Skill) int { return cmp.Compare(a.Name, b.Name) })
 		}
 	}
 	return models, nil
@@ -300,8 +301,8 @@ type codexRateLimit struct {
 	Secondary *codexRateWindow `json:"secondary"`
 }
 
-func (r codexRateLimit) windows() []UsageWindow {
-	var out []UsageWindow
+func (r codexRateLimit) windows() []harness.UsageWindow {
+	var out []harness.UsageWindow
 	for _, item := range []struct {
 		fallback string
 		w        *codexRateWindow
@@ -316,18 +317,18 @@ func (r codexRateLimit) windows() []UsageWindow {
 		if item.w.ResetsAt > 0 {
 			resets = time.Unix(item.w.ResetsAt, 0).UTC()
 		}
-		out = append(out, UsageWindow{
+		out = append(out, harness.UsageWindow{
 			Label:       cmp.Or(formatWindowMinutes(item.w.WindowDurationMins), item.fallback),
-			UsedPercent: clampPercent(item.w.UsedPercent),
+			UsedPercent: harness.ClampPercent(item.w.UsedPercent),
 			ResetsAt:    resets,
 		})
 	}
 	return out
 }
 
-func codexUsage(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) ProviderUsage {
-	u := ProviderUsage{Provider: "codex"}
-	c, err := startCodex(ctx, command, Options{})
+func codexUsage(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) harness.ProviderUsage {
+	u := harness.ProviderUsage{Provider: "codex"}
+	c, err := startCodex(ctx, command, harness.Options{})
 	if err != nil {
 		u.Err = err.Error()
 		return u
@@ -355,7 +356,7 @@ func codexUsage(ctx context.Context, command func(context.Context, string, ...st
 			u.Plan = rl.PlanType
 		}
 		if ws := rl.windows(); len(ws) > 0 {
-			u.Groups = append(u.Groups, UsageGroup{
+			u.Groups = append(u.Groups, harness.UsageGroup{
 				Name:    cmp.Or(rl.LimitName, id),
 				Windows: ws,
 			})
@@ -404,7 +405,7 @@ func (c *Codex) turn(ctx, wait context.Context, input string) (string, error) {
 		return "", err
 	}
 	if started.Turn.ID == "" {
-		return "", harnessError("codex", KindProtocol, "Codex did not return a turn ID", nil)
+		return "", harness.NewError("codex", harness.KindProtocol, "Codex did not return a turn ID", nil)
 	}
 	stop := context.AfterFunc(ctx, func() {
 		c.HoldTree()
@@ -470,11 +471,11 @@ func (c *Codex) turn(ctx, wait context.Context, input string) (string, error) {
 				switch string(event.Turn.Error.Info) {
 				case `"usageLimitExceeded"`, `"rateLimitExceeded"`, `"sessionBudgetExceeded"`, `"apiKeySpendLimitExceeded"`,
 					`"projectSpendLimitExceeded"`, `"organizationSpendLimitExceeded"`, `"gatewaySpendLimitExceeded"`:
-					return text, harnessError("codex", KindQuota, "Codex quota exhausted: "+c.options.redact(event.Turn.Error.Message), nil)
+					return text, harness.NewError("codex", harness.KindQuota, "Codex quota exhausted: "+c.options.Redact(event.Turn.Error.Message), nil)
 				}
-				return text, harnessError("codex", KindProtocol, fmt.Sprintf("Codex turn %s: %s", event.Turn.Status, c.options.redact(event.Turn.Error.Message)), nil)
+				return text, harness.NewError("codex", harness.KindProtocol, fmt.Sprintf("Codex turn %s: %s", event.Turn.Status, c.options.Redact(event.Turn.Error.Message)), nil)
 			}
-			return text, harnessError("codex", KindProtocol, fmt.Sprintf("Codex turn %s", event.Turn.Status), nil)
+			return text, harness.NewError("codex", harness.KindProtocol, fmt.Sprintf("Codex turn %s", event.Turn.Status), nil)
 		}
 	}
 }
@@ -501,11 +502,11 @@ func (c *Codex) call(ctx context.Context, method string, params, result any) err
 			continue
 		}
 		if message.Error != nil {
-			msg := fmt.Sprintf("Codex %s (%d): %s", method, message.Error.Code, c.options.redact(message.Error.Message))
+			msg := fmt.Sprintf("Codex %s (%d): %s", method, message.Error.Code, c.options.Redact(message.Error.Message))
 			if message.Error.Code == -32600 && strings.Contains(message.Error.Message, "no rollout found") {
-				return harnessError("codex", KindSessionNotFound, msg, errors.New(msg))
+				return harness.NewError("codex", harness.KindSessionNotFound, msg, errors.New(msg))
 			}
-			return harnessError("codex", KindProtocol, msg, nil)
+			return harness.NewError("codex", harness.KindProtocol, msg, nil)
 		}
 		if result == nil {
 			return nil
@@ -586,23 +587,23 @@ func (c *Codex) track(message codexMessage) {
 	}
 	item := event.Item
 	if message.Method == "item/completed" {
-		c.progress.finish(item.ID)
+		c.progress.Finish(item.ID)
 		delete(c.edits, item.ID)
 		return
 	}
 	switch item.Type {
 	case "commandExecution":
-		c.progress.start(item.ID, "Command: "+item.command())
+		c.progress.Start(item.ID, "Command: "+item.command())
 	case "fileChange":
 		if c.edits == nil {
 			c.edits = map[string][]string{}
 		}
 		c.edits[item.ID] = item.paths()
-		c.progress.start(item.ID, "Edit: "+strings.Join(item.paths(), ", "))
+		c.progress.Start(item.ID, "Edit: "+strings.Join(item.paths(), ", "))
 	case "mcpToolCall":
-		c.progress.start(item.ID, "MCP: "+item.Server+"/"+item.Tool)
+		c.progress.Start(item.ID, "MCP: "+item.Server+"/"+item.Tool)
 	case "webSearch":
-		c.progress.start(item.ID, "Web search: "+item.Query)
+		c.progress.Start(item.ID, "Web search: "+item.Query)
 	}
 }
 
@@ -616,7 +617,7 @@ func (c *Codex) reply(message codexMessage) (map[string]any, error) {
 		}
 		decision := "decline"
 		writes := c.options.ReadOnly && message.Method == "item/fileChange/requestApproval"
-		if !writes && c.options.approve(request) {
+		if !writes && c.options.Approve(request) {
 			decision = "accept"
 		}
 		reply["result"] = map[string]string{"decision": decision}
@@ -632,9 +633,9 @@ func (c *Codex) reply(message codexMessage) (map[string]any, error) {
 		_ = json.Unmarshal(request.Permissions, &scopes)
 		writes := c.options.ReadOnly && scopes["fileSystem"] != nil && string(scopes["fileSystem"]) != "null"
 		granted := json.RawMessage(`{}`)
-		if !writes && len(request.Permissions) > 0 && c.options.approve(Permission{
+		if !writes && len(request.Permissions) > 0 && c.options.Approve(harness.Permission{
 			Action: "get additional permissions for this turn",
-			Detail: withReason(toolPermission("", request.Permissions).Detail, request.Reason),
+			Detail: withReason(harness.ToolPermission("", request.Permissions).Detail, request.Reason),
 		}) {
 			granted = request.Permissions
 		}
@@ -642,25 +643,25 @@ func (c *Codex) reply(message codexMessage) (map[string]any, error) {
 	case "item/tool/requestUserInput":
 		var request struct {
 			Questions []struct {
-				ID       string   `json:"id"`
-				Header   string   `json:"header"`
-				Question string   `json:"question"`
-				IsOther  bool     `json:"isOther"`
-				IsSecret bool     `json:"isSecret"`
-				Options  []Choice `json:"options"`
+				ID       string           `json:"id"`
+				Header   string           `json:"header"`
+				Question string           `json:"question"`
+				IsOther  bool             `json:"isOther"`
+				IsSecret bool             `json:"isSecret"`
+				Options  []harness.Choice `json:"options"`
 			} `json:"questions"`
 		}
 		if err := json.Unmarshal(message.Params, &request); err != nil {
 			return nil, fmt.Errorf("decode Codex user input request: %w", err)
 		}
-		questions := make([]Question, len(request.Questions))
+		questions := make([]harness.Question, len(request.Questions))
 		for i, q := range request.Questions {
-			questions[i] = Question{ID: q.ID, Header: c.options.redact(q.Header), Text: c.options.redact(q.Question), Choices: q.Options, Other: q.IsOther, Secret: q.IsSecret}
+			questions[i] = harness.Question{ID: q.ID, Header: c.options.Redact(q.Header), Text: c.options.Redact(q.Question), Choices: q.Options, Other: q.IsOther, Secret: q.IsSecret}
 		}
 		var answers map[string][]string
 		ok := false
 		if len(questions) > 0 {
-			answers, ok = c.options.host().Ask(questions)
+			answers, ok = c.options.Ask(questions)
 		}
 		if !ok {
 			reply["error"] = codexRPCError{Code: -32800, Message: "The user cancelled the request"}
@@ -687,13 +688,13 @@ func (c *Codex) reply(message codexMessage) (map[string]any, error) {
 		if request.Meta.Kind == "mcp_tool_call" {
 			tool := strings.Trim(request.ServerName+"/"+request.Meta.Tool, "/")
 			result := map[string]any{"action": "decline", "content": nil, "_meta": nil}
-			if c.options.approve(toolPermission(tool, request.Meta.Input)) {
+			if c.options.Approve(harness.ToolPermission(tool, request.Meta.Input)) {
 				result["action"], result["content"] = "accept", map[string]any{}
 			}
 			reply["result"] = result
 			break
 		}
-		c.options.host().Notify(c.options.redact(fmt.Sprintf("Codex MCP server %s requested input that Relay cannot collect: %s", request.ServerName, request.Message)))
+		c.options.Notify(c.options.Redact(fmt.Sprintf("Codex MCP server %s requested input that Relay cannot collect: %s", request.ServerName, request.Message)))
 		reply["result"] = map[string]any{"action": "cancel", "content": nil, "_meta": nil}
 	default:
 		reply["error"] = codexRPCError{Code: -32601, Message: "Unsupported Codex server request"}
@@ -701,7 +702,7 @@ func (c *Codex) reply(message codexMessage) (map[string]any, error) {
 	return reply, nil
 }
 
-func (c *Codex) permission(message codexMessage) (Permission, error) {
+func (c *Codex) permission(message codexMessage) (harness.Permission, error) {
 	var request struct {
 		codexItem
 		ItemID     string `json:"itemId"`
@@ -715,20 +716,20 @@ func (c *Codex) permission(message codexMessage) (Permission, error) {
 		} `json:"networkApprovalContext"`
 	}
 	if err := json.Unmarshal(message.Params, &request); err != nil {
-		return Permission{}, fmt.Errorf("decode Codex approval request: %w", err)
+		return harness.Permission{}, fmt.Errorf("decode Codex approval request: %w", err)
 	}
-	var p Permission
+	var p harness.Permission
 	switch paths := c.edits[request.ItemID]; {
 	case message.Method == "item/fileChange/requestApproval" && len(paths) != 0:
-		p = editPermission(paths)
+		p = harness.EditPermission(paths)
 		if request.GrantRoot != "" {
 			p.Detail += "\nAlso allows later writes under " + request.GrantRoot
 			p.Paths = nil
 		}
 	case request.Network != nil:
-		p = Permission{Action: "access the network", Detail: strings.TrimSpace(request.Network.Host + "\n" + request.Command)}
+		p = harness.Permission{Action: "access the network", Detail: strings.TrimSpace(request.Network.Host + "\n" + request.Command)}
 	case request.Command != "" && (request.Kind == "" || request.Kind == "command"):
-		p = commandPermission(request.Command, "Codex", grantDir(c.options.GrantRoot, request.Directory))
+		p = harness.CommandPermission(request.Command, "Codex", harness.GrantDir(c.options.GrantRoot, request.Directory))
 		if inner := request.command(); strings.Contains(request.Command, inner) {
 			p.Detail = inner
 		}
@@ -736,7 +737,7 @@ func (c *Codex) permission(message codexMessage) (Permission, error) {
 			p.Grant = ""
 		}
 	default:
-		p = toolPermission(message.Method, message.Params)
+		p = harness.ToolPermission(message.Method, message.Params)
 	}
 	p.Detail = withReason(p.Detail, request.Reason)
 	return p, nil
@@ -747,4 +748,19 @@ func withReason(detail, reason string) string {
 		return detail
 	}
 	return detail + "\nReason: " + reason
+}
+
+func formatWindowMinutes(mins int) string {
+	switch {
+	case mins <= 0:
+		return ""
+	case mins == 10080:
+		return "weekly"
+	case mins%(24*60) == 0:
+		return fmt.Sprintf("%dd", mins/(24*60))
+	case mins%60 == 0:
+		return fmt.Sprintf("%dh", mins/60)
+	default:
+		return fmt.Sprintf("%dm", mins)
+	}
 }

@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 )
 
 type Provider interface {
@@ -100,26 +98,19 @@ func (e *Error) Is(target error) bool {
 	return false
 }
 
-func harnessError(harness string, kind ErrorKind, message string, cause error) error {
+func NewError(harness string, kind ErrorKind, message string, cause error) error {
 	return &Error{Harness: harness, Kind: kind, Message: message, Cause: cause}
 }
 
-func relayServerName() string {
+func MCPServerName() string {
 	return "relay_" + strings.ToLower(rand.Text())
 }
 
-func mcpEnvMap(o Options) map[string]string {
+func MCPEnv(o Options) map[string]string {
 	return map[string]string{"RELAY_ENDPOINT": o.Endpoint, "RELAY_SECRET": o.Secret}
 }
 
-func mcpEnvList(o Options) []map[string]string {
-	return []map[string]string{
-		{"name": "RELAY_ENDPOINT", "value": o.Endpoint},
-		{"name": "RELAY_SECRET", "value": o.Secret},
-	}
-}
-
-func allowedCommandFields(fields map[string]json.RawMessage, allowed ...string) bool {
+func AllowedCommandFields(fields map[string]json.RawMessage, allowed ...string) bool {
 	for name := range fields {
 		if !slices.Contains(allowed, name) {
 			return false
@@ -145,7 +136,7 @@ type Permission struct {
 	Paths                 []string
 }
 
-func toolPermission(name string, input json.RawMessage) Permission {
+func ToolPermission(name string, input json.RawMessage) Permission {
 	var text bytes.Buffer
 	if json.Indent(&text, input, "", "  ") != nil {
 		text.Reset()
@@ -154,15 +145,15 @@ func toolPermission(name string, input json.RawMessage) Permission {
 	return Permission{Action: "use the tool " + name, Detail: text.String()}
 }
 
-func commandPermission(command string, scope ...string) Permission {
+func CommandPermission(command string, scope ...string) Permission {
 	return Permission{Action: "run a command", Detail: command, Grant: strings.Join(append(scope, command), "\x00")}
 }
 
-func editPermission(paths []string) Permission {
+func EditPermission(paths []string) Permission {
 	return Permission{Action: "edit files", Detail: strings.Join(paths, "\n"), Paths: paths}
 }
 
-func grantDir(root, dir string) string {
+func GrantDir(root, dir string) string {
 	if root == "" || dir == "" {
 		return dir
 	}
@@ -180,17 +171,23 @@ func (o Options) host() Host {
 	return o.Host
 }
 
-func (o Options) redact(text string) string {
+func (o Options) Redact(text string) string {
 	if o.Secret == "" {
 		return text
 	}
 	return strings.ReplaceAll(text, o.Secret, "[redacted]")
 }
 
-func (o Options) approve(p Permission) bool {
-	p.Action, p.Detail = o.redact(p.Action), o.redact(p.Detail)
+func (o Options) Approve(p Permission) bool {
+	p.Action, p.Detail = o.Redact(p.Action), o.Redact(p.Detail)
 	return o.host().Approve(p)
 }
+
+func (o Options) Ask(questions []Question) (map[string][]string, bool) {
+	return o.host().Ask(questions)
+}
+
+func (o Options) Notify(message string) { o.host().Notify(message) }
 
 type Mode string
 
@@ -202,11 +199,11 @@ const (
 
 func (m Mode) Valid() bool { return m == ModeAsk || m == ModeAuto || m == ModeYolo }
 
-func (m Mode) rejected(harness, cli, reported string) error {
+func (m Mode) Rejected(harness, cli, reported string) error {
 	if m == ModeAsk {
-		return harnessError(harness, KindModeRejected, fmt.Sprintf("%s did not apply the ask mode (reported %q)", cli, reported), nil)
+		return NewError(harness, KindModeRejected, fmt.Sprintf("%s did not apply the ask mode (reported %q)", cli, reported), nil)
 	}
-	return harnessError(harness, KindModeRejected, fmt.Sprintf("%s did not apply the %s mode (reported %q). Use /mode ask", cli, m, reported), nil)
+	return NewError(harness, KindModeRejected, fmt.Sprintf("%s did not apply the %s mode (reported %q). Use /mode ask", cli, m, reported), nil)
 }
 
 type ActivityEvent struct {
@@ -220,15 +217,8 @@ type Skill struct {
 	Description string
 }
 
-func cleanSkillText(s string) string {
+func CleanSkillText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
-}
-
-type Discovery struct {
-	Models      map[string][]string
-	Aliases     map[string][]string
-	Skills      map[string][]Skill
-	Unavailable map[string]string
 }
 
 type Options struct {
@@ -239,14 +229,16 @@ type Options struct {
 	Host                         Host
 }
 
-type tracker struct {
+type Tracker struct {
 	options Options
 	id      string
 	labels  map[string]string
 }
 
-func (t *tracker) start(id, label string) {
-	clean := t.options.redact(strings.Join(strings.Fields(label), " "))
+func NewTracker(options Options) Tracker { return Tracker{options: options} }
+
+func (t *Tracker) Start(id, label string) {
+	clean := t.options.Redact(strings.Join(strings.Fields(label), " "))
 	t.id = id
 	t.options.host().Progress(clean)
 	if t.labels == nil {
@@ -256,7 +248,7 @@ func (t *tracker) start(id, label string) {
 	t.options.host().Activity(ActivityEvent{ID: id, Label: clean, Done: false})
 }
 
-func (t *tracker) finish(id string) {
+func (t *Tracker) Finish(id string) {
 	if t.id != "" && t.id == id {
 		t.id = ""
 		t.options.host().Progress("")
@@ -265,62 +257,6 @@ func (t *tracker) finish(id string) {
 		delete(t.labels, id)
 		t.options.host().Activity(ActivityEvent{ID: id, Label: label, Done: true})
 	}
-}
-
-var providers = []Provider{codexProvider{}, claudeProvider{}, agyProvider{}}
-
-func DefaultOrder() []string {
-	order := make([]string, len(providers))
-	for i, p := range providers {
-		order[i] = p.Name()
-	}
-	return order
-}
-
-func (o Options) Open(ctx context.Context, name, model, resume string) (Agent, error) {
-	for _, p := range providers {
-		if p.Name() == name {
-			return p.Open(ctx, o, model, resume)
-		}
-	}
-	return nil, fmt.Errorf("unknown CLI: %s", name)
-}
-
-func DiscoverAll(ctx context.Context) Discovery {
-	return discoverAll(ctx, providers)
-}
-
-func discoverAll(ctx context.Context, list []Provider) Discovery {
-	d := Discovery{
-		Models:      map[string][]string{},
-		Aliases:     map[string][]string{},
-		Skills:      map[string][]Skill{},
-		Unavailable: map[string]string{},
-	}
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	var mu sync.Mutex
-	var probes sync.WaitGroup
-	for _, p := range list {
-		probes.Go(func() {
-			models, err := p.Discover(ctx)
-			name := p.Name()
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				d.Unavailable[name] = err.Error()
-			} else if len(models.IDs) == 0 {
-				d.Unavailable[name] = "no models available"
-			} else {
-				d.Models[name], d.Aliases[name] = models.IDs, models.Aliases
-				if len(models.Skills) > 0 {
-					d.Skills[name] = models.Skills
-				}
-			}
-		})
-	}
-	probes.Wait()
-	return d
 }
 
 func Quota(err error) bool {

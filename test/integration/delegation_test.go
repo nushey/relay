@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
+	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/session"
 )
 
@@ -30,27 +32,15 @@ func TestMain(m *testing.M) {
 	}
 }
 
-type approvingHost struct{}
-
-func (approvingHost) Approve(harness.Permission) bool { return true }
-
-func (approvingHost) Ask([]harness.Question) (map[string][]string, bool) { return nil, false }
-
-func (approvingHost) Notify(string) {}
-
-func (approvingHost) Progress(string) {}
-
-func (approvingHost) Activity(harness.ActivityEvent) {}
-
 func TestDelegationAcrossProcesses(t *testing.T) {
 	installSimulatedCLIs(t)
 	ctx := t.Context()
-	discovery := harness.DiscoverAll(ctx)
+	discovery := registry.DiscoverAll(ctx)
 	if want := map[string][]string{"codex": {"requested-model"}, "claude": {"detected-provider-model"}}; !reflect.DeepEqual(discovery.Models, want) {
 		t.Fatalf("models = %v, unavailable = %v", discovery.Models, discovery.Unavailable)
 	}
 	c := session.New(discovery.Models)
-	codex, err := harness.Options{Executable: "relay", Endpoint: "bridge-endpoint", Secret: "bridge-secret"}.Open(ctx, "codex", "requested-model", "")
+	codex, err := registry.Open(ctx, harness.Options{Executable: "relay", Endpoint: "bridge-endpoint", Secret: "bridge-secret"}, "codex", "requested-model", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +69,7 @@ func TestDelegationAcrossProcesses(t *testing.T) {
 		if !turnEnded || codex.Model() != "reported-model" {
 			return "", "", errors.New("worker started before Codex finished")
 		}
-		agent, err := harness.Options{Host: approvingHost{}}.Open(ctx, "claude", job.Model, "")
+		agent, err := registry.Open(ctx, harness.Options{Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { return true }}}, "claude", job.Model, "")
 		if err != nil {
 			return "", "", err
 		}

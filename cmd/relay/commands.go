@@ -12,6 +12,7 @@ import (
 
 	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
@@ -326,7 +327,7 @@ func (a *app) showUsage(ctx context.Context) error {
 	}
 	usageFn := a.usage
 	if usageFn == nil {
-		usageFn = harness.UsageAll
+		usageFn = registry.UsageAll
 	}
 	queryCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

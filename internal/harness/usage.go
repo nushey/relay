@@ -1,11 +1,7 @@
 package harness
 
 import (
-	"context"
-	"fmt"
-	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -28,40 +24,7 @@ type ProviderUsage struct {
 	Err      string
 }
 
-func UsageAll(ctx context.Context, names []string) []ProviderUsage {
-	return usageAll(ctx, providers, names)
-}
-
-func usageAll(ctx context.Context, list []Provider, names []string) []ProviderUsage {
-	if len(names) == 0 {
-		return nil
-	}
-	selected := make([]Provider, 0, len(list))
-	for _, p := range list {
-		if slices.Contains(names, p.Name()) {
-			selected = append(selected, p)
-		}
-	}
-	if len(selected) == 0 {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	results := make([]ProviderUsage, len(selected))
-	var wg sync.WaitGroup
-	for i, p := range selected {
-		wg.Go(func() {
-			u := p.Usage(ctx)
-			u.Provider = p.Name()
-			results[i] = u
-		})
-	}
-	wg.Wait()
-	return results
-}
-
-func clampPercent(v float64) float64 {
+func ClampPercent(v float64) float64 {
 	if v < 0 {
 		return 0
 	}
@@ -71,22 +34,7 @@ func clampPercent(v float64) float64 {
 	return v
 }
 
-func formatWindowMinutes(mins int) string {
-	switch {
-	case mins <= 0:
-		return ""
-	case mins == 10080:
-		return "weekly"
-	case mins%(24*60) == 0:
-		return fmt.Sprintf("%dd", mins/(24*60))
-	case mins%60 == 0:
-		return fmt.Sprintf("%dh", mins/60)
-	default:
-		return fmt.Sprintf("%dm", mins)
-	}
-}
-
-func parseResetTime(raw string) time.Time {
+func ParseResetTime(raw string) time.Time {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return time.Time{}

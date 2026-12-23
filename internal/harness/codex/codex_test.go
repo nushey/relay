@@ -1,4 +1,4 @@
-package harness
+package codex
 
 import (
 	"context"
@@ -12,12 +12,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/testkit"
 )
 
+func TestSurvivingChild(t *testing.T) { testkit.SurvivingChild() }
+
+func encodeReply(t *testing.T, reply map[string]any) string {
+	t.Helper()
+	data, err := json.Marshal(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 func TestCodexAppServer(t *testing.T) {
 	t.Run("identifies SQLite startup failure without leaking stderr", func(t *testing.T) {
-		c, err := startCodexTest(t, "sqlite", Options{})
+		c, err := startCodexTest(t, "sqlite", harness.Options{})
 		if c != nil {
 			c.Close()
 		}
@@ -27,11 +40,11 @@ func TestCodexAppServer(t *testing.T) {
 	})
 	t.Run("preserves events received before start acknowledgement", func(t *testing.T) {
 		var progress []string
-		var activities []ActivityEvent
-		c, err := startCodexTest(t, "early", Options{
-			Host: testHost{
-				progress: func(tool string) { progress = append(progress, tool) },
-				activity: func(e ActivityEvent) { activities = append(activities, e) },
+		var activities []harness.ActivityEvent
+		c, err := startCodexTest(t, "early", harness.Options{
+			Host: harnesstest.Host{
+				OnProgress: func(tool string) { progress = append(progress, tool) },
+				OnActivity: func(e harness.ActivityEvent) { activities = append(activities, e) },
 			},
 		})
 		if err != nil {
@@ -45,20 +58,20 @@ func TestCodexAppServer(t *testing.T) {
 		if !reflect.DeepEqual(progress, []string{"Command: go vet [redacted]", ""}) {
 			t.Fatalf("progress = %q", progress)
 		}
-		wantAct := []ActivityEvent{
+		wantAct := []harness.ActivityEvent{
 			{ID: "c1", Label: "Command: go vet [redacted]", Done: false},
 			{ID: "c1", Label: "Command: go vet [redacted]", Done: true},
 		}
 		if !reflect.DeepEqual(activities, wantAct) {
 			t.Fatalf("activities = %+v, want %+v", activities, wantAct)
 		}
-		if err := c.SetMode(t.Context(), ModeAuto); !errors.Is(err, ErrLiveModeUnsupported) {
+		if err := c.SetMode(t.Context(), harness.ModeAuto); !errors.Is(err, harness.ErrLiveModeUnsupported) {
 			t.Fatalf("SetMode = %v, want ErrLiveModeUnsupported", err)
 		}
 	})
 	t.Run("continues the same thread after approval", func(t *testing.T) {
 		var approval string
-		c, err := startCodexTest(t, "chatgpt", Options{Host: testHost{approve: func(request Permission) bool {
+		c, err := startCodexTest(t, "chatgpt", harness.Options{Host: harnesstest.Host{OnApprove: func(request harness.Permission) bool {
 			approval = request.Action + ": " + request.Detail
 			return false
 		}}})
@@ -85,7 +98,7 @@ func TestCodexAppServer(t *testing.T) {
 		}
 	})
 	t.Run("rejects API key authentication", func(t *testing.T) {
-		c, err := startCodexTest(t, "apiKey", Options{})
+		c, err := startCodexTest(t, "apiKey", harness.Options{})
 		if c != nil {
 			c.Close()
 		}
@@ -94,7 +107,7 @@ func TestCodexAppServer(t *testing.T) {
 		}
 	})
 	t.Run("returns an error on process exit during a turn", func(t *testing.T) {
-		c, err := startCodexTest(t, "exit", Options{})
+		c, err := startCodexTest(t, "exit", harness.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,7 +139,7 @@ func TestCodexAppServer(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		models, err := codexModels(ctx, command)
-		wantSkills := []Skill{
+		wantSkills := []harness.Skill{
 			{Name: "alpha", Description: "Short alpha"},
 			{Name: "beta", Description: "Long beta"},
 		}
@@ -141,7 +154,7 @@ func TestCodexAppServer(t *testing.T) {
 		}
 	})
 	t.Run("resumes a native thread with the session MCP", func(t *testing.T) {
-		c, err := startCodexTest(t, "resume", Options{})
+		c, err := startCodexTest(t, "resume", harness.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,7 +169,7 @@ func TestCodexAppServer(t *testing.T) {
 	})
 	for _, mode := range []string{"quota", "spend"} {
 		t.Run("opens a worker without Relay MCP and distinguishes "+mode+" exhaustion keeping partial text", func(t *testing.T) {
-			c, err := startCodexTest(t, mode, Options{})
+			c, err := startCodexTest(t, mode, harness.Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -165,8 +178,8 @@ func TestCodexAppServer(t *testing.T) {
 				t.Fatalf("native default model = %q", c.Model())
 			}
 			text, err := c.Turn(t.Context(), "delegate")
-			var hErr *Error
-			if !errors.Is(err, ErrQuota) || !errors.As(err, &hErr) || hErr.Harness != "codex" || hErr.Kind != KindQuota || !Quota(err) || !strings.Contains(err.Error(), "usage exhausted") || text != "partial work" {
+			var hErr *harness.Error
+			if !errors.Is(err, harness.ErrQuota) || !errors.As(err, &hErr) || hErr.Harness != "codex" || hErr.Kind != harness.KindQuota || !harness.Quota(err) || !strings.Contains(err.Error(), "usage exhausted") || text != "partial work" {
 				t.Fatalf("quota turn = %q, %v", text, err)
 			}
 			if c.ID() != "thread-1" {
@@ -176,26 +189,26 @@ func TestCodexAppServer(t *testing.T) {
 	}
 	for _, mode := range []string{"missing", "mismatch"} {
 		t.Run("resume "+mode, func(t *testing.T) {
-			c, err := startCodexTest(t, mode, Options{})
+			c, err := startCodexTest(t, mode, harness.Options{})
 			if c != nil {
 				c.Close()
 			}
-			if !errors.Is(err, ErrSessionNotFound) {
+			if !errors.Is(err, harness.ErrSessionNotFound) {
 				t.Fatalf("resume error = %v", err)
 			}
 		})
 	}
 	t.Run("answers native questions apart from approvals and elicitations", func(t *testing.T) {
 		var c *Codex
-		var asked [][]Question
+		var asked [][]harness.Question
 		var notices, approvals []string
-		options := Options{
-			Host: testHost{
-				approve: func(request Permission) bool {
+		options := harness.Options{
+			Host: harnesstest.Host{
+				OnApprove: func(request harness.Permission) bool {
 					approvals = append(approvals, request.Detail)
 					return false
 				},
-				ask: func(questions []Question) (map[string][]string, bool) {
+				OnAsk: func(questions []harness.Question) (map[string][]string, bool) {
 					if c.ID() != "thread-1" {
 						t.Errorf("ID during turn = %q", c.ID())
 					}
@@ -205,7 +218,7 @@ func TestCodexAppServer(t *testing.T) {
 					}
 					return map[string][]string{"scope": {"Narrow"}, "token": {"typed [redacted]"}}, true
 				},
-				notify: func(message string) { notices = append(notices, message) },
+				OnNotify: func(message string) { notices = append(notices, message) },
 			},
 		}
 		var err error
@@ -218,8 +231,8 @@ func TestCodexAppServer(t *testing.T) {
 		if err != nil || answer != "answer to delegate" {
 			t.Fatalf("turn = %q, %v", answer, err)
 		}
-		want := []Question{
-			{ID: "scope", Header: "Scope", Text: "Which scope?", Choices: []Choice{{"Narrow", "Only this file"}, {"Wide", "Whole project"}}, Other: true},
+		want := []harness.Question{
+			{ID: "scope", Header: "Scope", Text: "Which scope?", Choices: []harness.Choice{{Label: "Narrow", Description: "Only this file"}, {Label: "Wide", Description: "Whole project"}}, Other: true},
 			{ID: "token", Header: "Token", Text: "Paste [redacted]", Secret: true},
 		}
 		if len(asked) != 2 || !reflect.DeepEqual(asked[0], want) || len(asked[1]) != 1 || asked[1][0].ID != "retry" {
@@ -233,7 +246,7 @@ func TestCodexAppServer(t *testing.T) {
 		}
 	})
 	t.Run("waits for the interrupt and ends the process", func(t *testing.T) {
-		c, err := startCodexTest(t, "cancel", Options{})
+		c, err := startCodexTest(t, "cancel", harness.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,7 +262,7 @@ func TestCodexAppServer(t *testing.T) {
 	for _, mode := range []string{"cancel-child", "stuck"} {
 		t.Run("leaves no command running when cancelled: "+mode, func(t *testing.T) {
 			testkit.CancelWithChild(t, func(ctx context.Context) error {
-				c, err := startCodexTest(t, mode, Options{})
+				c, err := startCodexTest(t, mode, harness.Options{})
 				if err != nil {
 					return err
 				}
@@ -268,7 +281,7 @@ func TestCodexAppServer(t *testing.T) {
 	})
 }
 
-func startCodexTest(t *testing.T, mode string, options Options) (*Codex, error) {
+func startCodexTest(t *testing.T, mode string, options harness.Options) (*Codex, error) {
 	t.Helper()
 	command, program := codexTestCommand(t, mode)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -592,16 +605,16 @@ func TestCodexRequestsAreReadable(t *testing.T) {
 	c.track(codexMessage{Method: "item/started", Params: json.RawMessage(`{"threadId":"thread-1","item":{"id":"e1","type":"fileChange","changes":[{"path":"/p/a.go","kind":{"type":"update","move_path":"/p/b.go"}}]}}`)})
 	for _, test := range []struct {
 		method, params string
-		want           Permission
+		want           harness.Permission
 	}{
-		{edit, `{"itemId":"e1"}`, Permission{Action: "edit files", Detail: "/p/a.go\n/p/b.go", Paths: []string{"/p/a.go", "/p/b.go"}}},
-		{edit, `{"itemId":"e1","grantRoot":"/p"}`, Permission{Action: "edit files", Detail: "/p/a.go\n/p/b.go\nAlso allows later writes under /p"}},
-		{edit, `{"itemId":"e2"}`, Permission{Action: "use the tool " + edit, Detail: "{\n  \"itemId\": \"e2\"\n}"}},
+		{edit, `{"itemId":"e1"}`, harness.Permission{Action: "edit files", Detail: "/p/a.go\n/p/b.go", Paths: []string{"/p/a.go", "/p/b.go"}}},
+		{edit, `{"itemId":"e1","grantRoot":"/p"}`, harness.Permission{Action: "edit files", Detail: "/p/a.go\n/p/b.go\nAlso allows later writes under /p"}},
+		{edit, `{"itemId":"e2"}`, harness.Permission{Action: "use the tool " + edit, Detail: "{\n  \"itemId\": \"e2\"\n}"}},
 		{command, `{"itemId":"c1","kind":"command","command":"pwsh -Command 'go test'","cwd":"/p","commandActions":[{"type":"unknown","command":"go test"}]}`,
-			Permission{Action: "run a command", Detail: "go test", Grant: "Codex\x00/p\x00pwsh -Command 'go test'"}},
-		{command, `{"command":"rm x","commandActions":[{"type":"unknown","command":"go test"}],"approvalId":"retry"}`, Permission{Action: "run a command", Detail: "rm x"}},
-		{command, `{"command":"curl x","networkApprovalContext":{"host":"example.com"}}`, Permission{Action: "access the network", Detail: "example.com\ncurl x"}},
-		{command, `{"kind":"writeStdin","command":"y"}`, Permission{Action: "use the tool " + command, Detail: "{\n  \"kind\": \"writeStdin\",\n  \"command\": \"y\"\n}"}},
+			harness.Permission{Action: "run a command", Detail: "go test", Grant: "Codex\x00/p\x00pwsh -Command 'go test'"}},
+		{command, `{"command":"rm x","commandActions":[{"type":"unknown","command":"go test"}],"approvalId":"retry"}`, harness.Permission{Action: "run a command", Detail: "rm x"}},
+		{command, `{"command":"curl x","networkApprovalContext":{"host":"example.com"}}`, harness.Permission{Action: "access the network", Detail: "example.com\ncurl x"}},
+		{command, `{"kind":"writeStdin","command":"y"}`, harness.Permission{Action: "use the tool " + command, Detail: "{\n  \"kind\": \"writeStdin\",\n  \"command\": \"y\"\n}"}},
 	} {
 		if got, err := c.permission(codexMessage{Method: test.method, Params: json.RawMessage(test.params)}); err != nil || !reflect.DeepEqual(got, test.want) {
 			t.Errorf("%s = %+v, %v", test.params, got, err)
@@ -611,8 +624,8 @@ func TestCodexRequestsAreReadable(t *testing.T) {
 		true:  `{"id":1,"result":{"_meta":null,"action":"accept","content":{}}}`,
 		false: `{"id":1,"result":{"_meta":null,"action":"decline","content":null}}`,
 	} {
-		var asked Permission
-		c := &Codex{options: Options{Host: testHost{approve: func(p Permission) bool { asked = p; return allow }}}}
+		var asked harness.Permission
+		c := &Codex{options: harness.Options{Host: harnesstest.Host{OnApprove: func(p harness.Permission) bool { asked = p; return allow }}}}
 		reply, err := c.reply(codexMessage{ID: json.RawMessage(`1`), Method: "mcpServer/elicitation/request", Params: json.RawMessage(`{"serverName":"relay_x","message":"Allow?","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"delegate","tool_params":{"task":"x"}}}`)})
 		if got := encodeReply(t, reply); err != nil || got != want || asked.Action != "use the tool relay_x/delegate" || !strings.Contains(asked.Detail, `"task": "x"`) || asked.Grant != "" {
 			t.Fatalf("reply = %s, permission = %+v, %v", got, asked, err)
@@ -621,18 +634,18 @@ func TestCodexRequestsAreReadable(t *testing.T) {
 }
 
 func TestCodexModes(t *testing.T) {
-	for mode, policy := range map[Mode]string{
-		ModeAsk:  "untrusted user danger-full-access",
-		ModeAuto: "on-request auto_review workspace-write",
-		ModeYolo: "never user danger-full-access",
+	for mode, policy := range map[harness.Mode]string{
+		harness.ModeAsk:  "untrusted user danger-full-access",
+		harness.ModeAuto: "on-request auto_review workspace-write",
+		harness.ModeYolo: "never user danger-full-access",
 	} {
-		c, err := startCodexTest(t, "policy:"+policy, Options{Mode: mode})
+		c, err := startCodexTest(t, "policy:"+policy, harness.Options{Mode: mode})
 		if err != nil {
 			t.Fatal(mode, err)
 		}
 		c.Close()
 	}
-	if c, err := startCodexTest(t, "permissive", Options{Mode: ModeAsk}); err == nil || !strings.Contains(err.Error(), "did not apply the ask mode") {
+	if c, err := startCodexTest(t, "permissive", harness.Options{Mode: harness.ModeAsk}); err == nil || !strings.Contains(err.Error(), "did not apply the ask mode") {
 		t.Fatal(c, err)
 	}
 }
@@ -644,20 +657,20 @@ func TestCodexUsage(t *testing.T) {
 	t.Run("parses rateLimits and deduplicates rateLimitsByLimitId", func(t *testing.T) {
 		cmd, _ := codexTestCommand(t, "usage")
 		got := codexUsage(ctx, cmd)
-		want := ProviderUsage{
+		want := harness.ProviderUsage{
 			Provider: "codex",
 			Plan:     "pro",
-			Groups: []UsageGroup{
+			Groups: []harness.UsageGroup{
 				{
 					Name: "Codex",
-					Windows: []UsageWindow{
+					Windows: []harness.UsageWindow{
 						{Label: "5h", UsedPercent: 42.5, ResetsAt: time.Unix(1766422800, 0).UTC()},
 						{Label: "weekly", UsedPercent: 100, ResetsAt: time.Unix(1766937600, 0).UTC()},
 					},
 				},
 				{
 					Name: "Codex Spark",
-					Windows: []UsageWindow{
+					Windows: []harness.UsageWindow{
 						{Label: "1d", UsedPercent: 0},
 						{Label: "90m", UsedPercent: 10},
 					},
@@ -689,57 +702,13 @@ func TestCodexUsage(t *testing.T) {
 	})
 }
 
-func TestUsageAll(t *testing.T) {
-	if got := usageAll(t.Context(), providers, nil); got != nil {
-		t.Fatalf("nil names = %+v, want nil", got)
-	}
-	release := make(chan struct{})
-	started := make(chan string, 2)
-	list := []Provider{
-		fakeProvider{name: "codex", usage: func(context.Context) ProviderUsage {
-			started <- "codex"
-			<-release
-			return ProviderUsage{Plan: "pro"}
-		}},
-		fakeProvider{name: "claude", usage: func(context.Context) ProviderUsage {
-			t.Error("claude should not be queried")
-			return ProviderUsage{}
-		}},
-		fakeProvider{name: "agy", usage: func(context.Context) ProviderUsage {
-			started <- "agy"
-			<-release
-			return ProviderUsage{Err: "boom"}
-		}},
-	}
-	done := make(chan []ProviderUsage, 1)
-	go func() {
-		done <- usageAll(t.Context(), list, []string{"agy", "codex", "agy"})
-	}()
-	for range 2 {
-		select {
-		case <-started:
-		case <-time.After(2 * time.Second):
-			t.Fatal("providers did not start in parallel")
-		}
-	}
-	close(release)
-	got := <-done
-	want := []ProviderUsage{
-		{Provider: "codex", Plan: "pro"},
-		{Provider: "agy", Err: "boom"},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("usageAll = %+v, want %+v", got, want)
-	}
-}
-
 func TestCodexReadOnly(t *testing.T) {
-	for mode, policy := range map[Mode]string{
-		ModeAsk:  "untrusted user read-only",
-		ModeAuto: "never user read-only",
-		ModeYolo: "never user read-only",
+	for mode, policy := range map[harness.Mode]string{
+		harness.ModeAsk:  "untrusted user read-only",
+		harness.ModeAuto: "never user read-only",
+		harness.ModeYolo: "never user read-only",
 	} {
-		c, err := startCodexTest(t, "policy:"+policy, Options{Mode: mode, ReadOnly: true, WorkDir: t.TempDir()})
+		c, err := startCodexTest(t, "policy:"+policy, harness.Options{Mode: mode, ReadOnly: true, WorkDir: t.TempDir()})
 		if err != nil {
 			t.Fatal(mode, err)
 		}
@@ -747,8 +716,8 @@ func TestCodexReadOnly(t *testing.T) {
 	}
 
 	var replies []string
-	var asked []Permission
-	c := &Codex{options: Options{ReadOnly: true, GrantRoot: "/repo", Host: testHost{approve: func(p Permission) bool {
+	var asked []harness.Permission
+	c := &Codex{options: harness.Options{ReadOnly: true, GrantRoot: "/repo", Host: harnesstest.Host{OnApprove: func(p harness.Permission) bool {
 		asked = append(asked, p)
 		return true
 	}}}}
@@ -770,5 +739,51 @@ func TestCodexReadOnly(t *testing.T) {
 	}
 	if !reflect.DeepEqual(replies, want) || len(asked) != 1 || asked[0].Grant != "Codex\x00pkg\x00go test" {
 		t.Fatalf("replies = %s, asked = %+v", replies, asked)
+	}
+}
+
+func answer(t *testing.T, options harness.Options, method, params string) string {
+	t.Helper()
+	c := &Codex{options: options}
+	reply, err := c.reply(codexMessage{ID: json.RawMessage(`1`), Method: method, Params: json.RawMessage(params)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encodeReply(t, reply)
+}
+
+func TestMissingHost(t *testing.T) {
+	for name, test := range map[string]struct{ method, params, want string }{
+		"question": {
+			"item/tool/requestUserInput", `{"questions":[{"id":"q","question":"Which?"}]}`,
+			`The user cancelled the request`,
+		},
+		"elicitation": {
+			"mcpServer/elicitation/request", `{"serverName":"docs","message":"Sign in"}`,
+			`"action":"cancel"`,
+		},
+	} {
+		if got := answer(t, harness.Options{}, test.method, test.params); !strings.Contains(got, test.want) {
+			t.Errorf("%s = %s, want %s", name, got, test.want)
+		}
+	}
+}
+
+func TestApprovals(t *testing.T) {
+	for _, test := range []struct{ name, allow, deny, method, params string }{
+		{"command", `"decision":"accept"`, `"decision":"decline"`,
+			"item/commandExecution/requestApproval", `{"command":"echo hidden"}`},
+		{"file change", `"decision":"accept"`, `"decision":"decline"`,
+			"item/fileChange/requestApproval", `{"reason":"hidden"}`},
+		{"permissions", `"permissions":{"network":true}`, `"permissions":{}`,
+			"item/permissions/requestApproval", `{"permissions":{"network":true},"reason":"hidden"}`},
+		{"MCP tool", `"action":"accept"`, `"action":"decline"`,
+			"mcpServer/elicitation/request", `{"serverName":"docs","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"publish","tool_params":{"key":"hidden"}}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			harnesstest.CheckApproval(t, test.allow, test.deny, func(t *testing.T, options harness.Options) string {
+				return answer(t, options, test.method, test.params)
+			})
+		})
 	}
 }

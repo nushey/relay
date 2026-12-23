@@ -87,7 +87,7 @@ func parallelApp(t *testing.T, repository bool, access session.Access, tasks []s
 			r.mu.Unlock()
 		},
 	}
-	r.subagent = func(options harness.Options, _ context.Context, _, model, _ string) (harness.Agent, error) {
+	r.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
 		return &ctxAgent{fakeAgent{id: "w", model: model}, options, work}, nil
 	}
 	return r
@@ -226,7 +226,7 @@ func TestParallelModeCycleReconcilesStartingWorker(t *testing.T) {
 	a := parallelApp(t, false, session.AccessRead, []string{"a", "b"}, nil)
 	a.options.Mode = harness.ModeAsk
 	first := true
-	a.subagent = func(options harness.Options, _ context.Context, _, model, _ string) (harness.Agent, error) {
+	a.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
 		mu.Lock()
 		name, slow := "fast", !first
 		first = false
@@ -453,7 +453,7 @@ func writerApp(t *testing.T, work func(ctx context.Context, options harness.Opti
 			r.mu.Unlock()
 		},
 	}
-	r.subagent = func(options harness.Options, _ context.Context, _, model, _ string) (harness.Agent, error) {
+	r.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
 		return &ctxAgent{fakeAgent{id: "w", model: model}, options, work}, nil
 	}
 	r.prepareWorktrees(t.Context())

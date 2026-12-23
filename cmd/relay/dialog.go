@@ -16,6 +16,7 @@ import (
 	"github.com/nushey/relay/internal/bridge"
 	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
@@ -57,7 +58,7 @@ type app struct {
 	options       harness.Options
 	defaultTarget string
 	principal     func(context.Context, string, string, string) (harness.Agent, error)
-	subagent      func(harness.Options, context.Context, string, string, string) (harness.Agent, error)
+	subagent      func(context.Context, harness.Options, string, string, string) (harness.Agent, error)
 	usage         func(context.Context, []string) []harness.ProviderUsage
 }
 
@@ -121,7 +122,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 		requestedTarget = os.Args[1]
 	}
 	a.system("Discovering sessions and models…")
-	discovery := harness.DiscoverAll(ctx)
+	discovery := registry.DiscoverAll(ctx)
 	models, aliases, unavailable := discovery.Models, discovery.Aliases, discovery.Unavailable
 	a.skills = discovery.Skills
 	for _, name := range slices.Sorted(maps.Keys(unavailable)) {
@@ -289,7 +290,7 @@ func (a *app) resolveStartupTarget(requestedTarget string) {
 	}
 	if a.history.Harness == "" {
 		models := a.coord.Models()
-		for _, name := range harness.DefaultOrder() {
+		for _, name := range registry.DefaultOrder() {
 			if len(models[name]) > 0 {
 				a.history.Harness = name
 				break
@@ -572,7 +573,9 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 		a.stateMu.Lock()
 		opts := a.options
 		a.stateMu.Unlock()
-		open = opts.Open
+		open = func(ctx context.Context, name, model, resume string) (harness.Agent, error) {
+			return registry.Open(ctx, opts, name, model, resume)
+		}
 	}
 	agent, err := open(ctx, name, model, resume)
 	if err != nil {
@@ -1309,12 +1312,12 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 	}()
 	open := a.subagent
 	if open == nil {
-		open = harness.Options.Open
+		open = registry.Open
 	}
 	host := jobHost{a: a, jobID: job.ID, title: title, root: root, workDir: workDir, readOnly: readOnly}
 	options := harness.Options{Mode: mode, WorkDir: workDir, GrantRoot: root, ReadOnly: readOnly, Host: host}
 	err := a.opening(ctx, func(ctx context.Context) error {
-		agent, err := open(options, ctx, job.Harness, job.Model, job.Native)
+		agent, err := open(ctx, options, job.Harness, job.Model, job.Native)
 		if err == nil {
 			worker = agent
 		}

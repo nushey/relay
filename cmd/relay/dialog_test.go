@@ -134,7 +134,7 @@ func fakeApp(t *testing.T, store *session.Store, history session.History, princi
 	a.coord = session.New(map[string][]string{"fake": {"m", "n"}, "alt": {"x"}})
 	a.coord.Restore(&a.history)
 	a.agent = &fakeAgent{id: "principal", model: "m", turn: func(input string) (string, error) { return principal(a, input) }}
-	a.subagent = func(_ harness.Options, _ context.Context, name, model, resume string) (harness.Agent, error) {
+	a.subagent = func(_ context.Context, _ harness.Options, name, model, resume string) (harness.Agent, error) {
 		id := resume
 		if id == "" {
 			id = "native-9"
@@ -1044,7 +1044,7 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	}
 
 	delegate = true
-	a.subagent = func(_ harness.Options, _ context.Context, _, _, _ string) (harness.Agent, error) {
+	a.subagent = func(_ context.Context, _ harness.Options, _, _, _ string) (harness.Agent, error) {
 		return &fakeAgent{id: "worker", started: func() { work.Cancel() }}, nil
 	}
 	if err := a.chat(t.Context(), "delegate"); err != nil {
@@ -1062,7 +1062,7 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 		t.Fatal(entries, err)
 	}
 
-	a.subagent = func(_ harness.Options, ctx context.Context, _, _, _ string) (harness.Agent, error) {
+	a.subagent = func(ctx context.Context, _ harness.Options, _, _, _ string) (harness.Agent, error) {
 		work.Cancel()
 		<-ctx.Done()
 		return (*fakeAgent)(nil), ctx.Err()
@@ -1121,7 +1121,7 @@ func TestSessionGrantsAndDenials(t *testing.T) {
 	}
 
 	reply = "n"
-	a.subagent = func(options harness.Options, _ context.Context, _, _, _ string) (harness.Agent, error) {
+	a.subagent = func(_ context.Context, options harness.Options, _, _, _ string) (harness.Agent, error) {
 		return &fakeAgent{id: "worker", model: "m", turn: func(string) (string, error) {
 			options.Host.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
 			return "done", nil
@@ -1536,7 +1536,7 @@ func TestCycleModePendingAndAutoApply(t *testing.T) {
 			return "queued", err
 		}}, nil
 	}
-	a.subagent = func(_ harness.Options, _ context.Context, _, _, _ string) (harness.Agent, error) {
+	a.subagent = func(_ context.Context, _ harness.Options, _, _, _ string) (harness.Agent, error) {
 		workerModes = append(workerModes, a.options.Mode)
 		return &fakeAgent{id: "w1", model: "m", turn: func(string) (string, error) { return "worked", nil }}, nil
 	}
@@ -1578,7 +1578,7 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 			published = append(published, jobs)
 		},
 	}
-	a.subagent = func(options harness.Options, _ context.Context, _, _, _ string) (harness.Agent, error) {
+	a.subagent = func(_ context.Context, options harness.Options, _, _, _ string) (harness.Agent, error) {
 		return &fakeAgent{id: "w1", model: "m", turn: func(string) (string, error) {
 			options.Host.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: false})
 			options.Host.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: true})
@@ -1852,7 +1852,7 @@ func TestCrossProviderSubagentModeRollback(t *testing.T) {
 			},
 		}, nil
 	}
-	a.subagent = func(_ harness.Options, _ context.Context, _, model, _ string) (harness.Agent, error) {
+	a.subagent = func(_ context.Context, _ harness.Options, _, model, _ string) (harness.Agent, error) {
 		return &modeSetterAgent{
 			fakeAgent: fakeAgent{
 				id:    "w1",

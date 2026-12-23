@@ -1,4 +1,4 @@
-package harness
+package claude
 
 import (
 	"context"
@@ -15,8 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/testkit"
 )
+
+func TestSurvivingChild(t *testing.T) { testkit.SurvivingChild() }
 
 func fakeClaude(t *testing.T, scenario string) claudeCommand {
 	for _, key := range []string{
@@ -309,29 +313,29 @@ func TestClaudeQuestions(t *testing.T) {
 		t.Run(fmt.Sprintf("%s-%t", test.scenario, test.nilAsk), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			var asked [][]Question
+			var asked [][]harness.Question
 			var approvals, notices []string
-			host := testHost{
-				approve: func(request Permission) bool {
+			host := harnesstest.Host{
+				OnApprove: func(request harness.Permission) bool {
 					approvals = append(approvals, request.Action)
 					return false
 				},
-				ask: func(questions []Question) (map[string][]string, bool) {
+				OnAsk: func(questions []harness.Question) (map[string][]string, bool) {
 					asked = append(asked, questions)
 					return map[string][]string{"Which scope?": {"Narrow"}, "Which checks?": {"Tests", "Lint"}}, test.answer
 				},
-				notify: func(message string) { notices = append(notices, message) },
+				OnNotify: func(message string) { notices = append(notices, message) },
 			}
 			if test.nilAsk {
-				host.ask = nil
+				host.OnAsk = nil
 			}
-			text, _, _, err := claudeTurn(ctx, fakeClaude(t, test.scenario), nil, "", "Ask me", Options{Host: host}, "")
+			text, _, _, err := claudeTurn(ctx, fakeClaude(t, test.scenario), nil, "", "Ask me", harness.Options{Host: host}, "")
 			if err != nil || text != "finished" {
 				t.Fatalf("turn = %q, %v", text, err)
 			}
-			want := []Question{
-				{ID: "Which scope?", Header: "Scope", Text: "Which scope?", Choices: []Choice{{"Narrow", "One file"}, {"Wide", "All files"}}, Other: true},
-				{ID: "Which checks?", Header: "Checks", Text: "Which checks?", Choices: []Choice{{"Tests", "Run tests"}, {"Lint", "Run lint"}}, Multiple: true, Other: true},
+			want := []harness.Question{
+				{ID: "Which scope?", Header: "Scope", Text: "Which scope?", Choices: []harness.Choice{{Label: "Narrow", Description: "One file"}, {Label: "Wide", Description: "All files"}}, Other: true},
+				{ID: "Which checks?", Header: "Checks", Text: "Which checks?", Choices: []harness.Choice{{Label: "Tests", Description: "Run tests"}, {Label: "Lint", Description: "Run lint"}}, Multiple: true, Other: true},
 			}
 			if !test.nilAsk && (len(asked) != 1 || !reflect.DeepEqual(asked[0], want)) {
 				t.Fatalf("questions = %+v", asked)
@@ -347,7 +351,7 @@ func TestClaudeQuestions(t *testing.T) {
 }
 
 func TestClaudeRejectsMismatchedSessionBeforeApproval(t *testing.T) {
-	options := Options{Host: testHost{approve: func(Permission) bool {
+	options := harness.Options{Host: harnesstest.Host{OnApprove: func(harness.Permission) bool {
 		t.Fatal("received an approval for a different session")
 		return false
 	}}}
@@ -356,7 +360,7 @@ func TestClaudeRejectsMismatchedSessionBeforeApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer agent.Close()
-	if _, err := agent.Turn(t.Context(), "continue"); !errors.Is(err, ErrSessionNotFound) {
+	if _, err := agent.Turn(t.Context(), "continue"); !errors.Is(err, harness.ErrSessionNotFound) {
 		t.Fatal(err)
 	}
 }
@@ -364,7 +368,7 @@ func TestClaudeRejectsMismatchedSessionBeforeApproval(t *testing.T) {
 func TestClaudeNativeID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := startClaude(ctx, fakeClaude(t, "orchestrator"), Options{}, "", "missing-id"); !errors.Is(err, ErrSessionNotFound) {
+	if _, err := startClaude(ctx, fakeClaude(t, "orchestrator"), harness.Options{}, "", "missing-id"); !errors.Is(err, harness.ErrSessionNotFound) {
 		t.Fatalf("missing session error = %v", err)
 	}
 	fake := fakeClaude(t, "failed-turn")
@@ -375,7 +379,7 @@ func TestClaudeNativeID(t *testing.T) {
 		}
 		return fake(ctx, executable, args...)
 	}
-	claude, err := startClaude(ctx, command, Options{}, "", "")
+	claude, err := startClaude(ctx, command, harness.Options{}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +404,7 @@ func TestClaudeModels(t *testing.T) {
 		t.Fatalf("models = %+v, err = %v", models, err)
 	}
 	models, err = claudeModels(context.Background(), fakeClaude(t, "models-skills"))
-	wantSkills := []Skill{
+	wantSkills := []harness.Skill{
 		{Name: "deploy", Description: "Deploy app"},
 		{Name: "review", Description: "Code review"},
 	}
@@ -455,10 +459,10 @@ func TestClaudeSession(t *testing.T) {
 		return fake(ctx, executable, args...)
 	}
 	var progress []string
-	var activities []ActivityEvent
+	var activities []harness.ActivityEvent
 	report := func(tool string) { progress = append(progress, tool) }
-	activity := func(e ActivityEvent) { activities = append(activities, e) }
-	claude, err := startClaude(ctx, command, Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret", Host: testHost{progress: report, activity: activity}}, "requested-model", "")
+	activity := func(e harness.ActivityEvent) { activities = append(activities, e) }
+	claude, err := startClaude(ctx, command, harness.Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret", Host: harnesstest.Host{OnProgress: report, OnActivity: activity}}, "requested-model", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +477,7 @@ func TestClaudeSession(t *testing.T) {
 	if want := []string{"Bash: go test ./... [redacted]", "", "Bash: go test ./... [redacted]", ""}; !reflect.DeepEqual(progress, want) {
 		t.Fatalf("progress = %q", progress)
 	}
-	wantAct := []ActivityEvent{
+	wantAct := []harness.ActivityEvent{
 		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: false},
 		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: true},
 		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: false},
@@ -486,7 +490,7 @@ func TestClaudeSession(t *testing.T) {
 	if _, err := claude.Turn(ctx, "after close"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("closed session returned %v", err)
 	}
-	worker, err := startClaude(ctx, command, Options{}, "", id)
+	worker, err := startClaude(ctx, command, harness.Options{}, "", id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +533,7 @@ func TestClaudeCancel(t *testing.T) {
 	}
 	for _, missing = range []bool{false, true} {
 		scenario, flags = "hang", nil
-		claude, err := startClaude(t.Context(), command, Options{}, "", "")
+		claude, err := startClaude(t.Context(), command, harness.Options{}, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -583,7 +587,7 @@ func TestClaudeReadOnlyMCPAutoAllow(t *testing.T) {
 				t.Fatal(err)
 			}
 			frame := claudeFrame{Type: "control_request", RequestID: "req-1", Request: req}
-			opts := Options{Host: testHost{approve: func(Permission) bool {
+			opts := harness.Options{Host: harnesstest.Host{OnApprove: func(harness.Permission) bool {
 				prompted = true
 				return false
 			}}}
@@ -608,16 +612,16 @@ func TestClaudeSecretRedaction(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const secret = "test-secret"
-	var asked [][]Question
+	var asked [][]harness.Question
 	var notices []string
-	options := Options{
+	options := harness.Options{
 		Secret: secret,
-		Host: testHost{
-			ask: func(questions []Question) (map[string][]string, bool) {
+		Host: harnesstest.Host{
+			OnAsk: func(questions []harness.Question) (map[string][]string, bool) {
 				asked = append(asked, questions)
 				return map[string][]string{questions[0].ID: {"Ok"}}, true
 			},
-			notify: func(message string) { notices = append(notices, message) },
+			OnNotify: func(message string) { notices = append(notices, message) },
 		},
 	}
 	text, _, _, err := claudeTurn(ctx, fakeClaude(t, "question-secret"), nil, "", "Ask me", options, "")
@@ -632,7 +636,7 @@ func TestClaudeSecretRedaction(t *testing.T) {
 	}
 	for _, scenario := range []string{"failed-secret-result", "failed-secret-subtype"} {
 		t.Run(scenario, func(t *testing.T) {
-			claude, err := startClaude(ctx, fakeClaude(t, scenario), Options{Secret: secret}, "", "")
+			claude, err := startClaude(ctx, fakeClaude(t, scenario), harness.Options{Secret: secret}, "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -656,23 +660,23 @@ func TestClaudeTurns(t *testing.T) {
 		{scenario: "early-exit", wantErr: "exited before completing"},
 		{scenario: "failed-exit", wantErr: "exit status 19"},
 		{scenario: "failed-exit", wantErr: "last diagnostic"},
-		{scenario: "quota", wantErr: "rate_limit", sentinel: ErrQuota},
-		{scenario: "quota-then-error", wantErr: "rate_limit", sentinel: ErrQuota},
-		{scenario: "api-key", wantErr: "without a Claude subscription", sentinel: ErrAuth},
+		{scenario: "quota", wantErr: "rate_limit", sentinel: harness.ErrQuota},
+		{scenario: "quota-then-error", wantErr: "rate_limit", sentinel: harness.ErrQuota},
+		{scenario: "api-key", wantErr: "without a Claude subscription", sentinel: harness.ErrAuth},
 	} {
 		t.Run(test.scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			var approve func(Permission) bool
+			var approve func(harness.Permission) bool
 			if test.scenario == "allow" || test.scenario == "deny" {
-				approve = func(request Permission) bool {
-					if !reflect.DeepEqual(request, Permission{Action: "edit files", Detail: "file.txt", Paths: []string{"file.txt"}}) {
+				approve = func(request harness.Permission) bool {
+					if !reflect.DeepEqual(request, harness.Permission{Action: "edit files", Detail: "file.txt", Paths: []string{"file.txt"}}) {
 						t.Errorf("permission = %+v", request)
 					}
 					return test.scenario == "allow"
 				}
 			}
-			claude, err := startClaude(ctx, fakeClaude(t, test.scenario), Options{Host: testHost{approve: approve}}, "detected-provider-model", "")
+			claude, err := startClaude(ctx, fakeClaude(t, test.scenario), harness.Options{Host: harnesstest.Host{OnApprove: approve}}, "detected-provider-model", "")
 			var result, model string
 			if err == nil {
 				defer claude.Close()
@@ -696,40 +700,40 @@ func TestClaudeTurns(t *testing.T) {
 func TestClaudeRequestIsReadable(t *testing.T) {
 	for _, test := range []struct {
 		tool, input string
-		want        Permission
+		want        harness.Permission
 	}{
 		{"Bash", `{"command":"go test ./...","description":"Run tests","timeout":1000}`,
-			Permission{Action: "run a command", Detail: "go test ./...", Grant: "Bash\x00go test ./..."}},
+			harness.Permission{Action: "run a command", Detail: "go test ./...", Grant: "Bash\x00go test ./..."}},
 		{"Bash", `{"command":"go test","dangerouslyDisableSandbox":true}`,
-			Permission{Action: "use the tool Bash", Detail: "{\n  \"command\": \"go test\",\n  \"dangerouslyDisableSandbox\": true\n}"}},
+			harness.Permission{Action: "use the tool Bash", Detail: "{\n  \"command\": \"go test\",\n  \"dangerouslyDisableSandbox\": true\n}"}},
 		{"NotebookEdit", `{"notebook_path":"a.ipynb","new_source":"x"}`,
-			Permission{Action: "edit files", Detail: "a.ipynb", Paths: []string{"a.ipynb"}}},
+			harness.Permission{Action: "edit files", Detail: "a.ipynb", Paths: []string{"a.ipynb"}}},
 		{"mcp__docs__publish", `{"page":"home"}`,
-			Permission{Action: "use the tool mcp__docs__publish", Detail: "{\n  \"page\": \"home\"\n}"}},
+			harness.Permission{Action: "use the tool mcp__docs__publish", Detail: "{\n  \"page\": \"home\"\n}"}},
 	} {
 		if got := claudeRequest(test.tool, json.RawMessage(test.input)); !reflect.DeepEqual(got, test.want) {
 			t.Errorf("%s %s = %+v", test.tool, test.input, got)
 		}
 	}
-	var seen Permission
-	options := Options{Secret: "hidden", Host: testHost{approve: func(p Permission) bool { seen = p; return true }}}
-	if !options.approve(commandPermission("echo hidden")) || seen.Detail != "echo [redacted]" {
+	var seen harness.Permission
+	options := harness.Options{Secret: "hidden", Host: harnesstest.Host{OnApprove: func(p harness.Permission) bool { seen = p; return true }}}
+	if !options.Approve(harness.CommandPermission("echo hidden")) || seen.Detail != "echo [redacted]" {
 		t.Fatalf("permission = %+v", seen)
 	}
 }
 
 func TestClaudeModes(t *testing.T) {
 	for _, test := range []struct {
-		mode     Mode
+		mode     harness.Mode
 		reported string
 		flags    []string
 		fails    bool
 	}{
-		{ModeAsk, "default", []string{"--permission-mode=manual", `--settings={"permissions":{"ask":["Bash","PowerShell","Edit","Write","NotebookEdit"]}}`, "--allow-dangerously-skip-permissions"}, false},
-		{ModeAuto, "auto", []string{"--permission-mode=auto", "--allow-dangerously-skip-permissions"}, false},
-		{ModeYolo, "bypassPermissions", []string{"--permission-mode=bypassPermissions", "--allow-dangerously-skip-permissions"}, false},
-		{ModeAsk, "bypassPermissions", nil, true},
-		{ModeAuto, "default", nil, true},
+		{harness.ModeAsk, "default", []string{"--permission-mode=manual", `--settings={"permissions":{"ask":["Bash","PowerShell","Edit","Write","NotebookEdit"]}}`, "--allow-dangerously-skip-permissions"}, false},
+		{harness.ModeAuto, "auto", []string{"--permission-mode=auto", "--allow-dangerously-skip-permissions"}, false},
+		{harness.ModeYolo, "bypassPermissions", []string{"--permission-mode=bypassPermissions", "--allow-dangerously-skip-permissions"}, false},
+		{harness.ModeAsk, "bypassPermissions", nil, true},
+		{harness.ModeAuto, "default", nil, true},
 	} {
 		t.Setenv("RELAY_TEST_MODE", test.reported)
 		var flags []string
@@ -738,7 +742,7 @@ func TestClaudeModes(t *testing.T) {
 			flags = args
 			return fake(ctx, name, args...)
 		}
-		claude, err := startClaude(t.Context(), command, Options{Mode: test.mode}, "", "")
+		claude, err := startClaude(t.Context(), command, harness.Options{Mode: test.mode}, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -758,12 +762,12 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 	defer cancel()
 
 	t.Run("idle returns ErrLiveModeUnsupported", func(t *testing.T) {
-		claude, err := startClaude(ctx, fakeClaude(t, "live-mode"), Options{Mode: ModeAsk}, "", "")
+		claude, err := startClaude(ctx, fakeClaude(t, "live-mode"), harness.Options{Mode: harness.ModeAsk}, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer claude.Close()
-		if err := claude.SetMode(ctx, ModeAuto); !errors.Is(err, ErrLiveModeUnsupported) {
+		if err := claude.SetMode(ctx, harness.ModeAuto); !errors.Is(err, harness.ErrLiveModeUnsupported) {
 			t.Fatalf("idle SetMode = %v, want ErrLiveModeUnsupported", err)
 		}
 	})
@@ -771,11 +775,11 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 	t.Run("switches ask -> auto -> yolo -> ask mid-turn and emits yolo activity", func(t *testing.T) {
 		t.Setenv("RELAY_TEST_MODE", "default")
 		started := make(chan struct{}, 1)
-		var activities []ActivityEvent
-		opts := Options{
-			Mode:   ModeAsk,
+		var activities []harness.ActivityEvent
+		opts := harness.Options{
+			Mode:   harness.ModeAsk,
 			Secret: "test-secret",
-			Host: testHost{activity: func(e ActivityEvent) {
+			Host: harnesstest.Host{OnActivity: func(e harness.ActivityEvent) {
 				activities = append(activities, e)
 				if !e.Done {
 					select {
@@ -802,7 +806,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 		}()
 
 		<-started
-		for _, next := range []Mode{ModeAuto, ModeYolo, ModeAsk} {
+		for _, next := range []harness.Mode{harness.ModeAuto, harness.ModeYolo, harness.ModeAsk} {
 			if err := claude.SetMode(ctx, next); err != nil {
 				t.Fatalf("SetMode(%s) = %v", next, err)
 			}
@@ -811,7 +815,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 		if res.err != nil || res.text != "auto,bypassPermissions,manual" {
 			t.Fatalf("turn = %q, %v", res.text, res.err)
 		}
-		wantAct := []ActivityEvent{
+		wantAct := []harness.ActivityEvent{
 			{ID: "m1", Label: "Bash: echo [redacted]", Done: false},
 			{ID: "m1", Label: "Bash: echo [redacted]", Done: true},
 		}
@@ -823,9 +827,9 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 	t.Run("blocks live switch into ask when launched without ask rules", func(t *testing.T) {
 		t.Setenv("RELAY_TEST_MODE", "auto")
 		started := make(chan struct{}, 1)
-		opts := Options{
-			Mode: ModeAuto,
-			Host: testHost{activity: func(e ActivityEvent) {
+		opts := harness.Options{
+			Mode: harness.ModeAuto,
+			Host: harnesstest.Host{OnActivity: func(e harness.ActivityEvent) {
 				if !e.Done {
 					select {
 					case started <- struct{}{}:
@@ -846,10 +850,10 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 			done <- err
 		}()
 		<-started
-		if err := claude.SetMode(ctx, ModeAsk); !errors.Is(err, ErrLiveModeUnsupported) {
+		if err := claude.SetMode(ctx, harness.ModeAsk); !errors.Is(err, harness.ErrLiveModeUnsupported) {
 			t.Fatalf("SetMode(ask) from auto launch = %v, want ErrLiveModeUnsupported", err)
 		}
-		for _, next := range []Mode{ModeYolo, ModeAuto, ModeYolo} {
+		for _, next := range []harness.Mode{harness.ModeYolo, harness.ModeAuto, harness.ModeYolo} {
 			if err := claude.SetMode(ctx, next); err != nil {
 				t.Fatalf("SetMode(%s) = %v", next, err)
 			}
@@ -861,7 +865,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 
 	t.Run("reports rejected control_response as ErrModeRejected", func(t *testing.T) {
 		started := make(chan struct{}, 1)
-		opts := Options{Mode: ModeAsk, Host: testHost{activity: func(ActivityEvent) { started <- struct{}{} }}}
+		opts := harness.Options{Mode: harness.ModeAsk, Host: harnesstest.Host{OnActivity: func(harness.ActivityEvent) { started <- struct{}{} }}}
 		claude, err := startClaude(ctx, fakeClaude(t, "live-mode-reject"), opts, "", "")
 		if err != nil {
 			t.Fatal(err)
@@ -874,8 +878,8 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 			done <- err
 		}()
 		<-started
-		err = claude.SetMode(ctx, ModeAuto)
-		if !errors.Is(err, ErrModeRejected) || !strings.Contains(err.Error(), "permission mode forbidden") {
+		err = claude.SetMode(ctx, harness.ModeAuto)
+		if !errors.Is(err, harness.ErrModeRejected) || !strings.Contains(err.Error(), "permission mode forbidden") {
 			t.Fatalf("SetMode error = %v", err)
 		}
 		if turnErr := <-done; turnErr != nil {
@@ -885,11 +889,11 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 
 	t.Run("emits activity in yolo mode", func(t *testing.T) {
 		t.Setenv("RELAY_TEST_MODE", "bypassPermissions")
-		var activities []ActivityEvent
-		claude, err := startClaude(ctx, fakeClaude(t, "orchestrator"), Options{
-			Mode:   ModeYolo,
+		var activities []harness.ActivityEvent
+		claude, err := startClaude(ctx, fakeClaude(t, "orchestrator"), harness.Options{
+			Mode:   harness.ModeYolo,
 			Secret: "test-secret",
-			Host:   testHost{activity: func(e ActivityEvent) { activities = append(activities, e) }},
+			Host:   harnesstest.Host{OnActivity: func(e harness.ActivityEvent) { activities = append(activities, e) }},
 		}, "", "")
 		if err != nil {
 			t.Fatal(err)
@@ -898,7 +902,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 		if _, err := claude.Turn(ctx, "work"); err != nil {
 			t.Fatal(err)
 		}
-		want := []ActivityEvent{
+		want := []harness.ActivityEvent{
 			{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: false},
 			{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: true},
 		}
@@ -916,19 +920,19 @@ func TestClaudeUsage(t *testing.T) {
 		got := claudeUsage(ctx, fakeClaude(t, "usage"))
 		t5h, _ := time.Parse(time.RFC3339, "2026-12-22T20:00:00Z")
 		t7d, _ := time.Parse(time.RFC3339, "2026-12-28T00:00:00Z")
-		want := ProviderUsage{
+		want := harness.ProviderUsage{
 			Provider: "claude",
 			Plan:     "max",
-			Groups: []UsageGroup{
+			Groups: []harness.UsageGroup{
 				{
-					Windows: []UsageWindow{
+					Windows: []harness.UsageWindow{
 						{Label: "5h", UsedPercent: 21.5, ResetsAt: t5h},
 						{Label: "weekly", UsedPercent: 64, ResetsAt: t7d},
 					},
 				},
 				{
 					Name: "opus",
-					Windows: []UsageWindow{
+					Windows: []harness.UsageWindow{
 						{Label: "weekly", UsedPercent: 12.5, ResetsAt: t7d},
 					},
 				},
@@ -969,7 +973,7 @@ func TestClaudeReadOnly(t *testing.T) {
 		}
 		return fakeClaude(t, "orchestrator")(ctx, name, args...)
 	}
-	claude, err := startClaude(t.Context(), command, Options{ReadOnly: true, WorkDir: t.TempDir()}, "", "")
+	claude, err := startClaude(t.Context(), command, harness.Options{ReadOnly: true, WorkDir: t.TempDir()}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -983,7 +987,7 @@ func TestClaudeReadOnly(t *testing.T) {
 	for _, tool := range claudeEditTools {
 		var reply strings.Builder
 		event := claudeFrame{RequestID: "r1", Request: json.RawMessage(`{"subtype":"can_use_tool","tool_name":"` + tool + `","input":{"file_path":"a.go"}}`)}
-		options := Options{ReadOnly: true, Host: testHost{approve: func(Permission) bool { t.Fatal("read-only edit reached approval"); return true }}}
+		options := harness.Options{ReadOnly: true, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { t.Fatal("read-only edit reached approval"); return true }}}
 		if err := claudePermission(json.NewEncoder(&reply), event, options, ""); err != nil || !strings.Contains(reply.String(), `"behavior":"deny"`) {
 			t.Fatalf("%s reply = %s, %v", tool, reply.String(), err)
 		}
@@ -991,7 +995,7 @@ func TestClaudeReadOnly(t *testing.T) {
 }
 
 func TestClaudeCloseWaitsForTurn(t *testing.T) {
-	claude, err := startClaude(t.Context(), fakeClaude(t, "hang"), Options{}, "", "")
+	claude, err := startClaude(t.Context(), fakeClaude(t, "hang"), harness.Options{}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1016,7 +1020,7 @@ func TestClaudeSetModeDuringOpenPermission(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	asked, release := make(chan struct{}), make(chan struct{})
-	claude, err := startClaude(ctx, fakeClaude(t, "blocked-permission"), Options{Mode: ModeAsk, Host: testHost{approve: func(Permission) bool {
+	claude, err := startClaude(ctx, fakeClaude(t, "blocked-permission"), harness.Options{Mode: harness.ModeAsk, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool {
 		close(asked)
 		<-release
 		return true
@@ -1031,7 +1035,7 @@ func TestClaudeSetModeDuringOpenPermission(t *testing.T) {
 		done <- err
 	}()
 	<-asked
-	err = claude.SetMode(ctx, ModeAuto)
+	err = claude.SetMode(ctx, harness.ModeAuto)
 	close(release)
 	if err != nil {
 		t.Fatalf("SetMode during an open prompt = %v", err)
@@ -1039,4 +1043,36 @@ func TestClaudeSetModeDuringOpenPermission(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+}
+
+func answer(t *testing.T, options harness.Options, request string) string {
+	t.Helper()
+	var out strings.Builder
+	if err := claudePermission(json.NewEncoder(&out), claudeFrame{RequestID: "r1", Request: json.RawMessage(request)}, options, ""); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+func TestMissingHost(t *testing.T) {
+	for name, test := range map[string]struct{ request, want string }{
+		"question": {
+			`{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which?"}]}}`,
+			`The user cancelled the question.`,
+		},
+		"elicitation": {
+			`{"subtype":"elicitation","mcp_server_name":"docs","message":"Sign in"}`,
+			`"action":"cancel"`,
+		},
+	} {
+		if got := answer(t, harness.Options{}, test.request); !strings.Contains(got, test.want) {
+			t.Errorf("%s = %s, want %s", name, got, test.want)
+		}
+	}
+}
+
+func TestApprovals(t *testing.T) {
+	harnesstest.CheckApproval(t, `"behavior":"allow"`, `"behavior":"deny"`, func(t *testing.T, options harness.Options) string {
+		return answer(t, options, `{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo hidden"}}`)
+	})
 }
