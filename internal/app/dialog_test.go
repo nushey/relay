@@ -305,13 +305,13 @@ func TestNewAndClearResetSession(t *testing.T) {
 			a := fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
 				return "old reply", nil
 			}, nil)
-			a.options.Mode = harness.ModeAuto
+			a.modes.current = harness.ModeAuto
 			a.defaultTarget = "alt/x"
 			a.skills = map[string][]harness.Skill{"fake": {{Name: "review", Description: "Review"}}}
 			a.prompter.grants = map[string]bool{"go test": true}
 			a.prompter.edits = true
 			a.activity.jobActivity = map[string][]tui.JobActivity{"j1": {{ID: "a1", Label: "work", Done: true}}}
-			a.activeWorkers = map[string]*workerSlot{"j1": {}}
+			a.modes.workers = map[string]*workerSlot{"j1": {}}
 			a.coord.Handoff = "old handoff"
 			a.coord.Principal = &session.Pause{Input: "paused"}
 			a.conversation.history.Jobs = []session.Job{{ID: "j1", Harness: "fake", Model: "m", State: session.StateCompleted}}
@@ -356,14 +356,14 @@ func TestNewAndClearResetSession(t *testing.T) {
 			if a.conversation.history.ID != "" || len(a.conversation.history.Entries) != 0 || len(a.conversation.history.Jobs) != 0 || a.conversation.history.NativeID != "fresh-thread" {
 				t.Fatalf("history not reset: %+v", a.conversation.history)
 			}
-			if a.prompter.grants != nil || a.prompter.edits || a.activity.jobActivity != nil || a.activeWorkers != nil {
-				t.Fatalf("session state not cleared: grants=%v edits=%v activity=%v workers=%v", a.prompter.grants, a.prompter.edits, a.activity.jobActivity, a.activeWorkers)
+			if a.prompter.grants != nil || a.prompter.edits || a.activity.jobActivity != nil || a.modes.workers != nil {
+				t.Fatalf("session state not cleared: grants=%v edits=%v activity=%v workers=%v", a.prompter.grants, a.prompter.edits, a.activity.jobActivity, a.modes.workers)
 			}
 			if a.coord.Principal != nil || a.coord.Paused != nil || a.coord.Handoff != "" {
 				t.Fatalf("coordinator not reset: principal=%v paused=%v handoff=%q", a.coord.Principal, a.coord.Paused, a.coord.Handoff)
 			}
-			if a.options.Mode != harness.ModeAuto || a.defaultTarget != "alt/x" || status.Mode != "auto" || status.DefaultTarget != "alt/x" {
-				t.Fatalf("persistent state altered: mode=%s default=%s status=%+v", a.options.Mode, a.defaultTarget, status)
+			if a.modes.current != harness.ModeAuto || a.defaultTarget != "alt/x" || status.Mode != "auto" || status.DefaultTarget != "alt/x" {
+				t.Fatalf("persistent state altered: mode=%s default=%s status=%+v", a.modes.current, a.defaultTarget, status)
 			}
 			if !reflect.DeepEqual(lastSkills, []tui.Skill{{Name: "review", Description: "Review"}}) {
 				t.Fatalf("skills not preserved/published: %+v", lastSkills)

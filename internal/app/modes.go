@@ -7,9 +7,29 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/session"
 )
+
+type modes struct {
+	store        *session.Store
+	conversation *conversation
+	openThread   func(context.Context) error
+	reopen       func(context.Context) error
+	saveSession  func() error
+	status       func()
+	system       func(string)
+	fail         func(string)
+	showWorkers  func(count int, label string)
+	transitionMu sync.Mutex
+	stateMu      sync.Mutex
+	current      harness.Mode
+	pending      harness.Mode
+	turn         context.Context
+	workers      map[string]*workerSlot
+}
 
 type workerSlot struct {
 	label string
@@ -17,16 +37,143 @@ type workerSlot struct {
 	agent harness.Agent
 }
 
-func (a *app) loadMode() harness.Mode {
-	saved, err := a.store.Mode()
+func (m *modes) hold() (release func()) {
+	m.transitionMu.Lock()
+	return m.transitionMu.Unlock
+}
+
+func (m *modes) state() (current, pending harness.Mode) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	return m.current, m.pending
+}
+
+func (m *modes) setState(current, pending harness.Mode) {
+	m.stateMu.Lock()
+	m.current, m.pending = current, pending
+	m.stateMu.Unlock()
+}
+
+func (m *modes) yolo() bool {
+	current, pending := m.state()
+	return current == harness.ModeYolo && (pending == "" || pending == harness.ModeYolo)
+}
+
+func (m *modes) turnCtx() context.Context {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	return m.turn
+}
+
+func (m *modes) setTurn(turn context.Context) {
+	m.stateMu.Lock()
+	m.turn = turn
+	m.stateMu.Unlock()
+}
+
+func (m *modes) cancelled() bool {
+	ctx := m.turnCtx()
+	return ctx != nil && ctx.Err() != nil
+}
+
+func (m *modes) load() {
+	saved, err := m.store.Mode()
 	if err != nil {
-		a.fail("Warning: could not read saved mode; using ask: " + err.Error())
-		return harness.ModeAsk
+		m.fail("Warning: could not read saved mode; using ask: " + err.Error())
 	}
-	if mode := harness.Mode(saved); mode.Valid() {
-		return mode
+	mode := harness.Mode(saved)
+	if !mode.Valid() {
+		mode = harness.ModeAsk
 	}
-	return harness.ModeAsk
+	m.setState(mode, "")
+}
+
+func (m *modes) set(ctx context.Context, mode harness.Mode) error {
+	defer m.hold()()
+	current, _ := m.state()
+	return m.switchLocked(ctx, mode, current)
+}
+
+func (m *modes) switchLocked(ctx context.Context, mode, fallback harness.Mode) error {
+	if !mode.Valid() {
+		return errors.New("usage: /mode [ask|auto|yolo]")
+	}
+	m.setState(mode, "")
+	if m.conversation.stop() {
+		if err := m.openThread(ctx); err != nil {
+			m.setState(fallback, "")
+			m.status()
+			return fmt.Errorf("mode is still %s: %w", fallback, err)
+		}
+	}
+	m.status()
+	m.system("Mode · " + string(mode) + " · " + map[harness.Mode]string{
+		harness.ModeAsk:  "commands and file edits need your approval",
+		harness.ModeAuto: "each CLI decides what needs your approval",
+		harness.ModeYolo: "commands and file edits run without approval",
+	}[mode])
+	if err := m.saveSession(); err != nil {
+		return err
+	}
+	return m.store.SaveMode(string(mode))
+}
+
+func (m *modes) beginTurn(ctx context.Context) (context.Context, context.CancelFunc) {
+	defer m.hold()()
+	m.applyPendingLocked(ctx)
+	turn, cancel := context.WithCancel(ctx)
+	m.setTurn(turn)
+	return turn, cancel
+}
+
+func (m *modes) endTurn(ctx context.Context) {
+	defer m.hold()()
+	m.setTurn(nil)
+	m.applyPendingLocked(ctx)
+}
+
+func (m *modes) applyPendingLocked(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	current, pending := m.state()
+	m.setState(current, "")
+	if pending == "" || pending == current {
+		return
+	}
+	if err := m.switchLocked(ctx, pending, current); err != nil {
+		m.fail(err.Error())
+	}
+}
+
+func (m *modes) prepareAgent(ctx context.Context) error {
+	defer m.hold()()
+	m.syncAgentLocked(ctx)
+	if agent, _ := m.conversation.launched(); agent != nil && !agent.Alive() {
+		return m.reopen(ctx)
+	}
+	return nil
+}
+
+func (m *modes) syncAgentLocked(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	current, pending := m.state()
+	if pending != "" && pending != current {
+		m.applyPendingLocked(ctx)
+		return
+	}
+	agent, launched := m.conversation.launched()
+	if agent == nil || launched == "" || launched == current {
+		return
+	}
+	if err := m.switchLocked(ctx, current, launched); err != nil {
+		if saveErr := m.store.SaveMode(string(launched)); saveErr != nil {
+			m.fail(saveErr.Error())
+		}
+		m.fail(err.Error())
+	}
 }
 
 func nextMode(mode harness.Mode) harness.Mode {
@@ -40,61 +187,58 @@ func nextMode(mode harness.Mode) harness.Mode {
 	}
 }
 
-func (a *app) cycleMode(ctx context.Context) {
-	a.liveModeMu.Lock()
-	if a.coord == nil {
-		a.liveModeMu.Unlock()
+func (m *modes) cycle(ctx context.Context) {
+	defer m.hold()()
+	m.stateMu.Lock()
+	current, pending, turn := m.current, m.pending, m.turn
+	workers := slices.Collect(maps.Values(m.workers))
+	m.stateMu.Unlock()
+	switch {
+	case turn == nil:
+		if err := m.switchLocked(ctx, nextMode(current), current); err != nil {
+			m.fail(err.Error())
+		}
+	case len(workers) == 0:
+		m.cycleAgentLocked(turn, nextMode(cmp.Or(pending, current)))
+	default:
+		m.cycleWorkersLocked(turn, workers, nextMode(cmp.Or(pending, current)))
+	}
+}
+
+func (m *modes) cycleAgentLocked(ctx context.Context, next harness.Mode) {
+	current, _ := m.state()
+	if next == current {
+		m.clearPendingLocked()
 		return
 	}
-	a.stateMu.Lock()
-	inTurn := a.inTurn
-	effective := a.options.Mode
-	pending := a.pendingMode
-	slots := slices.Collect(maps.Values(a.activeWorkers))
-	turnCtx := a.turn
-	a.stateMu.Unlock()
-	_, principal := a.conversation.active()
-
-	if !inTurn {
-		next := nextMode(effective)
-		err := a.setModeLocked(ctx, next)
-		a.liveModeMu.Unlock()
-		if err != nil {
-			a.fail(err.Error())
-		}
-		return
+	agent, _ := m.conversation.launched()
+	err := setAgentMode(ctx, agent, next)
+	if err == nil && !m.conversation.setAgentMode(agent, next) {
+		err = harness.ErrLiveModeUnsupported
 	}
-
-	next := nextMode(cmp.Or(pending, effective))
-	isPrincipal := len(slots) == 0
-	if isPrincipal {
-		if next == effective {
-			a.setPendingMode("")
-			a.liveModeMu.Unlock()
-			a.updateStatus()
-			a.system("Mode · " + string(effective) + " (pending change cleared)")
-			return
-		}
-		slots = []*workerSlot{{agent: principal, mode: effective}}
+	switch {
+	case err == nil:
+		m.applyLiveLocked(next)
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+	case errors.Is(err, harness.ErrLiveModeUnsupported):
+		m.postponeLocked(next)
+	default:
+		m.setState(current, "")
+		m.status()
+		m.fail(err.Error())
 	}
+}
 
-	setCtx := turnCtx
-	if setCtx == nil {
-		setCtx = ctx
-	}
-	applied, behind := 0, 0
+func (m *modes) cycleWorkersLocked(ctx context.Context, workers []*workerSlot, next harness.Mode) {
+	applied := 0
 	var failures, stuck []string
-	for _, slot := range slots {
+	for _, slot := range workers {
 		if slot.mode == next {
 			applied++
 			continue
 		}
-		err := setAgentMode(setCtx, slot.agent, next)
-		if err == nil && isPrincipal && !a.conversation.setAgentMode(principal, next) {
-			err = harness.ErrLiveModeUnsupported
-		}
-		if setCtx.Err() != nil && errors.Is(err, setCtx.Err()) {
-			a.liveModeMu.Unlock()
+		err := setAgentMode(ctx, slot.agent, next)
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			return
 		}
 		if err == nil {
@@ -102,7 +246,6 @@ func (a *app) cycleMode(ctx context.Context) {
 			applied++
 			continue
 		}
-		behind++
 		if !errors.Is(err, harness.ErrLiveModeUnsupported) {
 			failures = append(failures, err.Error())
 		}
@@ -110,37 +253,45 @@ func (a *app) cycleMode(ctx context.Context) {
 			stuck = append(stuck, slot.label+" keeps running in "+string(slot.mode))
 		}
 	}
-
-	line, save := "", false
-	a.stateMu.Lock()
+	current, _ := m.state()
 	switch {
-	case next == effective:
-		a.pendingMode = ""
-		line = "Mode · " + string(effective) + " (pending change cleared)"
+	case next == current:
+		m.clearPendingLocked()
 		failures = append(failures, stuck...)
-	case behind == 0:
-		a.options.Mode, a.pendingMode = next, ""
-		line, save = "Mode · "+string(next)+" (applied live)", true
+	case applied == len(workers):
+		m.applyLiveLocked(next)
 	case len(failures) > 0 && applied == 0:
-		a.pendingMode = ""
+		m.setState(current, "")
+		m.status()
 	default:
-		a.pendingMode = next
-		line = "Mode · " + string(next) + " (pending for next turn)"
-	}
-	a.stateMu.Unlock()
-	a.liveModeMu.Unlock()
-	a.updateStatus()
-	if save {
-		if err := a.store.SaveMode(string(next)); err != nil {
-			a.fail(err.Error())
-		}
-	}
-	if line != "" {
-		a.system(line)
+		m.postponeLocked(next)
 	}
 	for _, failure := range failures {
-		a.fail(failure)
+		m.fail(failure)
 	}
+}
+
+func (m *modes) clearPendingLocked() {
+	current, _ := m.state()
+	m.setState(current, "")
+	m.status()
+	m.system("Mode · " + string(current) + " (pending change cleared)")
+}
+
+func (m *modes) postponeLocked(mode harness.Mode) {
+	current, _ := m.state()
+	m.setState(current, mode)
+	m.status()
+	m.system("Mode · " + string(mode) + " (pending for next turn)")
+}
+
+func (m *modes) applyLiveLocked(mode harness.Mode) {
+	m.setState(mode, "")
+	m.status()
+	if err := m.store.SaveMode(string(mode)); err != nil {
+		m.fail(err.Error())
+	}
+	m.system("Mode · " + string(mode) + " (applied live)")
 }
 
 func setAgentMode(ctx context.Context, agent harness.Agent, mode harness.Mode) error {
@@ -150,198 +301,83 @@ func setAgentMode(ctx context.Context, agent harness.Agent, mode harness.Mode) e
 	return agent.SetMode(ctx, mode)
 }
 
-func (a *app) setPendingMode(mode harness.Mode) {
-	a.stateMu.Lock()
-	a.pendingMode = mode
-	a.stateMu.Unlock()
-}
-
-func (a *app) settleModeLocked() {
-	a.stateMu.Lock()
-	next := a.pendingMode
-	settled := next != "" && len(a.activeWorkers) > 0
-	for _, slot := range a.activeWorkers {
-		settled = settled && slot.agent != nil && slot.mode == next
-	}
-	if settled {
-		a.options.Mode, a.pendingMode = next, ""
-	}
-	a.stateMu.Unlock()
-	if !settled {
-		return
-	}
-	a.updateStatus()
-	if err := a.store.SaveMode(string(next)); err != nil {
-		a.fail(err.Error())
-	}
-	a.system("Mode · " + string(next) + " (applied live)")
-}
-
-func (a *app) startWorker(ctx context.Context, jobID, label string) harness.Mode {
-	a.liveModeMu.Lock()
-	a.stateMu.Lock()
-	idle := len(a.activeWorkers) == 0
-	a.stateMu.Unlock()
+func (m *modes) startWorker(ctx context.Context, jobID, label string) harness.Mode {
+	release := m.hold()
+	m.stateMu.Lock()
+	idle := len(m.workers) == 0
+	m.stateMu.Unlock()
 	if idle {
-		a.applyPendingModeLocked(ctx)
+		m.applyPendingLocked(ctx)
 	}
-	a.stateMu.Lock()
-	mode := cmp.Or(a.pendingMode, a.options.Mode)
-	if a.activeWorkers == nil {
-		a.activeWorkers = map[string]*workerSlot{}
+	m.stateMu.Lock()
+	mode := cmp.Or(m.pending, m.current)
+	if m.workers == nil {
+		m.workers = map[string]*workerSlot{}
 	}
-	a.activeWorkers[jobID] = &workerSlot{label: label, mode: mode}
-	a.stateMu.Unlock()
-	a.liveModeMu.Unlock()
-	a.showWorkers()
+	m.workers[jobID] = &workerSlot{label: label, mode: mode}
+	m.stateMu.Unlock()
+	release()
+	m.publishWorkers()
 	return mode
 }
 
-func (a *app) adoptWorker(ctx context.Context, jobID string, agent harness.Agent) {
-	a.liveModeMu.Lock()
-	defer a.liveModeMu.Unlock()
-	a.stateMu.Lock()
-	slot := a.activeWorkers[jobID]
+func (m *modes) adoptWorker(ctx context.Context, jobID string, agent harness.Agent) {
+	defer m.hold()()
+	m.stateMu.Lock()
+	slot := m.workers[jobID]
 	slot.agent = agent
-	want := cmp.Or(a.pendingMode, a.options.Mode)
-	a.stateMu.Unlock()
+	want := cmp.Or(m.pending, m.current)
+	turn := m.turn
+	m.stateMu.Unlock()
 	if want != slot.mode {
-		if turn := a.turnCtx(); turn != nil {
+		if turn != nil {
 			ctx = turn
 		}
 		switch err := setAgentMode(ctx, agent, want); {
 		case err == nil:
 			slot.mode = want
 		case ctx.Err() == nil:
-			a.fail("Mode · " + string(want) + " not applied to " + slot.label + ", which runs in " + string(slot.mode) + ": " + err.Error())
+			m.fail("Mode · " + string(want) + " not applied to " + slot.label + ", which runs in " + string(slot.mode) + ": " + err.Error())
 		}
 	}
-	a.settleModeLocked()
+	m.settleLocked()
 }
 
-func (a *app) finishWorker(jobID string) {
-	a.liveModeMu.Lock()
-	a.stateMu.Lock()
-	delete(a.activeWorkers, jobID)
-	a.stateMu.Unlock()
-	a.settleModeLocked()
-	a.liveModeMu.Unlock()
-	a.showWorkers()
+func (m *modes) finishWorker(jobID string) {
+	release := m.hold()
+	m.stateMu.Lock()
+	delete(m.workers, jobID)
+	m.stateMu.Unlock()
+	m.settleLocked()
+	release()
+	m.publishWorkers()
 }
 
-func (a *app) showWorkers() {
-	a.stateMu.Lock()
-	count, label := len(a.activeWorkers), ""
-	for _, slot := range a.activeWorkers {
+func (m *modes) settleLocked() {
+	m.stateMu.Lock()
+	next := m.pending
+	settled := next != "" && len(m.workers) > 0
+	for _, slot := range m.workers {
+		settled = settled && slot.agent != nil && slot.mode == next
+	}
+	m.stateMu.Unlock()
+	if settled {
+		m.applyLiveLocked(next)
+	}
+}
+
+func (m *modes) publishWorkers() {
+	m.stateMu.Lock()
+	count, label := len(m.workers), ""
+	for _, slot := range m.workers {
 		label = slot.label
 	}
-	a.stateMu.Unlock()
-	a.activity.setWorkers(count, label)
+	m.stateMu.Unlock()
+	m.showWorkers(count, label)
 }
 
-func (a *app) applyPendingModeLocked(ctx context.Context) {
-	if ctx.Err() != nil {
-		return
-	}
-	a.stateMu.Lock()
-	pending := a.pendingMode
-	effective := a.options.Mode
-	a.pendingMode = ""
-	a.stateMu.Unlock()
-	if pending == "" || pending == effective {
-		return
-	}
-	if err := a.setModeLocked(ctx, pending); err != nil {
-		a.fail(err.Error())
-	}
-}
-
-func (a *app) syncAgentModeLocked(ctx context.Context) error {
-	if ctx.Err() != nil {
-		return nil
-	}
-	a.stateMu.Lock()
-	pending := a.pendingMode
-	effective := a.options.Mode
-	a.stateMu.Unlock()
-	agent, agentMode := a.conversation.launched()
-	if pending != "" && pending != effective {
-		a.applyPendingModeLocked(ctx)
-		return nil
-	}
-	if agent != nil && agentMode != "" && agentMode != effective {
-		if err := a.switchModeLocked(ctx, effective, agentMode); err != nil {
-			if saveErr := a.store.SaveMode(string(agentMode)); saveErr != nil {
-				a.fail(saveErr.Error())
-			}
-			a.fail(err.Error())
-			if _, agent = a.conversation.active(); agent != nil && !agent.Alive() {
-				return a.reopen(ctx)
-			}
-		}
-	}
-	return nil
-}
-
-func (a *app) turnCtx() context.Context {
-	a.stateMu.Lock()
-	ctx := a.turn
-	a.stateMu.Unlock()
-	return ctx
-}
-
-func (a *app) cancelled() bool {
-	ctx := a.turnCtx()
-	return ctx != nil && ctx.Err() != nil
-}
-
-func (a *app) setMode(ctx context.Context, mode harness.Mode) error {
-	a.liveModeMu.Lock()
-	defer a.liveModeMu.Unlock()
-	return a.setModeLocked(ctx, mode)
-}
-
-func (a *app) setModeLocked(ctx context.Context, mode harness.Mode) error {
-	a.stateMu.Lock()
-	previous := a.options.Mode
-	a.stateMu.Unlock()
-	return a.switchModeLocked(ctx, mode, previous)
-}
-
-func (a *app) switchModeLocked(ctx context.Context, mode, fallback harness.Mode) error {
-	if !mode.Valid() {
-		return errors.New("usage: /mode [ask|auto|yolo]")
-	}
-	if a.coord == nil {
-		return errors.New("session not initialized")
-	}
-	a.stateMu.Lock()
-	a.options.Mode = mode
-	a.pendingMode = ""
-	a.stateMu.Unlock()
-	if a.conversation.stop() {
-		if err := a.openThread(ctx); err != nil {
-			a.stateMu.Lock()
-			a.options.Mode = fallback
-			a.stateMu.Unlock()
-			a.updateStatus()
-			return fmt.Errorf("mode is still %s: %w", fallback, err)
-		}
-	}
-	a.updateStatus()
-	a.system("Mode · " + string(mode) + " · " + map[harness.Mode]string{
-		harness.ModeAsk:  "commands and file edits need your approval",
-		harness.ModeAuto: "each CLI decides what needs your approval",
-		harness.ModeYolo: "commands and file edits run without approval",
-	}[mode])
-	if err := a.saveStarted(); err != nil {
-		return err
-	}
-	return a.store.SaveMode(string(mode))
-}
-
-func (a *app) yolo() bool {
-	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-	return a.options.Mode == harness.ModeYolo && (a.pendingMode == "" || a.pendingMode == harness.ModeYolo)
+func (m *modes) resetWorkers() {
+	m.stateMu.Lock()
+	m.workers = nil
+	m.stateMu.Unlock()
 }

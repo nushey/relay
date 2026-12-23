@@ -29,18 +29,14 @@ type app struct {
 	prompter      prompter
 	activity      activity
 	conversation  conversation
+	modes         modes
 	ui            tui.UI
 	repo          string
 	branch        string
 	store         *session.Store
 	coord         *session.Coordinator
 	skills        map[string][]harness.Skill
-	activeWorkers map[string]*workerSlot
-	turn          context.Context
-	liveModeMu    sync.Mutex
-	stateMu       sync.Mutex
-	inTurn        bool
-	pendingMode   harness.Mode
+	statusMu      sync.Mutex
 	options       harness.Options
 	defaultTarget string
 	principal     func(context.Context, string, string, string) (harness.Agent, error)
@@ -50,9 +46,13 @@ type app struct {
 
 func newApp(store *session.Store, ask func(tui.Prompt) string, ui tui.UI) *app {
 	a := &app{store: store, ui: ui}
-	a.prompter = prompter{ask: ask, ui: ui, turn: a.turnCtx, cancelled: a.cancelled, agent: a.activity.agent, deny: a.denyJob}
+	a.prompter = prompter{ask: ask, ui: ui, turn: a.modes.turnCtx, cancelled: a.modes.cancelled, agent: a.activity.agent, deny: a.denyJob}
 	a.activity = activity{ui: ui, jobs: a.conversation.jobs}
 	a.conversation.load(session.History{})
+	a.modes = modes{
+		store: store, conversation: &a.conversation, openThread: a.openThread, reopen: a.reopen, saveSession: a.saveStarted,
+		status: a.updateStatus, system: a.system, fail: a.fail, showWorkers: a.activity.setWorkers,
+	}
 	return a
 }
 
@@ -68,7 +68,7 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 	defer release()
 	a := newApp(store, ask, ui)
 	a.repo, a.branch = repoName(ctx), changes.Branch(ctx)
-	a.options.Mode = a.loadMode()
+	a.modes.load()
 	a.updateStatus()
 	if len(args) > 1 {
 		return errors.New("usage: relay [resume | CLI/model]")
@@ -140,7 +140,7 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 		return err
 	}
 	defer stop()
-	a.options = harness.Options{Mode: a.options.Mode, Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, GrantRoot: projectRoot(ctx), Host: orchestratorHost{a}}
+	a.options = harness.Options{Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, GrantRoot: projectRoot(ctx), Host: orchestratorHost{a}}
 	a.openSession(ctx)
 	defer a.conversation.close()
 	a.updateStatus()
@@ -151,7 +151,7 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 	} else if a.coord.Paused != nil {
 		a.system(delegatePaused)
 	}
-	a.ui.SetCycleMode(func() { a.cycleMode(ctx) })
+	a.ui.SetCycleMode(func() { a.modes.cycle(ctx) })
 	for ctx.Err() == nil {
 		text := strings.TrimSpace(ask(tui.Prompt{Kind: tui.Chat, Text: "> "}))
 		if strings.HasPrefix(text+" ", "/exit ") || ctx.Err() != nil {
@@ -209,9 +209,9 @@ func formatTarget(harnessName, model, observed string) string {
 
 func (a *app) refreshBranch(ctx context.Context) {
 	branch := changes.Branch(ctx)
-	a.stateMu.Lock()
+	a.statusMu.Lock()
 	a.branch = branch
-	a.stateMu.Unlock()
+	a.statusMu.Unlock()
 }
 
 func (a *app) updateStatus() {
@@ -219,12 +219,11 @@ func (a *app) updateStatus() {
 	if a.coord != nil && a.coord.IsPaused() {
 		state = "Paused: quota"
 	}
-	a.stateMu.Lock()
-	mode := a.options.Mode
-	pendingMode := a.pendingMode
+	mode, pendingMode := a.modes.state()
+	a.statusMu.Lock()
 	defaultTarget := a.defaultTarget
 	branch := a.branch
-	a.stateMu.Unlock()
+	a.statusMu.Unlock()
 	pending := ""
 	if pendingMode != "" && pendingMode != mode {
 		pending = string(pendingMode)
@@ -233,9 +232,9 @@ func (a *app) updateStatus() {
 }
 
 func (a *app) setDefaultTarget(target string) {
-	a.stateMu.Lock()
+	a.statusMu.Lock()
 	a.defaultTarget = target
-	a.stateMu.Unlock()
+	a.statusMu.Unlock()
 	a.updateStatus()
 }
 
@@ -309,14 +308,11 @@ func (a *app) openSession(ctx context.Context) {
 func (a *app) resetSessionState() {
 	a.prompter.reset()
 	a.activity.reset()
-	a.stateMu.Lock()
-	a.activeWorkers = nil
-	a.stateMu.Unlock()
+	a.modes.resetWorkers()
 }
 
 func (a *app) resetSession(ctx context.Context) error {
-	a.liveModeMu.Lock()
-	defer a.liveModeMu.Unlock()
+	defer a.modes.hold()()
 	if a.coord != nil {
 		if err := a.coord.Reset(); err != nil {
 			return err
@@ -384,8 +380,7 @@ func (a *app) resumeSession(ctx context.Context) error {
 			return err
 		}
 	}
-	a.liveModeMu.Lock()
-	defer a.liveModeMu.Unlock()
+	defer a.modes.hold()()
 	if a.coord != nil {
 		if err := a.coord.Reset(); err != nil {
 			return err
@@ -510,9 +505,8 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 	if len(a.coord.Models()[name]) == 0 || model != "" && !a.coord.Available(name, model) {
 		return fmt.Errorf("target unavailable: %s/%s", name, model)
 	}
-	a.stateMu.Lock()
 	opts := a.options
-	a.stateMu.Unlock()
+	opts.Mode, _ = a.modes.state()
 	open := a.principal
 	if open == nil {
 		open = func(ctx context.Context, name, model, resume string) (harness.Agent, error) {
@@ -539,7 +533,7 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 }
 
 func (a *app) opening(ctx context.Context, open func(context.Context) error) error {
-	turn := a.turnCtx()
+	turn := a.modes.turnCtx()
 	if turn == nil {
 		return open(ctx)
 	}
@@ -568,7 +562,7 @@ func (a *app) reopen(ctx context.Context) error {
 	harnessName, _ := a.conversation.active()
 	a.system("Restarting " + harnessName + "…")
 	err := a.opening(ctx, a.openThread)
-	if turn := a.turnCtx(); turn != nil && turn.Err() != nil {
+	if turn := a.modes.turnCtx(); turn != nil && turn.Err() != nil {
 		return turn.Err()
 	}
 	if err != nil {
@@ -640,32 +634,16 @@ func (a *app) chat(ctx context.Context, text string) error {
 		a.system(delegatePaused)
 		return nil
 	}
-	a.liveModeMu.Lock()
 	if !resume && cmd != "/retry" {
 		a.conversation.addGoal(text)
 	}
 	a.conversation.addEntry(session.Entry{Role: session.RoleUser, Text: text})
 	baseHead, headErr := changes.Head(ctx)
 	if err := a.save(); err != nil {
-		a.liveModeMu.Unlock()
 		return err
 	}
-	a.applyPendingModeLocked(ctx)
-	turnCtx, cancel := context.WithCancel(ctx)
-	a.stateMu.Lock()
-	a.turn = turnCtx
-	a.inTurn = true
-	a.stateMu.Unlock()
-	a.liveModeMu.Unlock()
-	defer func() {
-		a.liveModeMu.Lock()
-		a.stateMu.Lock()
-		a.inTurn = false
-		a.turn = nil
-		a.stateMu.Unlock()
-		a.applyPendingModeLocked(ctx)
-		a.liveModeMu.Unlock()
-	}()
+	turnCtx, cancel := a.modes.beginTurn(ctx)
+	defer a.modes.endTurn(ctx)
 	defer cancel()
 	a.activity.setWork(tui.Work{Agent: "Orchestrator · " + a.conversation.target(), Cancel: cancel})
 	defer func() { a.activity.setWork(tui.Work{}) }()
@@ -700,21 +678,12 @@ func (a *app) chat(ctx context.Context, text string) error {
 		if err := a.save(); err != nil {
 			return "", err
 		}
-		a.liveModeMu.Lock()
-		syncErr := a.syncAgentModeLocked(ctx)
-		a.liveModeMu.Unlock()
-		if syncErr != nil {
-			return "", syncErr
+		if err := a.modes.prepareAgent(ctx); err != nil {
+			return "", err
 		}
 		_, agent := a.conversation.active()
 		if agent == nil {
 			return "", nil
-		}
-		if !agent.Alive() {
-			if err := a.reopen(ctx); err != nil {
-				return "", err
-			}
-			_, agent = a.conversation.active()
 		}
 		a.activity.working("Orchestrator · " + a.conversation.target())
 		text, err := a.conversation.turn(turnCtx, agent, input)
@@ -746,7 +715,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 	a.refreshBranch(ctx)
 	a.updateStatus()
 	a.publishSkills()
-	if a.cancelled() && ctx.Err() == nil {
+	if a.modes.cancelled() && ctx.Err() == nil {
 		a.systemMessage(turnCancelled)
 	} else if err != nil {
 		a.errorMessage(err.Error())
@@ -802,10 +771,10 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 		root, workDir = tree.wt.Dir, tree.workDir
 	}
 	title := a.jobTitle(job)
-	mode := a.startWorker(ctx, job.ID, title)
+	mode := a.modes.startWorker(ctx, job.ID, title)
 	var worker harness.Agent
 	defer func() {
-		a.finishWorker(job.ID)
+		a.modes.finishWorker(job.ID)
 		if worker != nil {
 			worker.Close()
 		}
@@ -829,7 +798,7 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 		}
 		return "", "", err
 	}
-	a.adoptWorker(ctx, job.ID, worker)
+	a.modes.adoptWorker(ctx, job.ID, worker)
 	if id := worker.ID(); id != job.Native {
 		if _, err = a.coord.Attach(job.ID, id); err == nil {
 			a.conversation.refresh(a.coord, job.ID)
@@ -839,7 +808,7 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 			return "", "", err
 		}
 	}
-	text, err := worker.Turn(a.turnCtx(), task)
+	text, err := worker.Turn(a.modes.turnCtx(), task)
 	observed := worker.Model()
 	if harness.Quota(err) {
 		err = fmt.Errorf("%w: %w", session.ErrQuota, err)

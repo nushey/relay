@@ -77,7 +77,7 @@ func (h batchHooks) isolate(ctx context.Context, data *batchData, jobs []session
 	if err != nil {
 		return session.BatchPlan{}, err
 	}
-	approved := cfg.Setup == "" || a.yolo() || a.prompter.approve("", "Worktree setup", data.root, false, harness.Permission{
+	approved := cfg.Setup == "" || a.modes.yolo() || a.prompter.approve("", "Worktree setup", data.root, false, harness.Permission{
 		Action: "run worktree setup",
 		Detail: cfg.Setup,
 		Grant:  "setup:" + digest,
@@ -177,7 +177,7 @@ func (h batchHooks) Run(_ context.Context, plan session.BatchPlan, job session.J
 		return "", "", tree.err
 	}
 	result, observed, err := h.a.worker(h.ctx, job, task, tree)
-	if err == nil && !h.a.cancelled() {
+	if err == nil && !h.a.modes.cancelled() {
 		if err = changes.KeepWorktree(tree.wt.Dir); err == nil {
 			h.a.coord.SetWorktree(job.ID, tree.wt.Dir)
 		}

@@ -55,7 +55,7 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 		_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "subtask"})
 		return "queued", err
 	}, nil)
-	a.options.Mode = harness.ModeYolo
+	a.modes.current = harness.ModeYolo
 	a.prompter.ask = func(tui.Prompt) string { return "n" }
 	a.setUI(tui.UI{
 		Activity: func(id, label string, done bool) {

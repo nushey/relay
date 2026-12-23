@@ -74,8 +74,7 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		if err != nil {
 			return true, err
 		}
-		a.liveModeMu.Lock()
-		defer a.liveModeMu.Unlock()
+		defer a.modes.hold()()
 		state := c.Snapshot()
 		h := a.conversation.snapshot()
 		h.Paused, h.PausedJobs, h.Principal = state.Paused, state.PausedJobs, state.Principal
@@ -92,9 +91,7 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		return true, a.saveStarted()
 	case "/mode":
 		if args == "" {
-			a.stateMu.Lock()
-			mode, pending := a.options.Mode, a.pendingMode
-			a.stateMu.Unlock()
+			mode, pending := a.modes.state()
 			line := "Mode · " + string(mode)
 			if pending != "" && pending != mode {
 				line += " (pending: " + string(pending) + ")"
@@ -102,7 +99,7 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 			a.system(line)
 			return true, nil
 		}
-		return true, a.setMode(ctx, harness.Mode(args))
+		return true, a.modes.set(ctx, harness.Mode(args))
 	case "/default":
 		if args == "" {
 			if a.defaultTarget == "" {

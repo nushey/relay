@@ -234,8 +234,8 @@ func TestParallelCancelWithQueuedPrompt(t *testing.T) {
 	if prompts != 1 || a.job(t, "a").State != session.StateCancelled || a.job(t, "b").State != session.StateCancelled {
 		t.Fatalf("prompts = %d jobs = %+v", prompts, a.conversation.history.Jobs)
 	}
-	if len(a.returns) != 0 || len(a.activeWorkers) != 0 || !strings.Contains(a.log(), turnCancelled) {
-		t.Fatalf("returns = %q workers = %v", a.returns, a.activeWorkers)
+	if len(a.returns) != 0 || len(a.modes.workers) != 0 || !strings.Contains(a.log(), turnCancelled) {
+		t.Fatalf("returns = %q workers = %v", a.returns, a.modes.workers)
 	}
 }
 

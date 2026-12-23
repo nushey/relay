@@ -654,7 +654,7 @@ func TestWorktreeSetupApproval(t *testing.T) {
 				launched++
 				return "done", nil
 			}, batch, batch, batch, batch, batch)
-			r.options.Mode = mode
+			r.modes.current = mode
 			log := filepath.Join(t.TempDir(), "setup.log")
 			configure := func(word string) {
 				if err := os.MkdirAll(".relay", 0700); err != nil {
@@ -709,7 +709,7 @@ func TestWorktreeSetupApproval(t *testing.T) {
 			if prompts != 3 || launched != 4 {
 				t.Fatalf("changed config kept the grant: prompts=%d launched=%d", prompts, launched)
 			}
-			r.options.Mode = harness.ModeYolo
+			r.modes.current = harness.ModeYolo
 			r.run(t, "yolo")
 			if prompts != 3 || launched != 6 || runs() != 6 {
 				t.Fatalf("prompts=%d launched=%d runs=%d", prompts, launched, runs())
@@ -891,7 +891,7 @@ func TestWorktreeSetupFailure(t *testing.T) {
 		launched.Add(1)
 		return "done", nil
 	}, []string{"a", "b"})
-	r.options.Mode = harness.ModeYolo
+	r.modes.current = harness.ModeYolo
 	commitFiles(t, map[string]string{".relay/worktree.json": `{"setup":"echo setup-broke > partial.txt && echo setup-output && exit 3"}`})
 	r.run(t, "write")
 	for _, task := range []string{"a", "b"} {

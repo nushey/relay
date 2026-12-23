@@ -60,7 +60,7 @@ func TestSaveOverlappingReopenKeepsCLIAndNativeID(t *testing.T) {
 func TestLiveModeIgnoresReplacedAgent(t *testing.T) {
 	store := tempStore(t, false)
 	a := fakeApp(t, store, session.History{}, nil, nil)
-	a.options.Mode = harness.ModeAsk
+	a.modes.current = harness.ModeAsk
 	a.principal = func(context.Context, string, string, string) (harness.Agent, error) {
 		return &harnesstest.Agent{NativeID: "second", ModelName: "m"}, nil
 	}
@@ -68,10 +68,10 @@ func TestLiveModeIgnoresReplacedAgent(t *testing.T) {
 		return a.open(t.Context(), "fake", "m", "")
 	}}
 	a.conversation.agentMode = harness.ModeAsk
-	a.inTurn, a.turn = true, t.Context()
-	a.cycleMode(t.Context())
-	if a.conversation.agentMode != harness.ModeAsk || a.options.Mode != harness.ModeAsk || a.pendingMode != harness.ModeAuto {
-		t.Fatalf("agent=%s mode=%s pending=%s", a.conversation.agentMode, a.options.Mode, a.pendingMode)
+	a.modes.turn = t.Context()
+	a.modes.cycle(t.Context())
+	if a.conversation.agentMode != harness.ModeAsk || a.modes.current != harness.ModeAsk || a.modes.pending != harness.ModeAuto {
+		t.Fatalf("agent=%s mode=%s pending=%s", a.conversation.agentMode, a.modes.current, a.modes.pending)
 	}
 }
 
