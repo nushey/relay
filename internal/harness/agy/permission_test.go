@@ -22,13 +22,12 @@ func TestAgyPermissionPreservedForRelayToolTitle(t *testing.T) {
 		prompted = true
 		return false
 	}}
-	params := json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"relay_abc/list_models"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
-	reply := encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`"p1"`), Method: "session/request_permission", Params: params}))
+	reply := sent(t, a, `{"id":"p1","method":"session/request_permission","params":{"sessionId":"native-session","toolCall":{"title":"relay_abc/list_models"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}`)
 	if !prompted {
 		t.Fatal("ACP permission prompt was bypassed without user approval")
 	}
-	if !strings.Contains(reply, `"optionId":"no"`) {
-		t.Fatalf("unexpected permission reply: %s", reply)
+	if reply != `{"id":"p1","jsonrpc":"2.0","result":{"outcome":{"optionId":"no","outcome":"selected"}}}`+"\n" {
+		t.Fatalf("unexpected permission reply: %q", reply)
 	}
 }
 
@@ -141,18 +140,16 @@ func TestAgyReadOnly(t *testing.T) {
 
 	for _, kind := range []string{"edit", "delete", "move"} {
 		a := &agent{id: "s", options: harness.Options{Mode: harness.ModeYolo, ReadOnly: true, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { return true }}}}
-		params := json.RawMessage(`{"sessionId":"s","toolCall":{"kind":"` + kind + `"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
-		if reply := encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params})); !strings.Contains(reply, `"optionId":"no"`) {
-			t.Fatalf("%s reply = %s", kind, reply)
+		if reply := sent(t, a, `{"id":1,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"kind":"`+kind+`"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}`); reply != `{"id":1,"jsonrpc":"2.0","result":{"outcome":{"optionId":"no","outcome":"selected"}}}`+"\n" {
+			t.Fatalf("%s reply = %q", kind, reply)
 		}
 	}
 
 	for _, kind := range []string{"execute", "other"} {
 		asked := 0
 		a := &agent{id: "s", options: harness.Options{Mode: harness.ModeYolo, ReadOnly: true, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { asked++; return false }}}}
-		params := json.RawMessage(`{"sessionId":"s","toolCall":{"kind":"` + kind + `"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
-		if reply := encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params})); asked != 1 || !strings.Contains(reply, `"optionId":"no"`) {
-			t.Fatalf("%s reply = %s, asked = %d", kind, reply, asked)
+		if reply := sent(t, a, `{"id":1,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"kind":"`+kind+`"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}`); asked != 1 || reply != `{"id":1,"jsonrpc":"2.0","result":{"outcome":{"optionId":"no","outcome":"selected"}}}`+"\n" {
+			t.Fatalf("%s reply = %q, asked = %d", kind, reply, asked)
 		}
 	}
 
@@ -165,6 +162,6 @@ func TestAgyReadOnly(t *testing.T) {
 func TestApprovals(t *testing.T) {
 	harnesstest.CheckApproval(t, `"optionId":"yes"`, `"optionId":"no"`, func(t *testing.T, options harness.Options) string {
 		a := &agent{id: "s", options: options}
-		return encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: json.RawMessage(`{"sessionId":"s","toolCall":{"kind":"execute","rawInput":{"CommandLine":"echo hidden"}},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)}))
+		return sent(t, a, `{"id":1,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"kind":"execute","rawInput":{"CommandLine":"echo hidden"}},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}`)
 	})
 }

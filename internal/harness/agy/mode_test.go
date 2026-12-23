@@ -2,7 +2,6 @@ package agy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -48,9 +47,8 @@ func TestAgyModes(t *testing.T) {
 
 	asked := false
 	a := &agent{id: "s", options: harness.Options{Mode: harness.ModeYolo, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { asked = true; return false }}}}
-	params := json.RawMessage(`{"sessionId":"s","toolCall":{},"options":[{"optionId":"forever","kind":"allow_always"},{"optionId":"no","kind":"reject_once"}]}`)
-	if reply := encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params})); !asked || !strings.Contains(reply, `"optionId":"no"`) {
-		t.Fatalf("permanent approval = %s, asked = %t", reply, asked)
+	if reply := sent(t, a, `{"id":1,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{},"options":[{"optionId":"forever","kind":"allow_always"},{"optionId":"no","kind":"reject_once"}]}}`); !asked || reply != `{"id":1,"jsonrpc":"2.0","result":{"outcome":{"optionId":"no","outcome":"selected"}}}`+"\n" {
+		t.Fatalf("permanent approval = %q, asked = %t", reply, asked)
 	}
 }
 

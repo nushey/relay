@@ -1,31 +1,68 @@
 package agy
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nushey/relay/internal/harness/process"
 	"github.com/nushey/relay/internal/testkit"
 )
 
 func TestSurvivingChild(t *testing.T) { testkit.SurvivingChild() }
 
-func encodeReply(t *testing.T, reply map[string]any) string {
+func sent(t *testing.T, a *agent, request string) string {
 	t.Helper()
-	data, err := json.Marshal(reply)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	p, err := process.Start[acpFrame](ctx, process.Spec{Name: "Antigravity", Command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$", "--", request)
+		cmd.Env = append(os.Environ(), "RELAY_TEST_AGY=record")
+		return cmd
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(data)
+	recorded := make(chan acpFrame, 1)
+	a.Process, a.done, a.pending = p, make(chan struct{}), map[string]acpPending{`"recorded"`: {ch: recorded}}
+	go a.dispatch()
+	defer a.Close()
+	var stream string
+	if err := json.Unmarshal((<-recorded).Result, &stream); err != nil {
+		t.Fatal(err)
+	}
+	return stream
+}
+
+func recordReply(request string) {
+	fmt.Println(request)
+	var stream []byte
+	chunk := make([]byte, 4096)
+	for !bytes.Contains(stream, []byte("\n")) {
+		n, err := os.Stdin.Read(chunk)
+		if err != nil {
+			os.Exit(2)
+		}
+		stream = append(stream, chunk[:n]...)
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"id": "recorded", "result": string(stream)})
+	os.Exit(0)
 }
 
 func TestAgyProcess(t *testing.T) {
 	mode := os.Getenv("RELAY_TEST_AGY")
 	if mode == "" {
 		return
+	}
+	if mode == "record" {
+		recordReply(os.Args[3])
 	}
 	if strings.HasPrefix(mode, "usage-") {
 		switch mode {

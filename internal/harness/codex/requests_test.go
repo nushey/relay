@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -37,10 +38,10 @@ func TestCodexRequestsAreReadable(t *testing.T) {
 		false: `{"id":1,"result":{"_meta":null,"action":"decline","content":null}}`,
 	} {
 		var asked harness.Permission
-		c := &agent{options: harness.Options{Host: harnesstest.Host{OnApprove: func(p harness.Permission) bool { asked = p; return allow }}}}
-		reply, err := c.reply(rpcMessage{ID: json.RawMessage(`1`), Method: "mcpServer/elicitation/request", Params: json.RawMessage(`{"serverName":"relay_x","message":"Allow?","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"delegate","tool_params":{"task":"x"}}}`)})
-		if got := encodeReply(t, reply); err != nil || got != want || asked.Action != "use the tool relay_x/delegate" || !strings.Contains(asked.Detail, `"task": "x"`) || asked.Grant != "" {
-			t.Fatalf("reply = %s, permission = %+v, %v", got, asked, err)
+		options := harness.Options{Host: harnesstest.Host{OnApprove: func(p harness.Permission) bool { asked = p; return allow }}}
+		got := sent(t, options, `{"id":1,"method":"mcpServer/elicitation/request","params":{"serverName":"relay_x","message":"Allow?","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"delegate","tool_params":{"task":"x"}}}}`)
+		if got != want+"\n" || asked.Action != "use the tool relay_x/delegate" || !strings.Contains(asked.Detail, `"task": "x"`) || asked.Grant != "" {
+			t.Fatalf("reply = %q, permission = %+v", got, asked)
 		}
 	}
 }
@@ -58,41 +59,27 @@ func TestCodexReadOnly(t *testing.T) {
 		c.Close()
 	}
 
-	var replies []string
 	var asked []harness.Permission
-	c := &agent{options: harness.Options{ReadOnly: true, GrantRoot: "/repo", Host: harnesstest.Host{OnApprove: func(p harness.Permission) bool {
+	options := harness.Options{ReadOnly: true, GrantRoot: "/repo", Host: harnesstest.Host{OnApprove: func(p harness.Permission) bool {
 		asked = append(asked, p)
 		return true
-	}}}}
-	for _, request := range []struct{ method, params string }{
-		{"item/fileChange/requestApproval", `{"itemId":"e1"}`},
-		{"item/permissions/requestApproval", `{"permissions":{"fileSystem":{"write":["/repo"]}}}`},
-		{"item/commandExecution/requestApproval", `{"command":"go test","cwd":"/repo/pkg"}`},
-	} {
-		reply, err := c.reply(rpcMessage{ID: json.RawMessage(`1`), Method: request.method, Params: json.RawMessage(request.params)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		replies = append(replies, encodeReply(t, reply))
-	}
-	want := []string{
-		`{"id":1,"result":{"decision":"decline"}}`,
-		`{"id":1,"result":{"permissions":{},"scope":"turn"}}`,
-		`{"id":1,"result":{"decision":"accept"}}`,
-	}
-	if !reflect.DeepEqual(replies, want) || len(asked) != 1 || asked[0].Grant != "Codex\x00pkg\x00go test" {
-		t.Fatalf("replies = %s, asked = %+v", replies, asked)
+	}}}
+	replies := sent(t, options,
+		`{"id":1,"method":"item/fileChange/requestApproval","params":{"itemId":"e1"}}`,
+		`{"id":1,"method":"item/permissions/requestApproval","params":{"permissions":{"fileSystem":{"write":["/repo"]}}}}`,
+		`{"id":1,"method":"item/commandExecution/requestApproval","params":{"command":"go test","cwd":"/repo/pkg"}}`,
+	)
+	want := `{"id":1,"result":{"decision":"decline"}}` + "\n" +
+		`{"id":1,"result":{"permissions":{},"scope":"turn"}}` + "\n" +
+		`{"id":1,"result":{"decision":"accept"}}` + "\n"
+	if replies != want || len(asked) != 1 || asked[0].Grant != "Codex\x00pkg\x00go test" {
+		t.Fatalf("replies = %q, asked = %+v", replies, asked)
 	}
 }
 
 func answer(t *testing.T, options harness.Options, method, params string) string {
 	t.Helper()
-	c := &agent{options: options}
-	reply, err := c.reply(rpcMessage{ID: json.RawMessage(`1`), Method: method, Params: json.RawMessage(params)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return encodeReply(t, reply)
+	return sent(t, options, fmt.Sprintf(`{"id":1,"method":%q,"params":%s}`, method, params))
 }
 
 func TestMissingHost(t *testing.T) {
@@ -144,7 +131,7 @@ func TestReplyRejectsUnreadableRequests(t *testing.T) {
 			t.Errorf("%s = %v, %v", method, reply, err)
 		}
 	}
-	got, want := answer(t, harness.Options{}, "item/unknown", `{}`), `{"error":{"code":-32601,"message":"Unsupported Codex server request"},"id":1}`
+	got, want := answer(t, harness.Options{}, "item/unknown", `{}`), `{"error":{"code":-32601,"message":"Unsupported Codex server request"},"id":1}`+"\n"
 	if got != want {
 		t.Errorf("unsupported request = %s, want %s", got, want)
 	}

@@ -2,7 +2,6 @@ package codex
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -259,10 +258,9 @@ func TestCodexAppServer(t *testing.T) {
 		})
 	}
 	t.Run("cancels questions without a callback", func(t *testing.T) {
-		c := &agent{}
-		reply, err := c.reply(rpcMessage{ID: json.RawMessage(`"q"`), Method: "item/tool/requestUserInput", Params: json.RawMessage(`{"questions":[{"id":"a","question":"?"}]}`)})
-		if got := encodeReply(t, reply); err != nil || got != `{"error":{"code":-32800,"message":"The user cancelled the request"},"id":"q"}` {
-			t.Fatalf("reply = %s, %v", got, err)
+		got := sent(t, harness.Options{}, `{"id":"q","method":"item/tool/requestUserInput","params":{"questions":[{"id":"a","question":"?"}]}}`)
+		if got != `{"error":{"code":-32800,"message":"The user cancelled the request"},"id":"q"}`+"\n" {
+			t.Fatalf("reply = %q", got)
 		}
 	})
 }

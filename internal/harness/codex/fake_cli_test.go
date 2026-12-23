@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/process"
 	"github.com/nushey/relay/internal/testkit"
 )
 
@@ -56,6 +58,9 @@ func TestCodexProcess(t *testing.T) {
 		return
 	}
 	mode := os.Args[3]
+	if mode == "record" {
+		recordReplies(os.Args[4:])
+	}
 	if mode == "sqlite" {
 		fmt.Fprintln(os.Stderr, "Error: failed to initialize sqlite state runtime under private-path")
 		os.Exit(1)
@@ -334,11 +339,42 @@ func TestCodexProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-func encodeReply(t *testing.T, reply map[string]any) string {
+func sent(t *testing.T, options harness.Options, requests ...string) string {
 	t.Helper()
-	data, err := json.Marshal(reply)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	p, err := process.Start[rpcMessage](ctx, process.Spec{Name: "Codex", Command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestCodexProcess$", "--", "record"}, requests...)...)
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(data)
+	c := &agent{Process: p, options: options}
+	defer c.Close()
+	recorded, err := c.receive(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stream string
+	if err := json.Unmarshal(recorded.Result, &stream); err != nil {
+		t.Fatal(err)
+	}
+	return stream
+}
+
+func recordReplies(requests []string) {
+	for _, request := range requests {
+		fmt.Println(request)
+	}
+	var stream []byte
+	chunk := make([]byte, 4096)
+	for bytes.Count(stream, []byte("\n")) < len(requests) {
+		n, err := os.Stdin.Read(chunk)
+		if err != nil {
+			os.Exit(2)
+		}
+		stream = append(stream, chunk[:n]...)
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"id": "recorded", "result": string(stream)})
+	os.Exit(0)
 }
