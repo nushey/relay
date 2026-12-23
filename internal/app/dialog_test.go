@@ -1,7 +1,6 @@
-package main
+package app
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -23,21 +22,6 @@ import (
 	"github.com/nushey/relay/internal/testkit"
 	"github.com/nushey/relay/internal/tui"
 )
-
-func TestEndOfInputCancelsPrompts(t *testing.T) {
-	input := bufio.NewScanner(strings.NewReader("choice\n"))
-	if got := readInput(input, tui.Question); got != "choice" {
-		t.Fatal(got)
-	}
-	for _, kind := range []tui.Kind{tui.Question, tui.Permission, tui.Confirm, tui.Select} {
-		if got := readInput(input, kind); got != "" {
-			t.Fatalf("EOF for %v returned %q", kind, got)
-		}
-	}
-	if got := readInput(input, tui.Chat); got != "/exit" {
-		t.Fatal(got)
-	}
-}
 
 func TestMarkInterrupted(t *testing.T) {
 	h := session.History{
@@ -100,14 +84,8 @@ func blockedTurn(started func()) func(context.Context, string) (string, error) {
 }
 
 func captureUI(out *strings.Builder) tui.UI {
-	return tui.UI{Emit: func(e tui.Entry) {
-		if title := plainTitle(e); title != "" {
-			out.WriteString(title + "\n")
-		}
-		if e.Text != "" {
-			out.WriteString(e.Text + "\n")
-		}
-	}}
+	ui, _ := tui.PlainOutput(out)
+	return ui
 }
 
 func fakeApp(t *testing.T, store *session.Store, history session.History, principal func(*app, string) (string, error), sub func(resume, task string) (string, error)) *app {
@@ -193,10 +171,14 @@ func TestNativeQuestionsAndPermissions(t *testing.T) {
 	if a.approve(request) || !a.approve(request) || prompts[len(prompts)-1].Kind != tui.Permission {
 		t.Fatal("permission not denied by default")
 	}
-	if !slices.ContainsFunc(entries, func(e tui.Entry) bool { return e.Role == tui.RoleQuestion && strings.HasPrefix(e.Title, "Question 1/4") }) {
+	if !slices.ContainsFunc(entries, func(e tui.Entry) bool {
+		return e.Role == tui.RoleQuestion && strings.HasPrefix(e.Title, "Question 1/4")
+	}) {
 		t.Fatalf("missing structured RoleQuestion entry: %+v", entries)
 	}
-	if !slices.ContainsFunc(entries, func(e tui.Entry) bool { return e.Role == tui.RolePermission && e.Action == "edit files" && e.Text == "file.txt" }) {
+	if !slices.ContainsFunc(entries, func(e tui.Entry) bool {
+		return e.Role == tui.RolePermission && e.Action == "edit files" && e.Text == "file.txt"
+	}) {
 		t.Fatalf("missing structured RolePermission entry: %+v", entries)
 	}
 	if !strings.Contains(output.String(), "edit files\nfile.txt") {
@@ -621,43 +603,6 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	}
 	if a.agent != nil || a.history.ID != s3.ID || !strings.Contains(output.String(), "Use /model to start another thread.") || !strings.Contains(output.String(), "failed native resume") {
 		t.Fatalf("failed resume fallback wrong: agent=%v history=%s out=%q", a.agent, a.history.ID, output.String())
-	}
-}
-
-func TestAskPlainSelect(t *testing.T) {
-	prompt := tui.Prompt{
-		Kind: tui.Select,
-		Text: "Resume session",
-		Options: []tui.SelectOption{
-			{Label: "first", Value: "id-1"},
-			{Label: "second", Value: "id-2", Active: true},
-		},
-	}
-	cases := []struct {
-		in      string
-		want    string
-		invalid bool
-	}{
-		{in: "2\n", want: "id-2"},
-		{in: "0\n", invalid: true},
-		{in: "3\n", invalid: true},
-		{in: "abc\n", invalid: true},
-		{in: "\n", want: ""},
-		{in: "", want: ""},
-	}
-	for _, tc := range cases {
-		var out strings.Builder
-		got := askPlain(prompt, bufio.NewScanner(strings.NewReader(tc.in)), &out)
-		if tc.invalid {
-			if got == "" || got == "id-1" || got == "id-2" {
-				t.Fatalf("askPlain(%q) = %q, want non-empty invalid sentinel", tc.in, got)
-			}
-		} else if got != tc.want {
-			t.Fatalf("askPlain(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-		if !strings.Contains(out.String(), "1  first\n2  second · active\nResume session: ") {
-			t.Fatalf("unexpected plain select output: %q", out.String())
-		}
 	}
 }
 
@@ -1572,14 +1517,18 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 	if len(activities) < 2 || activities[0].ID != "o1" || activities[0].Done || !activities[1].Done {
 		t.Fatalf("orchestrator activities = %+v", activities)
 	}
-	if slices.ContainsFunc(a.history.Entries, func(e session.Entry) bool { return strings.Contains(e.Text, "go test ./...") || strings.Contains(e.Title, "go test ./...") }) {
+	if slices.ContainsFunc(a.history.Entries, func(e session.Entry) bool {
+		return strings.Contains(e.Text, "go test ./...") || strings.Contains(e.Title, "go test ./...")
+	}) {
 		t.Fatalf("live activity leaked into persisted history entries: %+v", a.history.Entries)
 	}
 	saved, _, err := store.List()
 	if err != nil || len(saved) != 1 {
 		t.Fatalf("saved sessions = %+v, err=%v", saved, err)
 	}
-	if slices.ContainsFunc(saved[0].Entries, func(e session.Entry) bool { return strings.Contains(e.Text, "go test ./...") || strings.Contains(e.Title, "go test ./...") }) {
+	if slices.ContainsFunc(saved[0].Entries, func(e session.Entry) bool {
+		return strings.Contains(e.Text, "go test ./...") || strings.Contains(e.Title, "go test ./...")
+	}) {
 		t.Fatalf("live activity persisted in session JSON: %+v", saved[0].Entries)
 	}
 	if len(published) == 0 {

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -36,6 +36,18 @@ var commandHints = []tui.CommandHint{
 	{Name: "/retry", Description: "Retry a paused turn or delegation"},
 	{Name: "/skill", Description: "List or insert a skill for the active CLI"},
 	{Name: "/usage", Description: "Show provider rate limits and usage"},
+}
+
+func TUIConfig() tui.Config {
+	return tui.Config{
+		PickTrigger:    "/model",
+		FormatPick:     func(target string) string { return "/model " + target },
+		DefaultTrigger: "/default",
+		FormatDefault:  func(target string) string { return "/default " + target },
+		SkillTrigger:   "/skill",
+		FormatSkill:    func(name string) string { return "/" + name + " " },
+		Commands:       commandHints,
+	}
 }
 
 func (a *app) command(ctx context.Context, text string) (bool, error) {

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"cmp"
@@ -68,7 +68,7 @@ type workerSlot struct {
 	agent harness.Agent
 }
 
-func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
+func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui.UI) error {
 	store, err := session.OpenStore(ctx)
 	if err != nil {
 		return err
@@ -81,11 +81,11 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 	a := app{ask: ask, ui: ui, repo: repoName(ctx), branch: changes.Branch(ctx), store: store}
 	a.options.Mode = a.loadMode()
 	a.updateStatus()
-	if len(os.Args) > 2 {
+	if len(args) > 1 {
 		return errors.New("usage: relay [resume | CLI/model]")
 	}
 	var requestedTarget string
-	if len(os.Args) == 2 && os.Args[1] == "resume" {
+	if len(args) == 1 && args[0] == "resume" {
 		sessions, skipped, err := store.List()
 		if err != nil {
 			return err
@@ -118,8 +118,8 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 		a.history = selected
 		a.replayHistory(interrupted)
 		a.publishJobs()
-	} else if len(os.Args) == 2 {
-		requestedTarget = os.Args[1]
+	} else if len(args) == 1 {
+		requestedTarget = args[0]
 	}
 	a.system("Discovering sessions and models…")
 	discovery := registry.DiscoverAll(ctx)
