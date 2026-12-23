@@ -59,3 +59,38 @@ func TestOptionsReachHost(t *testing.T) {
 		t.Errorf("notices = %q", host.notices)
 	}
 }
+
+func TestOptionsAskRedactsDisplayedText(t *testing.T) {
+	question := func() []Question {
+		return []Question{{ID: "use hidden", Header: "hidden", Text: "use hidden", Choices: []Choice{{Label: "send hidden", Description: "shows hidden"}, {Label: "skip"}}, Multiple: true}}
+	}
+	var shown []Question
+	options := Options{Secret: "hidden", Host: askHost(func(questions []Question) (map[string][]string, bool) {
+		shown = questions
+		return map[string][]string{"use hidden": {"send [redacted]", "skip", "typed"}}, true
+	})}
+	asked := question()
+	answers, ok := options.Ask(asked)
+	want := []Question{{ID: "use hidden", Header: "[redacted]", Text: "use [redacted]", Choices: []Choice{{Label: "send [redacted]", Description: "shows [redacted]"}, {Label: "skip"}}, Multiple: true}}
+	if !reflect.DeepEqual(shown, want) {
+		t.Errorf("shown = %+v", shown)
+	}
+	if !ok || !reflect.DeepEqual(answers, map[string][]string{"use hidden": {"send hidden", "skip", "typed"}}) {
+		t.Errorf("answers = %v, %t", answers, ok)
+	}
+	if !reflect.DeepEqual(asked, question()) {
+		t.Errorf("caller questions = %+v", asked)
+	}
+}
+
+type askHost func([]Question) (map[string][]string, bool)
+
+func (askHost) Approve(Permission) bool { return false }
+
+func (h askHost) Ask(questions []Question) (map[string][]string, bool) { return h(questions) }
+
+func (askHost) Notify(string) {}
+
+func (askHost) Progress(string) {}
+
+func (askHost) Activity(ActivityEvent) {}

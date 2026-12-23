@@ -239,3 +239,19 @@ func TestApprovals(t *testing.T) {
 		return answer(t, options, `{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo hidden"}}`)
 	})
 }
+
+func TestClaudeRedactsQuestionChoices(t *testing.T) {
+	var asked []harness.Question
+	options := harness.Options{Secret: "hidden", Host: harnesstest.Host{OnAsk: func(questions []harness.Question) (map[string][]string, bool) {
+		asked = questions
+		return map[string][]string{questions[0].ID: {questions[0].Choices[0].Label}}, true
+	}}}
+	got := answer(t, options, `{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Use hidden?","header":"hidden","options":[{"label":"Use hidden","description":"Sends hidden"}]}]}}`)
+	want := []harness.Question{{ID: "Use hidden?", Header: "[redacted]", Text: "Use [redacted]?", Choices: []harness.Choice{{Label: "Use [redacted]", Description: "Sends [redacted]"}}, Other: true}}
+	if !reflect.DeepEqual(asked, want) {
+		t.Errorf("questions = %+v", asked)
+	}
+	if !strings.Contains(got, `"answers":{"Use hidden?":"Use hidden"}`) {
+		t.Errorf("reply = %s", got)
+	}
+}

@@ -1,6 +1,9 @@
 package harness
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 type Host interface {
 	Approve(Permission) bool
@@ -60,7 +63,26 @@ func (o Options) Approve(p Permission) bool {
 }
 
 func (o Options) Ask(questions []Question) (map[string][]string, bool) {
-	return o.host().Ask(questions)
+	shown := slices.Clone(questions)
+	originals := make(map[string]map[string]string, len(shown))
+	for i, q := range shown {
+		q.Header, q.Text, q.Choices = o.Redact(q.Header), o.Redact(q.Text), slices.Clone(q.Choices)
+		labels := make(map[string]string, len(q.Choices))
+		for j, choice := range q.Choices {
+			q.Choices[j] = Choice{Label: o.Redact(choice.Label), Description: o.Redact(choice.Description)}
+			labels[q.Choices[j].Label] = choice.Label
+		}
+		shown[i], originals[q.ID] = q, labels
+	}
+	answers, ok := o.host().Ask(shown)
+	for id, values := range answers {
+		for i, value := range values {
+			if label, found := originals[id][value]; found {
+				values[i] = label
+			}
+		}
+	}
+	return answers, ok
 }
 
 func (o Options) Notify(message string) { o.host().Notify(message) }

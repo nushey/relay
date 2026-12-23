@@ -104,7 +104,7 @@ func answerQuestions(input json.RawMessage, options harness.Options) map[string]
 	}
 	questions := make([]harness.Question, len(request.Questions))
 	for i, q := range request.Questions {
-		questions[i] = harness.Question{ID: q.Question, Header: options.Redact(q.Header), Text: options.Redact(q.Question), Choices: q.Options, Multiple: q.MultiSelect, Other: true}
+		questions[i] = harness.Question{ID: q.Question, Header: q.Header, Text: q.Question, Choices: q.Options, Multiple: q.MultiSelect, Other: true}
 	}
 	answers, ok := options.Ask(questions)
 	if !ok {

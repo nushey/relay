@@ -1,11 +1,13 @@
 package codex
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
@@ -134,5 +136,37 @@ func TestReplyRejectsUnreadableRequests(t *testing.T) {
 	got, want := answer(t, harness.Options{}, "item/unknown", `{}`), `{"error":{"code":-32601,"message":"Unsupported Codex server request"},"id":1}`+"\n"
 	if got != want {
 		t.Errorf("unsupported request = %s, want %s", got, want)
+	}
+}
+
+func TestCodexAnswersMalformedRequests(t *testing.T) {
+	c, err := openTest(t, "malformed", harness.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, input := range []string{"delegate", "read result"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		answer, err := c.Turn(ctx, input)
+		cancel()
+		if err != nil || answer != "answer to "+input {
+			t.Fatalf("Turn(%q) = %q, %v", input, answer, err)
+		}
+	}
+}
+
+func TestCodexRedactsQuestionChoices(t *testing.T) {
+	var asked []harness.Question
+	options := harness.Options{Secret: "hidden", Host: harnesstest.Host{OnAsk: func(questions []harness.Question) (map[string][]string, bool) {
+		asked = questions
+		return map[string][]string{"q": {questions[0].Choices[0].Label}}, true
+	}}}
+	got := answer(t, options, "item/tool/requestUserInput", `{"questions":[{"id":"q","header":"hidden","question":"Use hidden?","options":[{"label":"Use hidden","description":"Sends hidden"}]}]}`)
+	want := []harness.Question{{ID: "q", Header: "[redacted]", Text: "Use [redacted]?", Choices: []harness.Choice{{Label: "Use [redacted]", Description: "Sends [redacted]"}}}}
+	if !reflect.DeepEqual(asked, want) {
+		t.Errorf("questions = %+v", asked)
+	}
+	if reply := `{"id":1,"result":{"answers":{"q":{"answers":["Use hidden"]}}}}` + "\n"; got != reply {
+		t.Errorf("reply = %s", got)
 	}
 }

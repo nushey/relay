@@ -70,7 +70,7 @@ func (c *agent) receive(ctx context.Context) (rpcMessage, error) {
 		}
 		reply, err := c.reply(message)
 		if err != nil {
-			return message, err
+			reply = map[string]any{"id": message.ID, "error": rpcError{Code: -32602, Message: "Invalid Codex server request"}}
 		}
 		if err := c.Send(reply); err != nil {
 			return message, err

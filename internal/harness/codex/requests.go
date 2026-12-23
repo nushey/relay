@@ -84,7 +84,7 @@ func (c *agent) answerQuestions(params json.RawMessage) (map[string]any, error) 
 	}
 	questions := make([]harness.Question, len(request.Questions))
 	for i, q := range request.Questions {
-		questions[i] = harness.Question{ID: q.ID, Header: c.options.Redact(q.Header), Text: c.options.Redact(q.Question), Choices: q.Options, Other: q.IsOther, Secret: q.IsSecret}
+		questions[i] = harness.Question{ID: q.ID, Header: q.Header, Text: q.Question, Choices: q.Options, Other: q.IsOther, Secret: q.IsSecret}
 	}
 	var answers map[string][]string
 	ok := false

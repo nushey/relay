@@ -321,6 +321,12 @@ func TestCodexProcess(t *testing.T) {
 				os.Exit(5)
 			}
 		}
+		if mode == "malformed" && i == 0 {
+			write(map[string]any{"id": "bad", "method": "item/permissions/requestApproval", "params": []any{}})
+			if answer := read(""); string(answer.ID) != `"bad"` || answer.Error == nil || answer.Error.Code != -32602 || answer.Result != nil {
+				os.Exit(6)
+			}
+		}
 		if i == 0 {
 			write(map[string]any{"id": "permission", "method": "item/commandExecution/requestApproval", "params": map[string]string{
 				"command": "check the project", "threadId": "thread-1", "turnId": turnID, "reason": "bridge-secret",

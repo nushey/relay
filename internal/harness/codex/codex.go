@@ -53,7 +53,7 @@ func open(ctx context.Context, command func(context.Context, string, ...string) 
 	if err != nil {
 		return nil, err
 	}
-	if err := c.openThread(ctx, options.Executable, options.Endpoint, model, resume); err != nil {
+	if err := c.openThread(ctx, model, resume); err != nil {
 		c.Close()
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func (c *agent) initialize(ctx context.Context) error {
 	return nil
 }
 
-func (c *agent) openThread(ctx context.Context, executable, endpoint, model, resume string) error {
+func (c *agent) openThread(ctx context.Context, model, resume string) error {
 	method := "thread/start"
 	params := make(map[string]any)
 	if resume != "" {
@@ -109,12 +109,12 @@ func (c *agent) openThread(ctx context.Context, executable, endpoint, model, res
 		params["threadId"] = resume
 		params["excludeTurns"] = true
 	}
-	if executable != "" {
+	if c.options.Executable != "" {
 		server := "mcp_servers." + harness.MCPServerName()
 		params["config"] = map[string]any{server: map[string]any{
-			"command":  executable,
+			"command":  c.options.Executable,
 			"args":     []string{"mcp"},
-			"env":      harness.MCPEnv(harness.Options{Endpoint: endpoint, Secret: c.options.Secret}),
+			"env":      harness.MCPEnv(c.options),
 			"required": true,
 		}}
 	}
