@@ -698,13 +698,20 @@ func (a *app) activityFor(jobID string) func(harness.ActivityEvent) {
 	}
 }
 
+func isActiveJob(state session.JobState) bool {
+	return state == session.StateQueued || state == session.StateRunning || state == session.StateIntegrating
+}
+
 func (a *app) publishJobs() {
 	a.publishMu.Lock()
 	defer a.publishMu.Unlock()
 	a.stateMu.Lock()
-	views := make([]tui.JobView, len(a.history.Jobs))
-	for i, j := range a.history.Jobs {
-		views[i] = tui.JobView{
+	var views []tui.JobView
+	for _, j := range a.history.Jobs {
+		if !isActiveJob(j.State) {
+			continue
+		}
+		views = append(views, tui.JobView{
 			ID:            j.ID,
 			Target:        formatTarget(j.Harness, j.Model, ""),
 			State:         string(j.State),
@@ -717,7 +724,7 @@ func (a *app) publishJobs() {
 			ConflictFiles: slices.Clone(j.ConflictFiles),
 			WorktreePath:  j.WorktreePath,
 			PatchPath:     j.PatchPath,
-		}
+		})
 	}
 	a.stateMu.Unlock()
 	a.ui.SetJobs(views)

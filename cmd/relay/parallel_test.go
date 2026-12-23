@@ -1075,3 +1075,40 @@ func TestWorktreeRetryKeepsPreservedWorktree(t *testing.T) {
 	expectFile(t, "a.txt", "a\n")
 	r.expectWorktrees(t, 2)
 }
+
+func TestPublishJobsShowsOnlyActiveSubsessions(t *testing.T) {
+	store := tempStore(t, false)
+	var output strings.Builder
+	var lastJobs []tui.JobView
+	a := fakeApp(t, store, session.History{
+		Jobs: []session.Job{
+			{ID: "done", Harness: "fake", Model: "m", State: session.StateCompleted, Result: "ok", ConflictFiles: []string{"a.go"}, WorktreePath: "/wt/done", PatchPath: "/p/done.patch"},
+			{ID: "fail", Harness: "fake", Model: "m", State: session.StateFailed, Error: "boom"},
+			{ID: "cancel", Harness: "fake", Model: "m", State: session.StateCancelled},
+			{ID: "pause", Harness: "fake", Model: "m", State: session.StatePaused},
+			{ID: "q", Harness: "fake", Model: "m", State: session.StateQueued},
+			{ID: "run", Harness: "fake", Model: "m", State: session.StateRunning},
+			{ID: "int", Harness: "fake", Model: "m", State: session.StateIntegrating},
+		},
+	}, nil, nil)
+	a.ui = tui.UI{
+		Emit: captureUI(&output).Emit,
+		Jobs: func(jobs []tui.JobView) { lastJobs = jobs },
+	}
+	a.publishJobs()
+	var got []string
+	for _, j := range lastJobs {
+		got = append(got, j.ID+":"+j.State)
+	}
+	if !slices.Equal(got, []string{"q:queued", "run:running", "int:integrating"}) {
+		t.Fatalf("published live jobs = %v, want [q:queued run:running int:integrating]", got)
+	}
+	if handled, err := a.command(t.Context(), "/jobs"); !handled || err != nil {
+		t.Fatalf("/jobs = %v, %v", handled, err)
+	}
+	for _, want := range []string{"[done]", "Conflicts: a.go", "Preserved worktree: /wt/done", "Saved patch: /p/done.patch", "[fail]", "[run]"} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("/jobs output missing %q:\n%s", want, output.String())
+		}
+	}
+}

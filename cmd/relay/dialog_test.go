@@ -604,7 +604,7 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	if !slices.Equal(opened, []string{"fake/m:native-1"}) {
 		t.Fatalf("opened = %v, want [fake/m:native-1]", opened)
 	}
-	if a.history.ID != s1.ID || a.history.Jobs[0].State != session.StateInterrupted || len(lastJobs) != 1 || lastJobs[0].State != "interrupted" {
+	if a.history.ID != s1.ID || a.history.Jobs[0].State != session.StateInterrupted || len(lastJobs) != 0 {
 		t.Fatalf("selected history/jobs not restored properly: %+v lastJobs=%+v", a.history, lastJobs)
 	}
 	if !strings.Contains(output.String(), "first session") || !strings.Contains(output.String(), "marked 1 running job(s) as interrupted") || !strings.Contains(output.String(), principalPaused) {
@@ -1611,20 +1611,20 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 		t.Fatal("jobs were never published")
 	}
 	last := published[len(published)-1]
-	if len(last) != 1 || last[0].State != "completed" || last[0].Result != "done" || last[0].Observed != "m" {
-		t.Fatalf("last published job = %+v", last)
+	if len(last) != 0 {
+		t.Fatalf("completed job stayed in live job bar = %+v", last)
 	}
-	if !reflect.DeepEqual(last[0].Activity, []tui.JobActivity{{ID: "s1", Label: "read foo.go", Done: true}}) {
-		t.Fatalf("job activity = %+v", last[0].Activity)
-	}
-	if !reflect.DeepEqual(last[0].Denied, []string{"run a command: git push"}) {
-		t.Fatalf("job denied = %+v", last[0].Denied)
-	}
-	sawDeniedLive := slices.ContainsFunc(published, func(list []tui.JobView) bool {
-		return len(list) == 1 && list[0].State == "running" && len(list[0].Denied) == 1
+	sawLiveActivityAndDenial := slices.ContainsFunc(published, func(list []tui.JobView) bool {
+		return len(list) == 1 &&
+			list[0].State == "running" &&
+			reflect.DeepEqual(list[0].Activity, []tui.JobActivity{{ID: "s1", Label: "read foo.go", Done: true}}) &&
+			reflect.DeepEqual(list[0].Denied, []string{"run a command: git push"})
 	})
-	if !sawDeniedLive {
-		t.Fatalf("denied action not published while running: %+v", published)
+	if !sawLiveActivityAndDenial {
+		t.Fatalf("live activity and denied action not published while running: %+v", published)
+	}
+	if len(a.history.Jobs) != 1 || a.history.Jobs[0].State != session.StateCompleted || a.history.Jobs[0].Result != "done" || a.history.Jobs[0].Observed != "m" {
+		t.Fatalf("history job = %+v", a.history.Jobs)
 	}
 }
 

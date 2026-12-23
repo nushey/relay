@@ -175,8 +175,7 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 			return true, nil
 		}
 		for _, job := range a.history.Jobs {
-			body := strings.TrimRight(job.Result+"\n"+job.Error, "\n")
-			a.ui.Entry(tui.RoleSubagent, jobLabel(job), body)
+			a.ui.Entry(tui.RoleSubagent, jobLabel(job), jobBody(job))
 		}
 	case "/diff":
 		if args == "" {
@@ -413,4 +412,24 @@ func jobLabel(j session.Job) string {
 		label += " · observed " + j.Observed
 	}
 	return label
+}
+
+func jobBody(j session.Job) string {
+	var parts []string
+	if j.Result != "" {
+		parts = append(parts, j.Result)
+	}
+	if j.Error != "" {
+		parts = append(parts, j.Error)
+	}
+	if len(j.ConflictFiles) > 0 {
+		parts = append(parts, "Conflicts: "+strings.Join(j.ConflictFiles, ", "))
+	}
+	if j.WorktreePath != "" {
+		parts = append(parts, "Preserved worktree: "+j.WorktreePath)
+	}
+	if j.PatchPath != "" {
+		parts = append(parts, "Saved patch: "+j.PatchPath)
+	}
+	return strings.Join(parts, "\n")
 }
