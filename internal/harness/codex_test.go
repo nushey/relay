@@ -460,6 +460,10 @@ func TestCodexProcess(t *testing.T) {
 	if strings.HasPrefix(mode, "policy:") {
 		var policy map[string]any
 		_ = json.Unmarshal(thread.Params, &policy)
+		if cwd, _ := os.Getwd(); policy["cwd"] != nil && policy["cwd"] != cwd {
+			fmt.Fprintln(os.Stderr, "unexpected cwd", policy["cwd"], cwd)
+			os.Exit(2)
+		}
 		if got := fmt.Sprint(policy["approvalPolicy"], " ", policy["approvalsReviewer"], " ", policy["sandbox"]); got != strings.TrimPrefix(mode, "policy:") {
 			fmt.Fprintln(os.Stderr, "unexpected policy", got)
 			os.Exit(2)
@@ -721,5 +725,41 @@ func TestUsageAll(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("usageAll = %+v, want %+v", got, want)
+	}
+}
+
+func TestCodexReadOnly(t *testing.T) {
+	for mode, policy := range map[Mode]string{
+		ModeAsk:  "untrusted user read-only",
+		ModeAuto: "never user read-only",
+		ModeYolo: "never user read-only",
+	} {
+		c, err := startCodexTest(t, "policy:"+policy, Options{Mode: mode, ReadOnly: true, WorkDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(mode, err)
+		}
+		c.Close()
+	}
+
+	var out strings.Builder
+	var asked []Permission
+	c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}, options: Options{ReadOnly: true, GrantRoot: "/repo", Approve: func(p Permission) bool {
+		asked = append(asked, p)
+		return true
+	}}}
+	for _, request := range []struct{ method, params string }{
+		{"item/fileChange/requestApproval", `{"itemId":"e1"}`},
+		{"item/permissions/requestApproval", `{"permissions":{"fileSystem":{"write":["/repo"]}}}`},
+		{"item/commandExecution/requestApproval", `{"command":"go test","cwd":"/repo/pkg"}`},
+	} {
+		if err := c.answerRequest(codexMessage{ID: json.RawMessage(`1`), Method: request.method, Params: json.RawMessage(request.params)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := `{"id":1,"result":{"decision":"decline"}}` + "\n" +
+		`{"id":1,"result":{"permissions":{},"scope":"turn"}}` + "\n" +
+		`{"id":1,"result":{"decision":"accept"}}` + "\n"
+	if out.String() != want || len(asked) != 1 || asked[0].Grant != "Codex\x00pkg\x00go test" {
+		t.Fatalf("replies = %s, asked = %+v", out.String(), asked)
 	}
 }

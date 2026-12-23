@@ -31,6 +31,7 @@ type questionMsg struct {
 	prompt Prompt
 	reply  chan string
 }
+type dropQuestionMsg struct{ reply chan string }
 
 type Kind int
 
@@ -54,6 +55,20 @@ type Prompt struct {
 	Secret  bool
 	Session bool
 	Options []SelectOption
+	Ctx     context.Context
+	Title   string
+	Action  string
+	Detail  string
+}
+
+func (p Prompt) heading() string {
+	if p.Title != "" && p.Action != "" {
+		if p.Kind == Permission {
+			return p.Title + " wants to " + p.Action
+		}
+		return p.Title + " · " + p.Action
+	}
+	return p.Title + p.Action
 }
 
 type Role int
@@ -101,20 +116,25 @@ type JobActivity struct {
 }
 
 type JobView struct {
-	ID       string
-	Target   string
-	State    string
-	Observed string
-	Result   string
-	Error    string
-	Denied   []string
-	Activity []JobActivity
+	ID            string
+	Target        string
+	State         string
+	Observed      string
+	Result        string
+	Error         string
+	Denied        []string
+	Activity      []JobActivity
+	Access        string
+	ConflictFiles []string
+	WorktreePath  string
+	PatchPath     string
 }
 
 type Work struct {
-	Agent  string
-	Tool   string
-	Cancel func()
+	Agent   string
+	Tool    string
+	Cancel  func()
+	Workers int
 }
 
 type UI struct {
@@ -337,16 +357,7 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 	var cycleFn func()
 	done := make(chan error, 1)
 	go func() {
-		ask := func(prompt Prompt) string {
-			reply := make(chan string, 1)
-			emit(questionMsg{prompt, reply})
-			select {
-			case answer := <-reply:
-				return answer
-			case <-ctx.Done():
-				return ""
-			}
-		}
+		ask := func(prompt Prompt) string { return awaitAnswer(ctx, emit, prompt) }
 		ui := UI{
 			Emit:     func(e Entry) { emit(entryMsg(e)) },
 			Status:   func(s Status) { emit(statusMsg(s)) },
@@ -389,6 +400,27 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 		return nil
 	}
 	return runErr
+}
+
+func awaitAnswer(ctx context.Context, emit func(tea.Msg), prompt Prompt) string {
+	var cancelled <-chan struct{}
+	if prompt.Ctx != nil {
+		if prompt.Ctx.Err() != nil {
+			return ""
+		}
+		cancelled = prompt.Ctx.Done()
+	}
+	reply := make(chan string, 1)
+	emit(questionMsg{prompt, reply})
+	select {
+	case answer := <-reply:
+		return answer
+	case <-cancelled:
+		emit(dropQuestionMsg{reply})
+		return ""
+	case <-ctx.Done():
+		return ""
+	}
 }
 
 func (m *model) Init() tea.Cmd { return m.next() }
@@ -482,7 +514,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.started = time.Now()
 			m.now = m.started
 		}
-		m.work = Work{Agent: safeText(msg.Agent), Tool: safeText(msg.Tool), Cancel: msg.Cancel}
+		m.work = Work{Agent: safeText(msg.Agent), Tool: safeText(msg.Tool), Cancel: msg.Cancel, Workers: msg.Workers}
 		m.stopping = m.stopping && m.work.Cancel != nil
 		if m.work.Cancel != nil && !m.ticking {
 			m.ticking = true
@@ -495,8 +527,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.ticking {
 			return m, tick()
 		}
+	case dropQuestionMsg:
+		m.dropQuestion(msg.reply)
+		return m, m.next()
 	case questionMsg:
+		if msg.prompt.Ctx != nil && msg.prompt.Ctx.Err() != nil {
+			return m, m.next()
+		}
 		msg.prompt.Text = safeText(msg.prompt.Text)
+		msg.prompt.Title = safeText(msg.prompt.Title)
+		msg.prompt.Action = safeText(msg.prompt.Action)
+		msg.prompt.Detail = safeText(msg.prompt.Detail)
 		if len(msg.prompt.Options) > 0 {
 			opts := make([]SelectOption, len(msg.prompt.Options))
 			for i, opt := range msg.prompt.Options {
@@ -920,7 +961,7 @@ func (m *model) commandMatches() []CommandHint {
 }
 
 func (m *model) cancellable() bool {
-	return len(m.questions) == 0 && m.work.Cancel != nil && !m.stopping
+	return !m.chat() && m.work.Cancel != nil && !m.stopping
 }
 
 func (m *model) pick() {
@@ -1088,6 +1129,23 @@ func (m *model) answerQuiet(value string) {
 	}
 }
 
+func (m *model) dropQuestion(reply chan string) {
+	idx := slices.IndexFunc(m.questions, func(q questionMsg) bool { return q.reply == reply })
+	if idx < 0 {
+		return
+	}
+	m.questions = slices.Delete(m.questions, idx, idx+1)
+	if idx != 0 {
+		return
+	}
+	m.consent = ""
+	m.reply = input{}
+	m.filter = input{}
+	if m.selecting() {
+		m.initSelect()
+	}
+}
+
 func (m *model) addEntry(e Entry) {
 	e.ID = safeText(e.ID)
 	e.Title = safeText(e.Title)
@@ -1138,6 +1196,7 @@ func cloneJobs(jobs []JobView) []JobView {
 	for i, j := range jobs {
 		j.Denied = slices.Clone(j.Denied)
 		j.Activity = slices.Clone(j.Activity)
+		j.ConflictFiles = slices.Clone(j.ConflictFiles)
 		out[i] = j
 	}
 	return out
@@ -1158,6 +1217,10 @@ func (m *model) setJobs(jobs []JobView) {
 				Done:  act.Done,
 			}
 		}
+		conflicts := make([]string, len(j.ConflictFiles))
+		for k, file := range j.ConflictFiles {
+			conflicts[k] = safeText(file)
+		}
 		sanitized[i] = JobView{
 			ID:       safeText(j.ID),
 			Target:   safeText(j.Target),
@@ -1167,6 +1230,11 @@ func (m *model) setJobs(jobs []JobView) {
 			Error:    safeText(j.Error),
 			Denied:   denied,
 			Activity: activity,
+
+			Access:        safeText(j.Access),
+			ConflictFiles: conflicts,
+			WorktreePath:  safeText(j.WorktreePath),
+			PatchPath:     safeText(j.PatchPath),
 		}
 	}
 	m.jobs = sanitized

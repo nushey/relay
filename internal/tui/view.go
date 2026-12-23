@@ -285,15 +285,27 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 			keys = append(keys, choice[0]+" "+choice[1])
 		}
 		hints := strings.Join(keys, " · ") + " · Enter Confirm · Esc " + denied
-		promptText := strings.TrimSpace(m.questions[0].prompt.Text)
+		prompt := m.questions[0].prompt
+		promptText := strings.TrimSpace(prompt.Text)
+		heading := prompt.heading()
 		if !framed {
 			label := title + " · " + plain
-			if promptText != "" {
+			if heading != "" {
+				label = heading + " · " + plain
+			} else if promptText != "" {
 				label = strings.ReplaceAll(promptText, "\n", " ") + " · " + plain
 			}
 			return []string{styleAmberBold.Render(clip(label, width))}, hints, 0, -1
 		}
 		var rows []string
+		if heading != "" {
+			for _, line := range wrapWords(heading, innerWidth) {
+				rows = append(rows, styleBrightBold.Render(line))
+			}
+		}
+		if detail, _, _ := strings.Cut(strings.TrimSpace(prompt.Detail), "\n"); detail != "" {
+			rows = append(rows, styleMuted.Render(clip(detail, innerWidth)))
+		}
 		if promptText != "" {
 			for _, line := range wrapWords(promptText, innerWidth) {
 				rows = append(rows, styleBrightBold.Render(line))
@@ -411,6 +423,9 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 		}
 		if m.work.Cancel != nil {
 			title = m.work.Agent
+			if m.work.Workers > 1 {
+				title = fmt.Sprintf("%d subagents running", m.work.Workers)
+			}
 			if m.work.Tool != "" {
 				title += " · " + m.work.Tool
 			}
@@ -438,6 +453,9 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 
 		var promptRows []string
 		if m.question() {
+			if heading := m.questions[0].prompt.heading(); heading != "" {
+				promptRows = append(promptRows, styleBrightBold.Render(clip(heading, innerWidth)))
+			}
 			if promptText := strings.TrimSpace(m.questions[0].prompt.Text); promptText != "" {
 				wrappedPrompt := wrapWords(promptText, innerWidth)
 				maxPrompt := max(1, height/4)
@@ -666,6 +684,13 @@ func jobStateStyle(state string) lipgloss.Style {
 	}
 }
 
+func chipTarget(j JobView) string {
+	if j.Access == "read" {
+		return j.Target + " (read)"
+	}
+	return j.Target
+}
+
 func (m *model) renderJobBar(width int) string {
 	if len(m.jobs) == 0 {
 		m.jobSpans = nil
@@ -676,7 +701,7 @@ func (m *model) renderJobBar(width int) string {
 	if selectedIdx >= 0 {
 		total := 1
 		for i, j := range m.jobs {
-			chipPlain := fmt.Sprintf("[%d] %s · %s", i+1, j.Target, j.State)
+			chipPlain := fmt.Sprintf("[%d] %s · %s", i+1, chipTarget(j), j.State)
 			total += cells(chipPlain) + 2
 			if i == selectedIdx && total > width {
 				start = selectedIdx
@@ -701,7 +726,8 @@ func (m *model) renderJobBar(width int) string {
 		if selected {
 			prefix = fmt.Sprintf("▸[%d] ", i+1)
 		}
-		chipPlain := prefix + j.Target + " · " + j.State
+		target := chipTarget(j)
+		chipPlain := prefix + target + " · " + j.State
 		avail := width - col
 		if avail <= 0 {
 			break
@@ -719,9 +745,9 @@ func (m *model) renderJobBar(width int) string {
 		}
 		var styled string
 		if selected {
-			styled = stylePickerActive.Render(prefix+j.Target) + styleDim.Render(" · ") + jobStateStyle(j.State).Render(j.State)
+			styled = stylePickerActive.Render(prefix+target) + styleDim.Render(" · ") + jobStateStyle(j.State).Render(j.State)
 		} else {
-			styled = styleDim.Render(prefix) + styleMuted.Render(j.Target) + styleDim.Render(" · ") + jobStateStyle(j.State).Render(j.State)
+			styled = styleDim.Render(prefix) + styleMuted.Render(target) + styleDim.Render(" · ") + jobStateStyle(j.State).Render(j.State)
 		}
 		parts = append(parts, styled)
 		w := cells(chipPlain)
@@ -739,7 +765,28 @@ func (m *model) renderJobDetail(job JobView, width int) []string {
 	if job.Observed != "" && job.State != "running" {
 		header += " · observed " + job.Observed
 	}
+	if job.Access != "" {
+		header += " · " + job.Access + " access"
+	}
 	rows = append(rows, styleSubLabel.Render("▎ "+clip(header, max(1, width-2))))
+	section := func(title string, style lipgloss.Style, lines []string) {
+		if len(lines) == 0 {
+			return
+		}
+		rows = append(rows, "", style.Render(title))
+		for _, value := range lines {
+			for _, line := range wrapWords(value, max(1, width-4)) {
+				rows = append(rows, styleMuted.Render("  "+line))
+			}
+		}
+	}
+	section("Conflicts", styleErrorLabel, job.ConflictFiles)
+	if job.WorktreePath != "" {
+		section("Preserved worktree", styleDim, []string{job.WorktreePath})
+	}
+	if job.PatchPath != "" {
+		section("Saved patch", styleDim, []string{job.PatchPath})
+	}
 
 	if len(job.Activity) > 0 {
 		rows = append(rows, "")
@@ -775,7 +822,7 @@ func (m *model) renderJobDetail(job JobView, width int) []string {
 			}
 		}
 	}
-	if len(job.Activity) == 0 && job.Result == "" && job.Error == "" && len(job.Denied) == 0 {
+	if len(job.Activity) == 0 && job.Result == "" && job.Error == "" && len(job.Denied) == 0 && len(job.ConflictFiles) == 0 && job.WorktreePath == "" && job.PatchPath == "" {
 		rows = append(rows, "")
 		rows = append(rows, styleMuted.Render("  Waiting for output…"))
 	}

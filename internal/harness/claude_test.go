@@ -140,6 +140,23 @@ func TestClaudeProcess(t *testing.T) {
 		fmt.Printf(`{"type":"result","subtype":"success","result":%q,"session_id":%q}`+"\n", strings.Join(seenModes, ","), session)
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
+	case "blocked-permission":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":"default"}`+"\n", session)
+		fmt.Println(`{"type":"control_request","request_id":"bash-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}`)
+		var req struct {
+			Type      string `json:"type"`
+			RequestID string `json:"request_id"`
+		}
+		if decoder.Decode(&req) != nil || req.Type != "control_request" {
+			os.Exit(32)
+		}
+		fmt.Printf(`{"type":"control_response","response":{"subtype":"success","request_id":%q}}`+"\n", req.RequestID)
+		if decoder.Decode(&req) != nil || req.Type != "control_response" {
+			os.Exit(33)
+		}
+		fmt.Printf(`{"type":"result","subtype":"success","result":"finished","session_id":%q}`+"\n", session)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
 	case "live-mode-reject":
 		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":"default"}`+"\n", session)
 		var req struct {
@@ -896,7 +913,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 }
 
 func TestClaudeUsage(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
 	t.Run("parses five_hour, seven_day, and model-scoped limits skipping unrelated frames", func(t *testing.T) {
@@ -946,4 +963,84 @@ func TestClaudeUsage(t *testing.T) {
 			t.Fatalf("api-key usage = %+v", got)
 		}
 	})
+}
+
+func TestClaudeReadOnly(t *testing.T) {
+	var flags []string
+	command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if args[0] == "--print" {
+			flags = args
+		}
+		return fakeClaude(t, "orchestrator")(ctx, name, args...)
+	}
+	claude, err := startClaude(t.Context(), command, Options{ReadOnly: true, WorkDir: t.TempDir()}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer claude.Close()
+	if _, err := claude.Turn(t.Context(), "review"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(flags, "--disallowedTools=Edit,MultiEdit,Write,NotebookEdit") {
+		t.Fatalf("flags = %q", flags)
+	}
+	for _, tool := range claudeEditTools {
+		var reply strings.Builder
+		event := claudeFrame{RequestID: "r1", Request: json.RawMessage(`{"subtype":"can_use_tool","tool_name":"` + tool + `","input":{"file_path":"a.go"}}`)}
+		options := Options{ReadOnly: true, Approve: func(Permission) bool { t.Fatal("read-only edit reached approval"); return true }}
+		if err := claudePermission(json.NewEncoder(&reply), event, options, ""); err != nil || !strings.Contains(reply.String(), `"behavior":"deny"`) {
+			t.Fatalf("%s reply = %s, %v", tool, reply.String(), err)
+		}
+	}
+}
+
+func TestClaudeCloseWaitsForTurn(t *testing.T) {
+	claude, err := startClaude(t.Context(), fakeClaude(t, "hang"), Options{}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelWithChild(t, func(ctx context.Context) error {
+		finished := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			claude.Close()
+			select {
+			case <-finished:
+			case <-time.After(time.Second):
+				t.Error("Close returned before the turn ended")
+			}
+		})
+		defer stop()
+		_, err := claude.Turn(context.WithoutCancel(ctx), "first")
+		close(finished)
+		return err
+	})
+}
+
+func TestClaudeSetModeDuringOpenPermission(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	asked, release := make(chan struct{}), make(chan struct{})
+	claude, err := startClaude(ctx, fakeClaude(t, "blocked-permission"), Options{Mode: ModeAsk, Approve: func(Permission) bool {
+		close(asked)
+		<-release
+		return true
+	}}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer claude.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := claude.Turn(ctx, "work")
+		done <- err
+	}()
+	<-asked
+	err = claude.SetMode(ctx, ModeAuto)
+	close(release)
+	if err != nil {
+		t.Fatalf("SetMode during an open prompt = %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }

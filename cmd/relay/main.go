@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/nushey/relay/internal/bridge"
 	"github.com/nushey/relay/internal/tui"
@@ -33,17 +36,8 @@ func main() {
 	} else {
 		input := bufio.NewScanner(os.Stdin)
 		input.Buffer(nil, 1<<20)
-		plain := tui.UI{Emit: func(e tui.Entry) {
-			if title := plainTitle(e); title != "" {
-				fmt.Println(title)
-			}
-			if e.Text != "" {
-				fmt.Println(e.Text)
-			}
-		}}
-		err = dialog(ctx, func(prompt tui.Prompt) string {
-			return askPlain(prompt, input, os.Stdout)
-		}, plain)
+		plain, out := plainOutput(os.Stdout)
+		err = dialog(ctx, plainAsk(input, out), plain)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -51,7 +45,95 @@ func main() {
 	}
 }
 
-func askPlain(prompt tui.Prompt, input *bufio.Scanner, out io.Writer) string {
+type lockedWriter struct {
+	mu  *sync.Mutex
+	out io.Writer
+}
+
+func (w lockedWriter) Write(data []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.out.Write(data)
+}
+
+func plainOutput(out io.Writer) (tui.UI, io.Writer) {
+	var mu sync.Mutex
+	return tui.UI{Emit: func(e tui.Entry) {
+		mu.Lock()
+		defer mu.Unlock()
+		if title := plainTitle(e); title != "" {
+			fmt.Fprintln(out, title)
+		}
+		if e.Text != "" {
+			fmt.Fprintln(out, e.Text)
+		}
+	}}, lockedWriter{&mu, out}
+}
+
+type flushingLines struct {
+	lineSource
+	pending *bytes.Buffer
+	out     io.Writer
+}
+
+func (f flushingLines) Scan() bool {
+	_, _ = f.pending.WriteTo(f.out)
+	return f.lineSource.Scan()
+}
+
+type lineSource interface {
+	Scan() bool
+	Text() string
+}
+
+type cancellableLines struct {
+	done  <-chan struct{}
+	lines <-chan string
+	text  string
+}
+
+func (c *cancellableLines) Scan() bool {
+	select {
+	case line, ok := <-c.lines:
+		c.text = line
+		return ok
+	case <-c.done:
+		return false
+	}
+}
+
+func (c *cancellableLines) Text() string { return c.text }
+
+func plainAsk(input lineSource, out io.Writer) func(tui.Prompt) string {
+	turn := make(chan struct{}, 1)
+	lines := make(chan string)
+	read := sync.OnceFunc(func() {
+		go func() {
+			for input.Scan() {
+				lines <- input.Text()
+			}
+			close(lines)
+		}()
+	})
+	return func(prompt tui.Prompt) string {
+		ctx := cmp.Or(prompt.Ctx, context.Background())
+		select {
+		case turn <- struct{}{}:
+		case <-ctx.Done():
+			return ""
+		}
+		defer func() { <-turn }()
+		if ctx.Err() != nil {
+			return ""
+		}
+		read()
+		var pending bytes.Buffer
+		defer func() { _, _ = pending.WriteTo(out) }()
+		return askPlain(prompt, flushingLines{&cancellableLines{done: ctx.Done(), lines: lines}, &pending, out}, &pending)
+	}
+}
+
+func askPlain(prompt tui.Prompt, input lineSource, out io.Writer) string {
 	if prompt.Kind == tui.Select {
 		for i, opt := range prompt.Options {
 			label := opt.Label
@@ -90,7 +172,7 @@ func plainTitle(e tui.Entry) string {
 	return ""
 }
 
-func readInput(input *bufio.Scanner, kind tui.Kind) string {
+func readInput(input lineSource, kind tui.Kind) string {
 	if input.Scan() {
 		return input.Text()
 	}

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -59,5 +60,16 @@ func TestPlainHandoff(t *testing.T) {
 	short := Handoff(&History{Goals: []string{"only"}, Entries: []Entry{{Role: RoleUser, Text: "only"}}}, "")
 	if strings.Contains(short, "First request") {
 		t.Errorf("first request repeated:\n%s", short)
+	}
+}
+
+func TestHandoffCoversEightJobsAndEveryPause(t *testing.T) {
+	h := History{PausedJobs: []Pause{{Job: "j1"}, {Job: "j2"}}}
+	for i := range 10 {
+		h.Jobs = append(h.Jobs, Job{ID: fmt.Sprintf("job-%d", i), State: StateCompleted})
+	}
+	got := Handoff(&h, "")
+	if !strings.Contains(got, "2 subagents paused") || strings.Contains(got, "job-1 ") || !strings.Contains(got, "job-2 ") || !strings.Contains(got, "job-9 ") {
+		t.Fatal(got)
 	}
 }

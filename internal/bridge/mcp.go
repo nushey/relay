@@ -28,7 +28,7 @@ func Serve(ctx context.Context) error {
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "relay", Version: "0.1.0"}, nil)
 	register[struct{}, catalog](s, ch, "list_models", "List discovered model IDs grouped by harness.", true)
-	register[delegateRequest, delegation](s, ch, "delegate", "Queue a single-turn delegation with harness and model from list_models. End your turn immediately after queuing; Relay runs it and returns its ID and state in this thread.", false)
+	register[delegateRequest, delegation](s, ch, "delegate", "Queue a delegation with harness and model from list_models. Call it once per subagent to build a parallel batch of at most 8, with access \"read\" or \"write\" (default). Without a Git repository and Git 2.38 or newer, a batch is either one write delegation or only read ones. End your turn after queuing the batch; Relay runs it and returns every ID and state in this thread.", false)
 	register[query, delegation](s, ch, "agent_status", "Read a delegation's state by id.", true)
 	register[query, delegation](s, ch, "agent_result", "Read the recorded result by id without rerunning work. denied_actions lists what the user did not allow.", true)
 	return s.Run(ctx, &mcp.StdioTransport{})

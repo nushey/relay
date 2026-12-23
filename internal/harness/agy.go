@@ -120,6 +120,8 @@ func (s acpModelState) modelOptions() (config, current string, ids []string) {
 	return "", s.Models.Current, ids
 }
 
+const agyReadOnlyGuard = "This task is strictly read-only. Do not create, edit, move, or delete files, and do not run commands that modify the workspace.\n\n"
+
 var agyCommandsTimeout = 1500 * time.Millisecond
 
 func AgyModels(ctx context.Context) ([]string, error) {
@@ -229,11 +231,14 @@ func StartAgy(ctx context.Context, options Options, model, resume string) (*Agy,
 
 func startAgy(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options, model, resume string) (*Agy, error) {
 	args := []string{"acp"}
-	launchedYolo := options.Mode == ModeYolo
+	launchedYolo := options.Mode == ModeYolo && !options.ReadOnly
 	if launchedYolo {
 		args = append(args, "--dangerously-skip-permissions")
 	}
-	p, err := startProcess[acpFrame](ctx, command, "Antigravity", options.Secret, "agy", args...)
+	if options.ReadOnly {
+		args = append(args, "--sandbox")
+	}
+	p, err := startProcess[acpFrame](ctx, command, options.WorkDir, "Antigravity", options.Secret, "agy", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -343,9 +348,12 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 	if initialization.Protocol != 1 {
 		return fmt.Errorf("unsupported Antigravity ACP protocol version %d", initialization.Protocol)
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
+	cwd := a.options.WorkDir
+	if cwd == "" {
+		var err error
+		if cwd, err = os.Getwd(); err != nil {
+			return err
+		}
 	}
 	servers := []map[string]any{}
 	if executable != "" {
@@ -368,7 +376,7 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 		params["sessionId"] = resume
 	}
 	var state acpModelState
-	err = a.call(ctx, method, params, &state)
+	err := a.call(ctx, method, params, &state)
 	var rpcErr *acpRPCError
 	if method == "session/resume" && initialization.Agent.Load && errors.As(err, &rpcErr) && rpcErr.code == -32603 {
 		method = "session/load"
@@ -436,6 +444,9 @@ func (a *Agy) setup(ctx context.Context, executable, endpoint, model, resume str
 
 func (a *Agy) setMode(ctx context.Context, state acpModelState) error {
 	id := map[Mode]string{ModeAsk: "default", ModeAuto: "auto"}[a.options.Mode]
+	if a.options.ReadOnly && id == "" {
+		id = "default"
+	}
 	if id == "" {
 		return nil
 	}
@@ -459,7 +470,7 @@ func (a *Agy) SetMode(ctx context.Context, mode Mode) error {
 	if !mode.Valid() {
 		return mode.rejected("agy", "Antigravity", "invalid mode")
 	}
-	if a.launchedYolo || mode == ModeYolo {
+	if a.launchedYolo || a.options.Mode == ModeYolo || mode == ModeYolo {
 		return ErrLiveModeUnsupported
 	}
 	target := map[Mode]string{ModeAsk: "default", ModeAuto: "auto"}[mode]
@@ -503,6 +514,9 @@ func (a *Agy) Turn(ctx context.Context, input string) (string, error) {
 	wait, done := grace(ctx)
 	defer done()
 	sessionID := a.ID()
+	if a.options.ReadOnly {
+		input = agyReadOnlyGuard + input
+	}
 	stop := context.AfterFunc(ctx, func() {
 		_ = a.send(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": sessionID}})
 	})
@@ -691,15 +705,19 @@ func (a *Agy) answerRequest(frame acpFrame) error {
 		}
 	}
 	allow, reject := cmp.Or(kinds["allow_once"], kinds["allow_always"]), cmp.Or(kinds["reject_once"], kinds["reject_always"])
-	permission := agyRequest(request.ToolCall)
+	var tool struct {
+		Kind string `json:"kind"`
+	}
+	_ = json.Unmarshal(request.ToolCall, &tool)
+	writes := a.options.ReadOnly && slices.Contains([]string{"edit", "delete", "move"}, tool.Kind)
+	permission := agyRequest(request.ToolCall, a.options.GrantRoot)
 	if kinds["allow_once"] == "" {
 		permission.Detail += "\nApproving allows it permanently (allow_always)"
 		permission.Grant, permission.Paths = "", nil
 	}
 	selected := reject
-	yolo := a.launchedYolo || a.options.Mode == ModeYolo
-	if request.SessionID == a.ID() && allow != "" &&
-		(yolo && kinds["allow_once"] != "" || a.options.approve(permission)) {
+	if !writes && request.SessionID == a.ID() && allow != "" &&
+		(a.launchedYolo && kinds["allow_once"] != "" || a.options.approve(permission)) {
 		selected = allow
 	}
 	outcome := map[string]string{"outcome": "cancelled"}
@@ -710,7 +728,7 @@ func (a *Agy) answerRequest(frame acpFrame) error {
 	return a.send(reply)
 }
 
-func agyRequest(data json.RawMessage) Permission {
+func agyRequest(data json.RawMessage, grantRoot string) Permission {
 	var call struct {
 		Kind      string                     `json:"kind"`
 		Name      string                     `json:"name"`
@@ -732,7 +750,7 @@ func agyRequest(data json.RawMessage) Permission {
 			command = ""
 		}
 		if command != "" {
-			return commandPermission(command, "Antigravity", text("Cwd"))
+			return commandPermission(command, "Antigravity", grantDir(grantRoot, agyPath(text("Cwd"))))
 		}
 	case "edit":
 		var paths []string

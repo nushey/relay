@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -130,6 +131,17 @@ func editPermission(paths []string) Permission {
 	return Permission{Action: "edit files", Detail: strings.Join(paths, "\n"), Paths: paths}
 }
 
+func grantDir(root, dir string) string {
+	if root == "" || dir == "" {
+		return dir
+	}
+	relative, err := filepath.Rel(root, dir)
+	if err != nil || !filepath.IsLocal(relative) {
+		return dir
+	}
+	return filepath.ToSlash(relative)
+}
+
 func (o Options) approve(p Permission) bool {
 	p.Action, p.Detail = redact(p.Action, o.Secret), redact(p.Detail, o.Secret)
 	return o.Approve != nil && o.Approve(p)
@@ -177,6 +189,8 @@ type Discovery struct {
 type Options struct {
 	Mode                         Mode
 	Executable, Endpoint, Secret string
+	WorkDir, GrantRoot           string
+	ReadOnly                     bool
 	Approve                      func(Permission) bool
 	Ask                          func([]Question) (map[string][]string, bool)
 	Notify                       func(string)
@@ -234,20 +248,26 @@ type provider struct {
 
 var providers = []provider{
 	{
-		name:     "codex",
-		open:     func(ctx context.Context, o Options, model, resume string) (Agent, error) { return OpenCodex(ctx, o, model, resume) },
+		name: "codex",
+		open: func(ctx context.Context, o Options, model, resume string) (Agent, error) {
+			return OpenCodex(ctx, o, model, resume)
+		},
 		discover: withoutAliases(codexDiscover),
 		usage:    codexUsageProbe,
 	},
 	{
-		name:     "claude",
-		open:     func(ctx context.Context, o Options, model, resume string) (Agent, error) { return StartClaude(ctx, o, model, resume) },
+		name: "claude",
+		open: func(ctx context.Context, o Options, model, resume string) (Agent, error) {
+			return StartClaude(ctx, o, model, resume)
+		},
 		discover: claudeDiscover,
 		usage:    claudeUsageProbe,
 	},
 	{
-		name:     "agy",
-		open:     func(ctx context.Context, o Options, model, resume string) (Agent, error) { return StartAgy(ctx, o, model, resume) },
+		name: "agy",
+		open: func(ctx context.Context, o Options, model, resume string) (Agent, error) {
+			return StartAgy(ctx, o, model, resume)
+		},
 		discover: withoutAliases(agyDiscover),
 		usage:    agyUsageProbe,
 	},

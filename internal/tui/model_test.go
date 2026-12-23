@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -1531,5 +1532,85 @@ func TestInputBoxGrows(t *testing.T) {
 	panel, _, _, cursorRow := m.renderPanel(40, 30)
 	if len(panel) != 12 || cursorRow != 10 {
 		t.Fatalf("panel rows = %d, cursor row = %d", len(panel), cursorRow)
+	}
+}
+
+func TestCancelledPromptIsDroppedAndUnblocksCaller(t *testing.T) {
+	events := make(chan tea.Msg, 4)
+	emit := func(msg tea.Msg) { events <- msg }
+	turn, cancel := context.WithCancel(t.Context())
+	answer := make(chan string, 1)
+	m := &model{ctx: t.Context(), width: 80, height: 24}
+	go func() { answer <- awaitAnswer(t.Context(), emit, Prompt{Kind: Permission, Ctx: turn}) }()
+	m.Update(<-events)
+	m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	cancel()
+	if got := <-answer; got != "" {
+		t.Fatalf("cancelled prompt answered %q", got)
+	}
+	m.Update(<-events)
+	if len(m.questions) != 0 || m.consent != "" {
+		t.Fatalf("cancelled prompt kept: questions=%d consent=%q", len(m.questions), m.consent)
+	}
+	if got := awaitAnswer(t.Context(), emit, Prompt{Kind: Question, Ctx: turn}); got != "" || len(events) != 0 {
+		t.Fatalf("already cancelled prompt was emitted: %q", got)
+	}
+	m.Update(questionMsg{Prompt{Kind: Question, Ctx: turn}, make(chan string, 1)})
+	if len(m.questions) != 0 {
+		t.Fatal("cancelled question was queued")
+	}
+}
+
+func TestTurnCancelWithOpenPrompt(t *testing.T) {
+	for _, kind := range []Kind{Permission, Question} {
+		m := &model{ctx: t.Context(), width: 80, height: 24}
+		cancelled := 0
+		reply := make(chan string, 1)
+		m.Update(workMsg{Agent: "Subagent", Cancel: func() { cancelled++ }})
+		m.Update(questionMsg{Prompt{Kind: kind, Text: "Allow?", Title: "Subagent [2] · fake/m", Action: "run a command", Detail: "git push\nsecond"}, reply})
+		view := m.View().Content
+		for _, want := range []string{"Subagent [2] · fake/m", "run a command"} {
+			if !strings.Contains(view, want) {
+				t.Fatalf("kind %v view missing %q:\n%s", kind, want, view)
+			}
+		}
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		if cancelled != 0 || len(reply) != 1 {
+			t.Fatalf("kind %v Esc should answer the prompt only: cancelled=%d replies=%d", kind, cancelled, len(reply))
+		}
+		m.Update(questionMsg{Prompt{Kind: kind}, make(chan string, 1)})
+		m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		if cancelled != 1 {
+			t.Fatalf("kind %v Ctrl+C did not cancel the turn: %d", kind, cancelled)
+		}
+	}
+}
+
+func TestParallelJobMetadataAndWorkers(t *testing.T) {
+	m := &model{ctx: t.Context(), width: 100, height: 40, jobBarRow: -1}
+	m.Update(workMsg{Agent: "Subagent · fake/m", Tool: "Read x", Workers: 3, Cancel: func() {}})
+	m.Update(jobsMsg{{ID: "j1", Target: "fake/m", State: "completed", Access: "read", ConflictFiles: []string{"a b.txt"}, WorktreePath: "/wt/j1", PatchPath: "/patches/j1.patch"}})
+	view := m.View().Content
+	for _, want := range []string{"3 subagents running · Read x", "fake/m (read)"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("view missing %q:\n%s", want, view)
+		}
+	}
+	detail := strings.Join(m.renderJobDetail(m.jobs[0], 100), "\n")
+	for _, want := range []string{"read access", "a b.txt", "/wt/j1", "/patches/j1.patch"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("detail missing %q:\n%s", want, detail)
+		}
+	}
+}
+
+func TestJobDetailWithOnlyPreservationMetadataIsNotWaiting(t *testing.T) {
+	m := &model{ctx: t.Context(), width: 100, height: 40, jobBarRow: -1}
+	for _, job := range []JobView{{ConflictFiles: []string{"a"}}, {WorktreePath: "/wt/j"}, {PatchPath: "/p.patch"}} {
+		job.ID, job.State = "j", "completed"
+		if detail := strings.Join(m.renderJobDetail(job, 100), "\n"); strings.Contains(detail, "Waiting for output") {
+			t.Fatal(detail)
+		}
 	}
 }

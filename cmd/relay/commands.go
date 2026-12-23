@@ -16,10 +16,11 @@ import (
 	"github.com/nushey/relay/internal/tui"
 )
 
-const help = `/models · /model [CLI/model] · /default [CLI/model|-] · /new · /clear · /resume
-/mode [ask|auto|yolo] · /skill [filter] · /jobs · /diff [id] · /retry [CLI/model] · /usage · /help · /exit`
+const help = `/models · /model [CLI/model] · /default [CLI/model|-] · /new · /clear · /resume · /clean
+/mode [ask|auto|yolo] · /skill [filter] · /jobs · /diff [id] · /retry [[job-id] CLI/model] · /usage · /help · /exit`
 
 var commandHints = []tui.CommandHint{
+	{Name: "/clean", Description: "Remove preserved conflict worktrees"},
 	{Name: "/clear", Description: "Start a new conversation on the current model"},
 	{Name: "/default", Description: "View, set, or clear the default startup model"},
 	{Name: "/diff", Description: "Show Git diff for current state or a job"},
@@ -62,7 +63,8 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		}
 		a.liveModeMu.Lock()
 		defer a.liveModeMu.Unlock()
-		a.history.Paused, a.history.Principal = c.Paused, c.Principal
+		state := c.Snapshot()
+		a.history.Paused, a.history.PausedJobs, a.history.Principal = state.Paused, state.PausedJobs, state.Principal
 		gitStatus, _ := changes.Status(ctx)
 		handoff := session.Handoff(&a.history, gitStatus)
 		if err = a.open(ctx, name, model, ""); err != nil {
@@ -120,6 +122,17 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		return true, a.resetSession(ctx)
 	case "/resume":
 		return true, a.resumeSession(ctx)
+	case "/clean":
+		removed := a.removeWorktrees(ctx, a.cleanableWorktrees())
+		if removed == 0 {
+			a.system("No preserved worktrees to clean.")
+			return true, nil
+		}
+		a.system(fmt.Sprintf("Removed %d preserved worktree(s).", removed))
+		a.publishJobs()
+		if a.history.ID != "" {
+			return true, a.save()
+		}
 	case "/skill":
 		skills := a.activeSkills()
 		if len(skills) > 0 {
@@ -162,8 +175,7 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 			return true, nil
 		}
 		for _, job := range a.history.Jobs {
-			body := strings.TrimRight(job.Result+"\n"+job.Error, "\n")
-			a.ui.Entry(tui.RoleSubagent, jobLabel(job), body)
+			a.ui.Entry(tui.RoleSubagent, jobLabel(job), jobBody(job))
 		}
 	case "/diff":
 		if args == "" {
@@ -400,4 +412,24 @@ func jobLabel(j session.Job) string {
 		label += " · observed " + j.Observed
 	}
 	return label
+}
+
+func jobBody(j session.Job) string {
+	var parts []string
+	if j.Result != "" {
+		parts = append(parts, j.Result)
+	}
+	if j.Error != "" {
+		parts = append(parts, j.Error)
+	}
+	if len(j.ConflictFiles) > 0 {
+		parts = append(parts, "Conflicts: "+strings.Join(j.ConflictFiles, ", "))
+	}
+	if j.WorktreePath != "" {
+		parts = append(parts, "Preserved worktree: "+j.WorktreePath)
+	}
+	if j.PatchPath != "" {
+		parts = append(parts, "Saved patch: "+j.PatchPath)
+	}
+	return strings.Join(parts, "\n")
 }
