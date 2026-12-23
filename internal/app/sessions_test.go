@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -257,6 +260,48 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	}
 	if a.conversation.agent != nil || a.conversation.history.ID != s3.ID || !strings.Contains(output.String(), "Use /model to start another thread.") || !strings.Contains(output.String(), "failed native resume") {
 		t.Fatalf("failed resume fallback wrong: agent=%v history=%s out=%q", a.conversation.agent, a.conversation.history.ID, output.String())
+	}
+}
+
+func TestInterruptedSessionSavedOnResume(t *testing.T) {
+	for name, test := range map[string]struct {
+		want   string
+		resume func(*app) error
+	}{
+		"command": {"{}", func(a *app) error { return a.resumeSession(t.Context()) }},
+		"startup": {"null", func(a *app) error { _, err := a.resumeAtStartup(t.Context()); return err }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := tempStore(t, false)
+			h := session.History{Harness: "fake", Model: "m", Jobs: []session.Job{{ID: "j", State: session.StateRunning}}}
+			if err := store.Save(&h); err != nil {
+				t.Fatal(err)
+			}
+			a := fakeApp(t, store, session.History{}, nil, nil)
+			a.prompter.ask = func(tui.Prompt) string { return h.ID }
+			var saved struct {
+				Diffs json.RawMessage
+				Jobs  []session.Job
+			}
+			a.setUI(tui.UI{Emit: func(tui.Entry) {
+				if saved.Diffs != nil {
+					return
+				}
+				data, err := os.ReadFile(filepath.Join(filepath.Dir(store.WorktreesDir()), h.ID+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(data, &saved); err != nil {
+					t.Fatal(err)
+				}
+			}})
+			if err := test.resume(a); err != nil {
+				t.Fatal(err)
+			}
+			if string(saved.Diffs) != test.want || len(saved.Jobs) != 1 || saved.Jobs[0].State != session.StateInterrupted {
+				t.Fatalf("saved diffs = %s, want %s; jobs = %+v", saved.Diffs, test.want, saved.Jobs)
+			}
+		})
 	}
 }
 

@@ -122,6 +122,11 @@ func (a *app) resumeSession(ctx context.Context) error {
 		a.system("Session is already active.")
 		return nil
 	}
+	for i := range sessions {
+		if sessions[i].Diffs == nil {
+			sessions[i].Diffs = map[string]string{}
+		}
+	}
 	selected, interrupted, err := a.selectSession(sessions, id)
 	if err != nil {
 		return err
