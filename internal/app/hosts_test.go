@@ -13,7 +13,7 @@ func TestJobHostResolvesPathsInWorktree(t *testing.T) {
 	workDir := filepath.Join(root, "sub")
 	var prompt tui.Prompt
 	a := newApp(nil, func(p tui.Prompt) string { prompt = p; return "y" }, tui.UI{})
-	host := jobHost{a: a, title: "Subagent", root: root, workDir: workDir}
+	host := jobHost{ctx: t.Context(), a: a, title: "Subagent", root: root, workDir: workDir}
 	paths := []string{"a.txt"}
 	if !host.Approve(harness.Permission{Action: "edit files", Detail: "a.txt", Paths: paths}) || !prompt.Session || prompt.Title != "Subagent" {
 		t.Fatalf("prompt = %+v", prompt)

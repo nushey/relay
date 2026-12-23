@@ -43,7 +43,9 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 	if open == nil {
 		open = registry.Open
 	}
-	host := jobHost{a: a, jobID: job.ID, title: title, root: root, workDir: workDir, readOnly: readOnly}
+	turn, endTurn := context.WithCancel(a.promptCtx())
+	defer endTurn()
+	host := jobHost{ctx: turn, a: a, jobID: job.ID, title: title, root: root, workDir: workDir, readOnly: readOnly}
 	options := harness.Options{Mode: mode, WorkDir: workDir, GrantRoot: root, ReadOnly: readOnly, Host: host}
 	var err error
 	for {
@@ -78,7 +80,7 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 			return "", "", err
 		}
 	}
-	text, err := worker.Turn(a.modes.turnCtx(), task)
+	text, err := worker.Turn(turn, task)
 	observed := worker.Model()
 	if harness.Quota(err) {
 		err = fmt.Errorf("%w: %w", session.ErrQuota, err)

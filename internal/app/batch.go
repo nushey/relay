@@ -62,7 +62,7 @@ func (h batchHooks) isolate(ctx context.Context, data *batchData, jobs []session
 	if err != nil {
 		return session.BatchPlan{}, err
 	}
-	approved := cfg.Setup == "" || a.modes.yolo() || a.prompter.approve("", "Worktree setup", data.root, false, harness.Permission{
+	approved := cfg.Setup == "" || a.modes.yolo() || a.prompter.approve(a.promptCtx(), "", "Worktree setup", data.root, false, harness.Permission{
 		Action: "run worktree setup",
 		Detail: cfg.Setup,
 		Grant:  "setup:" + digest,

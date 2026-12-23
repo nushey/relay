@@ -15,20 +15,31 @@ import (
 )
 
 type prompter struct {
-	ask       func(tui.Prompt) string
-	ui        tui.UI
-	turn      func() context.Context
-	cancelled func() bool
-	agent     func() string
-	deny      func(jobID, summary string)
-	promptMu  sync.Mutex
-	grantsMu  sync.Mutex
-	grants    map[string]bool
-	edits     bool
+	ask      func(tui.Prompt) string
+	ui       tui.UI
+	agent    func() string
+	deny     func(jobID, summary string)
+	slot     chan struct{}
+	grantsMu sync.Mutex
+	grants   map[string]bool
+	edits    bool
 }
 
-func (p *prompter) approve(jobID, title, root string, readOnly bool, request harness.Permission) bool {
-	if p.cancelled() {
+func (p *prompter) acquire(ctx context.Context) bool {
+	select {
+	case p.slot <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	if ctx.Err() != nil {
+		<-p.slot
+		return false
+	}
+	return true
+}
+
+func (p *prompter) approve(ctx context.Context, jobID, title, root string, readOnly bool, request harness.Permission) bool {
+	if ctx.Err() != nil {
 		return false
 	}
 	edit := len(request.Paths) != 0 && inProject(root, request.Paths)
@@ -55,11 +66,10 @@ func (p *prompter) approve(jobID, title, root string, readOnly bool, request har
 	if granted() {
 		return true
 	}
-	p.promptMu.Lock()
-	defer p.promptMu.Unlock()
-	if p.cancelled() {
+	if !p.acquire(ctx) {
 		return false
 	}
+	defer func() { <-p.slot }()
 	if granted() {
 		return true
 	}
@@ -67,12 +77,12 @@ func (p *prompter) approve(jobID, title, root string, readOnly bool, request har
 	if p.ui.Emit != nil {
 		p.ui.Emit(tui.Entry{Role: tui.RolePermission, Title: title, Action: request.Action, Text: request.Detail})
 	}
-	prompt := tui.Prompt{Kind: tui.Permission, Text: "Allow? [y once/N] ", Session: request.Grant != "" || edit, Ctx: p.turn(), Title: title, Action: request.Action, Detail: request.Detail}
+	prompt := tui.Prompt{Kind: tui.Permission, Text: "Allow? [y once/N] ", Session: request.Grant != "" || edit, Ctx: ctx, Title: title, Action: request.Action, Detail: request.Detail}
 	if prompt.Session {
 		prompt.Text = "Allow? [y once/s session/N] "
 	}
 	answer := strings.ToLower(strings.TrimSpace(p.ask(prompt)))
-	if p.cancelled() {
+	if ctx.Err() != nil {
 		return false
 	}
 	switch {
@@ -94,17 +104,11 @@ func (p *prompter) approve(jobID, title, root string, readOnly bool, request har
 	return deny()
 }
 
-func (p *prompter) questions(jobID, title string, questions []harness.Question) (map[string][]string, bool) {
-	turn := p.turn()
-	cancelled := func() bool { return turn != nil && turn.Err() != nil }
-	if p.cancelled() {
+func (p *prompter) questions(ctx context.Context, jobID, title string, questions []harness.Question) (map[string][]string, bool) {
+	if !p.acquire(ctx) {
 		return nil, false
 	}
-	p.promptMu.Lock()
-	defer p.promptMu.Unlock()
-	if cancelled() {
-		return nil, false
-	}
+	defer func() { <-p.slot }()
 	answers := map[string][]string{}
 	for i, q := range questions {
 		header := strings.TrimSuffix(fmt.Sprintf("Question %d/%d · %s", i+1, len(questions), q.Header), " · ")
@@ -129,8 +133,8 @@ func (p *prompter) questions(jobID, title string, questions []harness.Question) 
 			}
 		}
 		for {
-			text := strings.TrimSpace(p.ask(tui.Prompt{Kind: tui.Question, Text: hint + " (empty or Esc cancels): ", Secret: q.Secret, Ctx: turn, Title: title, Action: q.Header}))
-			if text == "" || cancelled() {
+			text := strings.TrimSpace(p.ask(tui.Prompt{Kind: tui.Question, Text: hint + " (empty or Esc cancels): ", Secret: q.Secret, Ctx: ctx, Title: title, Action: q.Header}))
+			if text == "" || ctx.Err() != nil {
 				return nil, false
 			}
 			if values, ok := choose(q, text); ok {

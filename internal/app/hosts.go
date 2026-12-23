@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -10,14 +11,18 @@ import (
 	"github.com/nushey/relay/internal/harness"
 )
 
+func (a *app) promptCtx() context.Context {
+	return cmp.Or(a.modes.turnCtx(), context.Background())
+}
+
 type orchestratorHost struct{ a *app }
 
 func (h orchestratorHost) Approve(p harness.Permission) bool {
-	return h.a.prompter.approve("", "", projectRoot(context.Background()), false, p)
+	return h.a.prompter.approve(h.a.promptCtx(), "", "", projectRoot(context.Background()), false, p)
 }
 
 func (h orchestratorHost) Ask(questions []harness.Question) (map[string][]string, bool) {
-	return h.a.prompter.questions("", "", questions)
+	return h.a.prompter.questions(h.a.promptCtx(), "", "", questions)
 }
 
 func (h orchestratorHost) Notify(message string) { h.a.system(message) }
@@ -27,6 +32,7 @@ func (h orchestratorHost) Progress(tool string) { h.a.activity.progress("", tool
 func (h orchestratorHost) Activity(ev harness.ActivityEvent) { h.a.activity.report("", ev) }
 
 type jobHost struct {
+	ctx                         context.Context
 	a                           *app
 	jobID, title, root, workDir string
 	readOnly                    bool
@@ -36,11 +42,11 @@ func (h jobHost) Approve(p harness.Permission) bool {
 	if h.workDir != "" {
 		p = resolvePaths(h.workDir, p)
 	}
-	return h.a.prompter.approve(h.jobID, h.title, h.root, h.readOnly, p)
+	return h.a.prompter.approve(h.ctx, h.jobID, h.title, h.root, h.readOnly, p)
 }
 
 func (h jobHost) Ask(questions []harness.Question) (map[string][]string, bool) {
-	return h.a.prompter.questions(h.jobID, h.title, questions)
+	return h.a.prompter.questions(h.ctx, h.jobID, h.title, questions)
 }
 
 func (h jobHost) Notify(message string) { h.a.system(message) }

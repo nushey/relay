@@ -31,7 +31,7 @@ type app struct {
 
 func newApp(store *session.Store, ask func(tui.Prompt) string, ui tui.UI) *app {
 	a := &app{store: store, ui: ui}
-	a.prompter = prompter{ask: ask, ui: ui, turn: a.modes.turnCtx, cancelled: a.modes.cancelled, agent: a.activity.agent, deny: a.denyJob}
+	a.prompter = prompter{ask: ask, ui: ui, agent: a.activity.agent, deny: a.denyJob, slot: make(chan struct{}, 1)}
 	a.activity = activity{ui: ui, jobs: a.conversation.jobs}
 	a.conversation.load(session.History{})
 	closing, stopOpens := context.WithCancel(context.Background())

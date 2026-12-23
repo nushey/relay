@@ -239,21 +239,27 @@ func TestParallelCancelWithQueuedPrompt(t *testing.T) {
 	}
 }
 
+type watchedContext struct {
+	context.Context
+	checked func()
+}
+
+func (c watchedContext) Done() <-chan struct{} {
+	c.checked()
+	return c.Context.Done()
+}
+
 func TestQueuedQuestionsCancelledByTurn(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	queued := make(chan struct{})
 	var asking atomic.Bool
-	p := prompter{
-		turn: func() context.Context { return ctx },
-		cancelled: func() bool {
-			refused := ctx.Err() != nil
-			if asking.CompareAndSwap(true, false) {
-				close(queued)
-			}
-			return refused
-		},
-	}
+	p := prompter{slot: make(chan struct{}, 1)}
+	turn := watchedContext{ctx, func() {
+		if asking.CompareAndSwap(true, false) {
+			close(queued)
+		}
+	}}
 	questions := []harness.Question{{ID: "q", Text: "Continue?"}}
 	second := make(chan bool, 1)
 	asked := 0
@@ -262,20 +268,19 @@ func TestQueuedQuestionsCancelledByTurn(t *testing.T) {
 		if asked > 1 {
 			return ""
 		}
-		if p.promptMu.TryLock() {
-			p.promptMu.Unlock()
+		if len(p.slot) == 0 {
 			t.Error("question asked without holding the prompt lock")
 		}
 		asking.Store(true)
 		go func() {
-			_, ok := p.questions("j2", "Subagent", questions)
+			_, ok := p.questions(turn, "j2", "Subagent", questions)
 			second <- ok
 		}()
 		<-queued
 		cancel()
 		return ""
 	}
-	if answers, ok := p.questions("j1", "Subagent", questions); ok || answers != nil {
+	if answers, ok := p.questions(turn, "j1", "Subagent", questions); ok || answers != nil {
 		t.Fatalf("cancelled question answered: %v", answers)
 	}
 	if <-second || asked != 1 {
@@ -288,21 +293,33 @@ func TestQuestionAnsweredAfterItsTurnWasCancelledIsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			turn, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			current := turn
-			p := prompter{
-				turn:      func() context.Context { return current },
-				cancelled: func() bool { return current.Err() != nil },
-			}
-			p.ask = func(tui.Prompt) string {
+			a := newApp(nil, nil, tui.UI{Emit: func(tui.Entry) {}})
+			a.modes.setTurn(turn)
+			a.prompter.ask = func(tui.Prompt) string {
 				cancel()
 				if replaced {
-					current = t.Context()
+					a.modes.setTurn(t.Context())
 				}
 				return "yes"
 			}
-			if answers, ok := p.questions("", "", []harness.Question{{ID: "q", Secret: true}}); ok || answers != nil {
+			if answers, ok := (orchestratorHost{a}).Ask([]harness.Question{{ID: "q", Secret: true}}); ok || answers != nil {
 				t.Fatalf("answered after cancellation: %v", answers)
 			}
 		})
+	}
+}
+
+func TestApprovalAnsweredAfterItsContextEndedRecordsNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a := newApp(nil, nil, tui.UI{Emit: func(tui.Entry) {}})
+	a.prompter.deny = func(string, string) { t.Error("denial recorded") }
+	a.prompter.ask = func(tui.Prompt) string {
+		cancel()
+		return "s"
+	}
+	request := harness.Permission{Action: "run a command", Detail: "go test", Grant: "go test"}
+	if a.prompter.approve(ctx, "j1", "Subagent", "", false, request) || a.prompter.grants != nil {
+		t.Fatalf("approved after its context ended: grants = %v", a.prompter.grants)
 	}
 }

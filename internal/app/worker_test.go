@@ -6,12 +6,15 @@ import (
 	"errors"
 	"github.com/nushey/relay/internal/harness/harnesstest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/session"
+	"github.com/nushey/relay/internal/tui"
 )
 
 func TestRetryPausedSubagentWithPlainHandoff(t *testing.T) {
@@ -149,5 +152,118 @@ func TestWorkerReleasesItsOpeningContext(t *testing.T) {
 	}
 	if during != nil || opened.Err() == nil {
 		t.Fatalf("during the turn: %v, after the job: %v", during, opened.Err())
+	}
+}
+
+type closeWaitingAgent struct {
+	*harnesstest.Agent
+	wait func()
+}
+
+func (a closeWaitingAgent) Close() {
+	a.wait()
+	a.Agent.Close()
+}
+
+func within(t *testing.T, signal <-chan struct{}, failure string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(5 * time.Second):
+		t.Error(failure)
+	}
+}
+
+func TestDeadWorkerEndsItsOpenPrompt(t *testing.T) {
+	for name, request := range map[string]func(harness.Host) bool{
+		"approval": func(h harness.Host) bool {
+			return h.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
+		},
+		"question": func(h harness.Host) bool {
+			_, ok := h.Ask([]harness.Question{{ID: "q", Text: "Continue?"}})
+			return ok
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := parallelApp(t, false, session.AccessRead, []string{"a"}, nil)
+			shown, answer, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			allowed := false
+			a.prompter.ask = func(p tui.Prompt) string {
+				close(shown)
+				select {
+				case <-p.Ctx.Done():
+				case <-answer:
+				}
+				return ""
+			}
+			a.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
+				return closeWaitingAgent{&harnesstest.Agent{NativeID: "w", ModelName: model, OnTurn: func(context.Context, string) (string, error) {
+					go func() {
+						allowed = request(options.Host)
+						close(returned)
+					}()
+					<-shown
+					return "", errors.New("CLI died")
+				}}, func() {
+					within(t, returned, "the job waits for an answer to a dead worker's prompt")
+					close(answer)
+					<-returned
+				}}, nil
+			}
+			a.run(t, "review")
+			if job := a.job(t, "a"); allowed || job.State != session.StateFailed || job.Error != "CLI died" || job.Denied != nil {
+				t.Fatalf("allowed = %t job = %+v", allowed, job)
+			}
+		})
+	}
+}
+
+func TestDeadWorkerWithdrawsItsQueuedPrompt(t *testing.T) {
+	a := parallelApp(t, false, session.AccessRead, []string{"a", "b"}, nil)
+	shown, closed := make(chan struct{}), make(chan struct{})
+	var asked []string
+	permission := func(name string) harness.Permission {
+		return harness.Permission{Action: "run a command", Detail: name, Grant: name}
+	}
+	a.prompter.ask = func(p tui.Prompt) string {
+		asked = append(asked, p.Detail)
+		if p.Detail != "a" {
+			return "n"
+		}
+		close(shown)
+		within(t, closed, "the dead worker waits behind another worker's prompt")
+		return "s"
+	}
+	a.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
+		returned := make(chan struct{})
+		dead := false
+		agent := &harnesstest.Agent{NativeID: "w", ModelName: model, OnTurn: func(_ context.Context, task string) (string, error) {
+			if taskName(task) == "a" {
+				if !options.Host.Approve(permission("a")) {
+					return "", errors.New("other worker's prompt refused")
+				}
+				return "done", nil
+			}
+			<-shown
+			dead = true
+			go func() {
+				options.Host.Approve(permission("b"))
+				close(returned)
+			}()
+			return "", errors.New("CLI died")
+		}}
+		return closeWaitingAgent{agent, func() {
+			if dead {
+				<-returned
+				close(closed)
+			}
+		}}, nil
+	}
+	a.run(t, "review")
+	if a.job(t, "a").State != session.StateCompleted || a.job(t, "b").State != session.StateFailed || a.job(t, "b").Denied != nil {
+		t.Fatalf("jobs = %+v", a.conversation.history.Jobs)
+	}
+	if !slices.Equal(asked, []string{"a"}) {
+		t.Fatalf("asked = %q", asked)
 	}
 }
