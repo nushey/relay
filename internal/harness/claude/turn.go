@@ -88,7 +88,6 @@ func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 }
 
 type turnReader struct {
-	expected    string
 	options     harness.Options
 	progress    harness.Tracker
 	initialized bool
@@ -100,7 +99,7 @@ type turnReader struct {
 }
 
 func runTurn(ctx context.Context, command launcher, args []string, expected, task string, options harness.Options, server string, setActive func(*activeTurn)) (string, string, string, error) {
-	reader := turnReader{expected: expected, options: options}
+	reader := turnReader{options: options}
 	streamCtx, abort := context.WithCancelCause(ctx)
 	defer abort(nil)
 	err := stream(streamCtx, command, options.WorkDir, args, options.Redact, func(in *json.Encoder, out *json.Decoder) error {
