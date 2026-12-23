@@ -16,6 +16,22 @@ import (
 	"time"
 )
 
+type agyProvider struct{}
+
+func (agyProvider) Name() string { return "agy" }
+
+func (agyProvider) Open(ctx context.Context, options Options, model, resume string) (Agent, error) {
+	return startAgy(ctx, exec.CommandContext, options, model, resume)
+}
+
+func (agyProvider) Discover(ctx context.Context) (Models, error) {
+	return agyModels(ctx, exec.CommandContext, agyCommandsTimeout)
+}
+
+func (agyProvider) Usage(ctx context.Context) ProviderUsage {
+	return agyUsage(ctx, exec.CommandContext)
+}
+
 type acpPending struct {
 	method string
 	ch     chan acpFrame
@@ -124,23 +140,14 @@ const agyReadOnlyGuard = "This task is strictly read-only. Do not create, edit, 
 
 var agyCommandsTimeout = 1500 * time.Millisecond
 
-func AgyModels(ctx context.Context) ([]string, error) {
-	models, _, err := agyModels(ctx, exec.CommandContext, agyCommandsTimeout)
-	return models, err
-}
-
-func agyDiscover(ctx context.Context) ([]string, []Skill, error) {
-	return agyModels(ctx, exec.CommandContext, agyCommandsTimeout)
-}
-
-func agyModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, wait time.Duration) ([]string, []Skill, error) {
+func agyModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, wait time.Duration) (Models, error) {
 	agy, err := startAgy(ctx, command, Options{}, "", "")
 	if err != nil {
-		return nil, nil, err
+		return Models{}, err
 	}
 	defer agy.Close()
 	if len(agy.models) == 0 {
-		return nil, nil, errors.New("Antigravity did not report available models")
+		return Models{}, errors.New("Antigravity did not report available models")
 	}
 	if wait > 0 {
 		timer := time.NewTimer(wait)
@@ -152,11 +159,7 @@ func agyModels(ctx context.Context, command func(context.Context, string, ...str
 		case <-ctx.Done():
 		}
 	}
-	return agy.models, agy.Skills(), nil
-}
-
-func agyUsageProbe(ctx context.Context) ProviderUsage {
-	return agyUsage(ctx, exec.CommandContext)
+	return Models{IDs: agy.models, Skills: agy.Skills()}, nil
 }
 
 func agyUsage(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) ProviderUsage {
@@ -225,10 +228,6 @@ func agyUsage(ctx context.Context, command func(context.Context, string, ...stri
 	return u
 }
 
-func StartAgy(ctx context.Context, options Options, model, resume string) (*Agy, error) {
-	return startAgy(ctx, exec.CommandContext, options, model, resume)
-}
-
 func startAgy(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options, model, resume string) (*Agy, error) {
 	args := []string{"acp"}
 	launchedYolo := options.Mode == ModeYolo && !options.ReadOnly
@@ -249,7 +248,7 @@ func startAgy(ctx context.Context, command func(context.Context, string, ...stri
 		commandsReady: make(chan struct{}),
 		pending:       make(map[string]acpPending),
 		done:          make(chan struct{}),
-		progress:      tracker{report: options.Progress, activity: options.Activity, secret: options.Secret},
+		progress:      tracker{options: options},
 	}
 	a.model.Store("")
 	go a.dispatch()

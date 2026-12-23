@@ -14,24 +14,24 @@ import (
 func TestPartialDiscoveryRunsConcurrently(t *testing.T) {
 	var started sync.WaitGroup
 	started.Add(3)
-	probe := func(ids, short []string, skills []Skill, err error) discovery {
-		return func(ctx context.Context) ([]string, []string, []Skill, error) {
+	probe := func(models Models, err error) func(context.Context) (Models, error) {
+		return func(ctx context.Context) (Models, error) {
 			started.Done()
 			all := make(chan struct{})
 			go func() { started.Wait(); close(all) }()
 			select {
 			case <-all:
-				return ids, short, skills, err
+				return models, err
 			case <-time.After(5 * time.Second):
 				t.Error("probes did not run concurrently")
-				return nil, nil, nil, context.DeadlineExceeded
+				return Models{}, context.DeadlineExceeded
 			}
 		}
 	}
-	d := discoverAll(t.Context(), []provider{
-		{name: "missing", discover: probe(nil, nil, nil, os.ErrNotExist)},
-		{name: "signed-out", discover: probe(nil, nil, nil, os.ErrPermission)},
-		{name: "ready", discover: probe([]string{"current"}, []string{"short"}, []Skill{{Name: "plan", Description: "Plan"}}, nil)},
+	d := discoverAll(t.Context(), []Provider{
+		fakeProvider{name: "missing", discover: probe(Models{}, os.ErrNotExist)},
+		fakeProvider{name: "signed-out", discover: probe(Models{}, os.ErrPermission)},
+		fakeProvider{name: "ready", discover: probe(Models{IDs: []string{"current"}, Aliases: []string{"short"}, Skills: []Skill{{Name: "plan", Description: "Plan"}}}, nil)},
 	})
 	if len(d.Models) != 1 || len(d.Unavailable) != 2 || d.Models["ready"][0] != "current" || d.Aliases["ready"][0] != "short" || len(d.Skills["ready"]) != 1 || d.Skills["ready"][0].Name != "plan" {
 		t.Fatal(d)
@@ -45,11 +45,11 @@ func TestPartialDiscoveryRunsConcurrently(t *testing.T) {
 
 func TestDelegationAcrossProcesses(t *testing.T) {
 	ctx := t.Context()
-	models, _, _, err := claudeModels(ctx, fakeClaude(t, "models"))
+	models, err := claudeModels(ctx, fakeClaude(t, "models"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := session.New(map[string][]string{"claude": models})
+	c := session.New(map[string][]string{"claude": models.IDs})
 	codex, err := startCodexTest(t, "chatgpt", Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestDelegationAcrossProcesses(t *testing.T) {
 	var id string
 	turn := func(ctx context.Context, input string) (string, error) {
 		if id == "" {
-			job, err := c.Delegate(session.Request{Model: models[0], Task: "Change the file"})
+			job, err := c.Delegate(session.Request{Model: models.IDs[0], Task: "Change the file"})
 			if err != nil {
 				return "", err
 			}
@@ -76,7 +76,7 @@ func TestDelegationAcrossProcesses(t *testing.T) {
 		if codex.Model() != "reported-model" {
 			t.Fatal("worker started before Codex finished")
 		}
-		agent, err := startClaude(ctx, worker, Options{Approve: func(Permission) bool { return true }}, job.Model, "")
+		agent, err := startClaude(ctx, worker, Options{Host: testHost{approve: func(Permission) bool { return true }}}, job.Model, "")
 		if err != nil {
 			return "", "", err
 		}

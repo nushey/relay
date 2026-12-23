@@ -135,8 +135,8 @@ func TestParallelReadFanOut(t *testing.T) {
 		if !options.ReadOnly {
 			return "", errors.New("worker is not read-only")
 		}
-		options.Activity(harness.ActivityEvent{ID: "t", Label: "read " + task})
-		options.Progress("read " + task)
+		options.Host.Activity(harness.ActivityEvent{ID: "t", Label: "read " + task})
+		options.Host.Progress("read " + task)
 		if err := a.save(); err != nil {
 			return "", err
 		}
@@ -167,13 +167,13 @@ func TestParallelPromptsSerializeAndRecheckGrants(t *testing.T) {
 		if err := arrive(); err != nil {
 			return "", err
 		}
-		if !options.Approve(harness.Permission{Action: "run a command", Detail: "go test", Grant: "go test"}) {
+		if !options.Host.Approve(harness.Permission{Action: "run a command", Detail: "go test", Grant: "go test"}) {
 			return "", errors.New("shared grant denied")
 		}
-		if options.Approve(harness.Permission{Action: "run a command", Detail: "push " + task, Grant: "push " + task}) {
+		if options.Host.Approve(harness.Permission{Action: "run a command", Detail: "push " + task, Grant: "push " + task}) {
 			return "", errors.New("push allowed")
 		}
-		if options.Approve(harness.Permission{Action: "edit files", Detail: "base.txt", Paths: []string{"base.txt"}}) {
+		if options.Host.Approve(harness.Permission{Action: "edit files", Detail: "base.txt", Paths: []string{"base.txt"}}) {
 			return "", errors.New("read-only edit allowed")
 		}
 		return "done", nil
@@ -361,13 +361,31 @@ func TestParallelPartialQuotaAndRetry(t *testing.T) {
 	}
 }
 
+func TestJobHostResolvesPathsInWorktree(t *testing.T) {
+	root := t.TempDir()
+	workDir := filepath.Join(root, "sub")
+	var prompt tui.Prompt
+	a := &app{ask: func(p tui.Prompt) string { prompt = p; return "y" }}
+	host := jobHost{a: a, title: "Subagent", root: root, workDir: workDir}
+	paths := []string{"a.txt"}
+	if !host.Approve(harness.Permission{Action: "edit files", Detail: "a.txt", Paths: paths}) || !prompt.Session || prompt.Title != "Subagent" {
+		t.Fatalf("prompt = %+v", prompt)
+	}
+	if paths[0] != "a.txt" {
+		t.Fatalf("host changed the request paths: %q", paths)
+	}
+	if !host.Approve(harness.Permission{Action: "edit files", Paths: []string{"../../a.txt"}}) || prompt.Session {
+		t.Fatalf("edit outside the worktree offered a session grant: %+v", prompt)
+	}
+}
+
 func TestParallelCancelWithQueuedPrompt(t *testing.T) {
 	arrive := barrier(2)
 	a := parallelApp(t, false, session.AccessRead, []string{"a", "b"}, func(ctx context.Context, options harness.Options, task string) (string, error) {
 		if err := arrive(); err != nil {
 			return "", err
 		}
-		if options.Approve(harness.Permission{Action: "run a command", Detail: task, Grant: task}) {
+		if options.Host.Approve(harness.Permission{Action: "run a command", Detail: task, Grant: task}) {
 			return "", errors.New("allowed")
 		}
 		return "", ctx.Err()
@@ -728,7 +746,7 @@ func TestWorktreeCancelWithQueuedPrompt(t *testing.T) {
 		if err := errors.Join(put(options.WorkDir, task+".txt", task+"\n"), arrive()); err != nil {
 			return "", err
 		}
-		options.Approve(harness.Permission{Action: "run a command", Detail: task, Grant: task})
+		options.Host.Approve(harness.Permission{Action: "run a command", Detail: task, Grant: task})
 		return "", ctx.Err()
 	}, []string{"a", "b"})
 	prompts := 0

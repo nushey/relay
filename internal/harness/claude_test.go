@@ -311,21 +311,21 @@ func TestClaudeQuestions(t *testing.T) {
 			defer cancel()
 			var asked [][]Question
 			var approvals, notices []string
-			options := Options{
-				Approve: func(request Permission) bool {
+			host := testHost{
+				approve: func(request Permission) bool {
 					approvals = append(approvals, request.Action)
 					return false
 				},
-				Ask: func(questions []Question) (map[string][]string, bool) {
+				ask: func(questions []Question) (map[string][]string, bool) {
 					asked = append(asked, questions)
 					return map[string][]string{"Which scope?": {"Narrow"}, "Which checks?": {"Tests", "Lint"}}, test.answer
 				},
-				Notify: func(message string) { notices = append(notices, message) },
+				notify: func(message string) { notices = append(notices, message) },
 			}
 			if test.nilAsk {
-				options.Ask = nil
+				host.ask = nil
 			}
-			text, _, _, err := claudeTurn(ctx, fakeClaude(t, test.scenario), nil, "", "Ask me", options, "")
+			text, _, _, err := claudeTurn(ctx, fakeClaude(t, test.scenario), nil, "", "Ask me", Options{Host: host}, "")
 			if err != nil || text != "finished" {
 				t.Fatalf("turn = %q, %v", text, err)
 			}
@@ -347,10 +347,10 @@ func TestClaudeQuestions(t *testing.T) {
 }
 
 func TestClaudeRejectsMismatchedSessionBeforeApproval(t *testing.T) {
-	options := Options{Approve: func(Permission) bool {
+	options := Options{Host: testHost{approve: func(Permission) bool {
 		t.Fatal("received an approval for a different session")
 		return false
-	}}
+	}}}
 	agent, err := startClaude(t.Context(), fakeClaude(t, "different-session"), options, "", "original-thread")
 	if err != nil {
 		t.Fatal(err)
@@ -395,17 +395,17 @@ func TestClaudeNativeID(t *testing.T) {
 }
 
 func TestClaudeModels(t *testing.T) {
-	models, aliases, _, err := claudeModels(context.Background(), fakeClaude(t, "models"))
-	if err != nil || !reflect.DeepEqual(models, []string{"detected-provider-model"}) || !reflect.DeepEqual(aliases, []string{"detected-alias"}) {
-		t.Fatalf("models = %v, aliases = %v, err = %v", models, aliases, err)
+	models, err := claudeModels(context.Background(), fakeClaude(t, "models"))
+	if err != nil || !reflect.DeepEqual(models.IDs, []string{"detected-provider-model"}) || !reflect.DeepEqual(models.Aliases, []string{"detected-alias"}) {
+		t.Fatalf("models = %+v, err = %v", models, err)
 	}
-	models, aliases, skills, err := claudeModels(context.Background(), fakeClaude(t, "models-skills"))
+	models, err = claudeModels(context.Background(), fakeClaude(t, "models-skills"))
 	wantSkills := []Skill{
 		{Name: "deploy", Description: "Deploy app"},
 		{Name: "review", Description: "Code review"},
 	}
-	if err != nil || !reflect.DeepEqual(models, []string{"detected-provider-model"}) || !reflect.DeepEqual(aliases, []string{"detected-alias"}) || !reflect.DeepEqual(skills, wantSkills) {
-		t.Fatalf("models = %v, aliases = %v, skills = %+v, err = %v", models, aliases, skills, err)
+	if err != nil || !reflect.DeepEqual(models.IDs, []string{"detected-provider-model"}) || !reflect.DeepEqual(models.Aliases, []string{"detected-alias"}) || !reflect.DeepEqual(models.Skills, wantSkills) {
+		t.Fatalf("models = %+v, err = %v", models, err)
 	}
 }
 
@@ -458,7 +458,7 @@ func TestClaudeSession(t *testing.T) {
 	var activities []ActivityEvent
 	report := func(tool string) { progress = append(progress, tool) }
 	activity := func(e ActivityEvent) { activities = append(activities, e) }
-	claude, err := startClaude(ctx, command, Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret", Progress: report, Activity: activity}, "requested-model", "")
+	claude, err := startClaude(ctx, command, Options{Executable: "relay-executable", Endpoint: "test-endpoint", Secret: "test-secret", Host: testHost{progress: report, activity: activity}}, "requested-model", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -583,10 +583,10 @@ func TestClaudeReadOnlyMCPAutoAllow(t *testing.T) {
 				t.Fatal(err)
 			}
 			frame := claudeFrame{Type: "control_request", RequestID: "req-1", Request: req}
-			opts := Options{Approve: func(Permission) bool {
+			opts := Options{Host: testHost{approve: func(Permission) bool {
 				prompted = true
 				return false
-			}}
+			}}}
 			if err := claudePermission(json.NewEncoder(&out), frame, opts, server); err != nil {
 				t.Fatal(err)
 			}
@@ -612,11 +612,13 @@ func TestClaudeSecretRedaction(t *testing.T) {
 	var notices []string
 	options := Options{
 		Secret: secret,
-		Ask: func(questions []Question) (map[string][]string, bool) {
-			asked = append(asked, questions)
-			return map[string][]string{questions[0].ID: {"Ok"}}, true
+		Host: testHost{
+			ask: func(questions []Question) (map[string][]string, bool) {
+				asked = append(asked, questions)
+				return map[string][]string{questions[0].ID: {"Ok"}}, true
+			},
+			notify: func(message string) { notices = append(notices, message) },
 		},
-		Notify: func(message string) { notices = append(notices, message) },
 	}
 	text, _, _, err := claudeTurn(ctx, fakeClaude(t, "question-secret"), nil, "", "Ask me", options, "")
 	if err != nil || text != "finished" {
@@ -670,7 +672,7 @@ func TestClaudeTurns(t *testing.T) {
 					return test.scenario == "allow"
 				}
 			}
-			claude, err := startClaude(ctx, fakeClaude(t, test.scenario), Options{Approve: approve}, "detected-provider-model", "")
+			claude, err := startClaude(ctx, fakeClaude(t, test.scenario), Options{Host: testHost{approve: approve}}, "detected-provider-model", "")
 			var result, model string
 			if err == nil {
 				defer claude.Close()
@@ -710,7 +712,7 @@ func TestClaudeRequestIsReadable(t *testing.T) {
 		}
 	}
 	var seen Permission
-	options := Options{Secret: "hidden", Approve: func(p Permission) bool { seen = p; return true }}
+	options := Options{Secret: "hidden", Host: testHost{approve: func(p Permission) bool { seen = p; return true }}}
 	if !options.approve(commandPermission("echo hidden")) || seen.Detail != "echo [redacted]" {
 		t.Fatalf("permission = %+v", seen)
 	}
@@ -773,7 +775,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 		opts := Options{
 			Mode:   ModeAsk,
 			Secret: "test-secret",
-			Activity: func(e ActivityEvent) {
+			Host: testHost{activity: func(e ActivityEvent) {
 				activities = append(activities, e)
 				if !e.Done {
 					select {
@@ -781,7 +783,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 					default:
 					}
 				}
-			},
+			}},
 		}
 		claude, err := startClaude(ctx, fakeClaude(t, "live-mode"), opts, "", "")
 		if err != nil {
@@ -823,14 +825,14 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 		started := make(chan struct{}, 1)
 		opts := Options{
 			Mode: ModeAuto,
-			Activity: func(e ActivityEvent) {
+			Host: testHost{activity: func(e ActivityEvent) {
 				if !e.Done {
 					select {
 					case started <- struct{}{}:
 					default:
 					}
 				}
-			},
+			}},
 		}
 		claude, err := startClaude(ctx, fakeClaude(t, "live-mode"), opts, "", "")
 		if err != nil {
@@ -859,7 +861,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 
 	t.Run("reports rejected control_response as ErrModeRejected", func(t *testing.T) {
 		started := make(chan struct{}, 1)
-		opts := Options{Mode: ModeAsk, Activity: func(ActivityEvent) { started <- struct{}{} }}
+		opts := Options{Mode: ModeAsk, Host: testHost{activity: func(ActivityEvent) { started <- struct{}{} }}}
 		claude, err := startClaude(ctx, fakeClaude(t, "live-mode-reject"), opts, "", "")
 		if err != nil {
 			t.Fatal(err)
@@ -885,9 +887,9 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 		t.Setenv("RELAY_TEST_MODE", "bypassPermissions")
 		var activities []ActivityEvent
 		claude, err := startClaude(ctx, fakeClaude(t, "orchestrator"), Options{
-			Mode:     ModeYolo,
-			Secret:   "test-secret",
-			Activity: func(e ActivityEvent) { activities = append(activities, e) },
+			Mode:   ModeYolo,
+			Secret: "test-secret",
+			Host:   testHost{activity: func(e ActivityEvent) { activities = append(activities, e) }},
 		}, "", "")
 		if err != nil {
 			t.Fatal(err)
@@ -981,7 +983,7 @@ func TestClaudeReadOnly(t *testing.T) {
 	for _, tool := range claudeEditTools {
 		var reply strings.Builder
 		event := claudeFrame{RequestID: "r1", Request: json.RawMessage(`{"subtype":"can_use_tool","tool_name":"` + tool + `","input":{"file_path":"a.go"}}`)}
-		options := Options{ReadOnly: true, Approve: func(Permission) bool { t.Fatal("read-only edit reached approval"); return true }}
+		options := Options{ReadOnly: true, Host: testHost{approve: func(Permission) bool { t.Fatal("read-only edit reached approval"); return true }}}
 		if err := claudePermission(json.NewEncoder(&reply), event, options, ""); err != nil || !strings.Contains(reply.String(), `"behavior":"deny"`) {
 			t.Fatalf("%s reply = %s, %v", tool, reply.String(), err)
 		}
@@ -1014,11 +1016,11 @@ func TestClaudeSetModeDuringOpenPermission(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	asked, release := make(chan struct{}), make(chan struct{})
-	claude, err := startClaude(ctx, fakeClaude(t, "blocked-permission"), Options{Mode: ModeAsk, Approve: func(Permission) bool {
+	claude, err := startClaude(ctx, fakeClaude(t, "blocked-permission"), Options{Mode: ModeAsk, Host: testHost{approve: func(Permission) bool {
 		close(asked)
 		<-release
 		return true
-	}}, "", "")
+	}}}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

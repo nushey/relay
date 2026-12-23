@@ -19,6 +19,22 @@ import (
 
 type claudeCommand func(context.Context, string, ...string) *exec.Cmd
 
+type claudeProvider struct{}
+
+func (claudeProvider) Name() string { return "claude" }
+
+func (claudeProvider) Open(ctx context.Context, options Options, model, resume string) (Agent, error) {
+	return startClaude(ctx, exec.CommandContext, options, model, resume)
+}
+
+func (claudeProvider) Discover(ctx context.Context) (Models, error) {
+	return claudeModels(ctx, exec.CommandContext)
+}
+
+func (claudeProvider) Usage(ctx context.Context) ProviderUsage {
+	return claudeUsage(ctx, exec.CommandContext)
+}
+
 type claudeModel struct {
 	Value    string `json:"value"`
 	Resolved string `json:"resolvedModel"`
@@ -157,10 +173,6 @@ func claudeReadOnlyTools(server string) []string {
 		"mcp__" + server + "__agent_status",
 		"mcp__" + server + "__agent_result",
 	}
-}
-
-func StartClaude(ctx context.Context, options Options, model, resume string) (*Claude, error) {
-	return startClaude(ctx, exec.CommandContext, options, model, resume)
 }
 
 func startClaude(ctx context.Context, command claudeCommand, options Options, model, resume string) (*Claude, error) {
@@ -444,22 +456,16 @@ func (c *Claude) SetMode(ctx context.Context, mode Mode) error {
 	}
 }
 
-func ClaudeModels(ctx context.Context) (models, aliases []string, err error) {
-	models, aliases, _, err = claudeModels(ctx, exec.CommandContext)
-	return models, aliases, err
-}
+func (c *Claude) Skills() []Skill { return nil }
 
-func claudeDiscover(ctx context.Context) (models, aliases []string, skills []Skill, err error) {
-	return claudeModels(ctx, exec.CommandContext)
-}
-
-func claudeModels(ctx context.Context, command claudeCommand) (models, aliases []string, skills []Skill, err error) {
+func claudeModels(ctx context.Context, command claudeCommand) (Models, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	if err := claudeSubscription(ctx, command); err != nil {
-		return nil, nil, nil, err
+		return Models{}, err
 	}
-	err = claudeStream(ctx, command, "", []string{"--no-session-persistence"}, "", func(in *json.Encoder, out *json.Decoder) error {
+	var models Models
+	err := claudeStream(ctx, command, "", []string{"--no-session-persistence"}, "", func(in *json.Encoder, out *json.Decoder) error {
 		err := in.Encode(map[string]any{
 			"type": "control_request", "request_id": "relay-init",
 			"request": map[string]string{"subtype": "initialize"},
@@ -506,14 +512,14 @@ func claudeModels(ctx context.Context, command claudeCommand) (models, aliases [
 			for _, model := range response.Response.Models {
 				id := cmp.Or(model.Resolved, model.Value)
 				if id != "" && !seen[id] {
-					models = append(models, id)
+					models.IDs = append(models.IDs, id)
 					seen[id] = true
 				}
 				if model.Value != "" && model.Value != id {
-					aliases = append(aliases, model.Value)
+					models.Aliases = append(models.Aliases, model.Value)
 				}
 			}
-			if len(models) == 0 {
+			if len(models.IDs) == 0 {
 				return errors.New("Claude Code did not report available model identifiers")
 			}
 			seenSkill := map[string]bool{}
@@ -523,23 +529,19 @@ func claudeModels(ctx context.Context, command claudeCommand) (models, aliases [
 					continue
 				}
 				seenSkill[name] = true
-				skills = append(skills, Skill{
+				models.Skills = append(models.Skills, Skill{
 					Name:        name,
 					Description: cmp.Or(cleanSkillText(cmd.MenuDescription), cleanSkillText(cmd.Description)),
 				})
 			}
-			slices.SortFunc(skills, func(a, b Skill) int { return cmp.Compare(a.Name, b.Name) })
+			slices.SortFunc(models.Skills, func(a, b Skill) int { return cmp.Compare(a.Name, b.Name) })
 			return nil
 		}
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return Models{}, err
 	}
-	return models, aliases, skills, nil
-}
-
-func claudeUsageProbe(ctx context.Context) ProviderUsage {
-	return claudeUsage(ctx, exec.CommandContext)
+	return models, nil
 }
 
 func claudeUsage(ctx context.Context, command claudeCommand) ProviderUsage {
@@ -750,7 +752,7 @@ func claudeTurnWith(ctx context.Context, command claudeCommand, args []string, e
 		var turnError string
 		rateLimited := false
 		initialized := false
-		progress := tracker{report: options.Progress, activity: options.Activity, secret: options.Secret}
+		progress := tracker{options: options}
 		for {
 			var event claudeFrame
 			if err := out.Decode(&event); err != nil {
@@ -902,15 +904,13 @@ func claudePermissionWith(encode func(any) error, event claudeFrame, options Opt
 	response := map[string]any{"request_id": event.RequestID, "subtype": "success"}
 	switch {
 	case request.Subtype == "elicitation":
-		if options.Notify != nil {
-			options.Notify(redact(fmt.Sprintf("Claude Code MCP server %s requested input that Relay cannot collect: %s", request.Server, request.Message), options.Secret))
-		}
+		options.host().Notify(redact(fmt.Sprintf("Claude Code MCP server %s requested input that Relay cannot collect: %s", request.Server, request.Message), options.Secret))
 		response["response"] = map[string]string{"action": "cancel"}
 	case request.Subtype != "can_use_tool":
 		response["subtype"] = "error"
 		response["error"] = "Unsupported Claude Code control request."
 	case request.ToolName == "AskUserQuestion":
-		response["response"] = claudeQuestions(request.Input, options.Ask, options.Secret)
+		response["response"] = claudeQuestions(request.Input, options)
 	case server != "" && len(request.Input) != 0 && slices.Contains(claudeReadOnlyTools(server), request.ToolName):
 		response["response"] = map[string]any{"behavior": "allow", "updatedInput": request.Input}
 	case options.ReadOnly && slices.Contains(claudeEditTools, request.ToolName):
@@ -947,7 +947,7 @@ func claudeRequest(tool string, input json.RawMessage) Permission {
 	return toolPermission(tool, input)
 }
 
-func claudeQuestions(input json.RawMessage, ask func([]Question) (map[string][]string, bool), secret string) map[string]any {
+func claudeQuestions(input json.RawMessage, options Options) map[string]any {
 	cancelled := map[string]any{"behavior": "deny", "message": "The user cancelled the question."}
 	var fields map[string]json.RawMessage
 	var request struct {
@@ -958,14 +958,14 @@ func claudeQuestions(input json.RawMessage, ask func([]Question) (map[string][]s
 			MultiSelect bool     `json:"multiSelect"`
 		} `json:"questions"`
 	}
-	if json.Unmarshal(input, &fields) != nil || json.Unmarshal(input, &request) != nil || len(request.Questions) == 0 || ask == nil {
+	if json.Unmarshal(input, &fields) != nil || json.Unmarshal(input, &request) != nil || len(request.Questions) == 0 {
 		return cancelled
 	}
 	questions := make([]Question, len(request.Questions))
 	for i, q := range request.Questions {
-		questions[i] = Question{ID: q.Question, Header: redact(q.Header, secret), Text: redact(q.Question, secret), Choices: q.Options, Multiple: q.MultiSelect, Other: true}
+		questions[i] = Question{ID: q.Question, Header: redact(q.Header, options.Secret), Text: redact(q.Question, options.Secret), Choices: q.Options, Multiple: q.MultiSelect, Other: true}
 	}
-	answers, ok := ask(questions)
+	answers, ok := options.host().Ask(questions)
 	if !ok {
 		return cancelled
 	}

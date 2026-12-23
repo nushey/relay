@@ -60,9 +60,11 @@ func TestAgyACP(t *testing.T) {
 				Executable: executable,
 				Endpoint:   "localhost:8080",
 				Secret:     "sensitive",
-				Approve:    approve,
-				Progress:   func(tool string) { progress = append(progress, tool) },
-				Activity:   func(e ActivityEvent) { activities = append(activities, e) },
+				Host: testHost{
+					approve:  approve,
+					progress: func(tool string) { progress = append(progress, tool) },
+					activity: func(e ActivityEvent) { activities = append(activities, e) },
+				},
 			}, "chosen", resume)
 			if mode == "missing" || mode == "unsupported" || mode == "mismatch" {
 				if !errors.Is(err, ErrSessionNotFound) {
@@ -379,10 +381,10 @@ func TestAgyPermissionPreservedForRelayToolTitle(t *testing.T) {
 		process: &process[acpFrame]{input: json.NewEncoder(&out)},
 	}
 	prompted := false
-	a.options.Approve = func(Permission) bool {
+	a.options.Host = testHost{approve: func(Permission) bool {
 		prompted = true
 		return false
-	}
+	}}
 	params := json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"relay_abc/list_models"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
 	if err := a.answerRequest(acpFrame{ID: json.RawMessage(`"p1"`), Method: "session/request_permission", Params: params}); err != nil {
 		t.Fatal(err)
@@ -440,7 +442,7 @@ func TestAgyModes(t *testing.T) {
 
 	var out strings.Builder
 	asked := false
-	a := &Agy{id: "s", process: &process[acpFrame]{input: json.NewEncoder(&out)}, options: Options{Mode: ModeYolo, Approve: func(Permission) bool { asked = true; return false }}}
+	a := &Agy{id: "s", process: &process[acpFrame]{input: json.NewEncoder(&out)}, options: Options{Mode: ModeYolo, Host: testHost{approve: func(Permission) bool { asked = true; return false }}}}
 	params := json.RawMessage(`{"sessionId":"s","toolCall":{},"options":[{"optionId":"forever","kind":"allow_always"},{"optionId":"no","kind":"reject_once"}]}`)
 	if err := a.answerRequest(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params}); err != nil || !asked || !strings.Contains(out.String(), `"optionId":"no"`) {
 		t.Fatalf("permanent approval = %s, asked = %t, %v", out.String(), asked, err)
@@ -463,7 +465,7 @@ func TestAgyLiveModeSwitching(t *testing.T) {
 		agy, err := start("live-mode", Options{
 			Mode:   ModeAsk,
 			Secret: "sensitive",
-			Activity: func(e ActivityEvent) {
+			Host: testHost{activity: func(e ActivityEvent) {
 				activities = append(activities, e)
 				if !e.Done {
 					select {
@@ -471,7 +473,7 @@ func TestAgyLiveModeSwitching(t *testing.T) {
 					default:
 					}
 				}
-			},
+			}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -535,14 +537,14 @@ func TestAgyLiveModeSwitching(t *testing.T) {
 		started := make(chan struct{}, 1)
 		agy, err := start("live-mode-reject", Options{
 			Mode: ModeAsk,
-			Activity: func(e ActivityEvent) {
+			Host: testHost{activity: func(e ActivityEvent) {
 				if !e.Done {
 					select {
 					case started <- struct{}{}:
 					default:
 					}
 				}
-			},
+			}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -574,22 +576,22 @@ func TestAgySkillsDiscovery(t *testing.T) {
 		}
 	}
 
-	models, skills, err := agyModels(t.Context(), command("commands"), 1500*time.Millisecond)
+	models, err := agyModels(t.Context(), command("commands"), 1500*time.Millisecond)
 	wantSkills := []Skill{
 		{Name: "build", Description: "Build app"},
 		{Name: "plan", Description: "Plan task"},
 	}
-	if err != nil || !reflect.DeepEqual(models, []string{"default", "chosen"}) || !reflect.DeepEqual(skills, wantSkills) {
-		t.Fatalf("models = %v, skills = %+v, err = %v", models, skills, err)
+	if err != nil || !reflect.DeepEqual(models.IDs, []string{"default", "chosen"}) || !reflect.DeepEqual(models.Skills, wantSkills) {
+		t.Fatalf("models = %+v, err = %v", models, err)
 	}
-	if len(skills) > 0 {
-		skills[0].Name = "mutated"
+	if len(models.Skills) > 0 {
+		models.Skills[0].Name = "mutated"
 	}
 
 	start := time.Now()
-	models, skills, err = agyModels(t.Context(), command("no-commands"), 80*time.Millisecond)
-	if err != nil || !reflect.DeepEqual(models, []string{"default", "chosen"}) || len(skills) != 0 || time.Since(start) > 2*time.Second {
-		t.Fatalf("no-commands models = %v, skills = %+v, err = %v, elapsed = %s", models, skills, err, time.Since(start))
+	models, err = agyModels(t.Context(), command("no-commands"), 80*time.Millisecond)
+	if err != nil || !reflect.DeepEqual(models.IDs, []string{"default", "chosen"}) || len(models.Skills) != 0 || time.Since(start) > 2*time.Second {
+		t.Fatalf("no-commands models = %+v, err = %v, elapsed = %s", models, err, time.Since(start))
 	}
 }
 
@@ -623,11 +625,11 @@ func TestAgyMalformedPermissionAndCloseWaits(t *testing.T) {
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		agy := start("close-waits-permission", Options{
-			Approve: func(Permission) bool {
+			Host: testHost{approve: func(Permission) bool {
 				close(entered)
 				<-release
 				return false
-			},
+			}},
 		})
 		turnDone := make(chan error, 1)
 		go func() {
@@ -749,7 +751,7 @@ func TestAgyReadOnly(t *testing.T) {
 
 	for _, kind := range []string{"edit", "delete", "move"} {
 		var out strings.Builder
-		a := &Agy{id: "s", process: &process[acpFrame]{input: json.NewEncoder(&out)}, options: Options{Mode: ModeYolo, ReadOnly: true, Approve: func(Permission) bool { return true }}}
+		a := &Agy{id: "s", process: &process[acpFrame]{input: json.NewEncoder(&out)}, options: Options{Mode: ModeYolo, ReadOnly: true, Host: testHost{approve: func(Permission) bool { return true }}}}
 		params := json.RawMessage(`{"sessionId":"s","toolCall":{"kind":"` + kind + `"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
 		if err := a.answerRequest(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params}); err != nil || !strings.Contains(out.String(), `"optionId":"no"`) {
 			t.Fatalf("%s reply = %s, %v", kind, out.String(), err)
@@ -759,7 +761,7 @@ func TestAgyReadOnly(t *testing.T) {
 	for _, kind := range []string{"execute", "other"} {
 		var out strings.Builder
 		asked := 0
-		a := &Agy{id: "s", process: &process[acpFrame]{input: json.NewEncoder(&out)}, options: Options{Mode: ModeYolo, ReadOnly: true, Approve: func(Permission) bool { asked++; return false }}}
+		a := &Agy{id: "s", process: &process[acpFrame]{input: json.NewEncoder(&out)}, options: Options{Mode: ModeYolo, ReadOnly: true, Host: testHost{approve: func(Permission) bool { asked++; return false }}}}
 		params := json.RawMessage(`{"sessionId":"s","toolCall":{"kind":"` + kind + `"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
 		if err := a.answerRequest(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params}); err != nil || asked != 1 || !strings.Contains(out.String(), `"optionId":"no"`) {
 			t.Fatalf("%s reply = %s, asked = %d, %v", kind, out.String(), asked, err)

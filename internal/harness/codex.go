@@ -20,6 +20,22 @@ var codexPolicies = map[Mode]struct{ approval, reviewer, sandbox, applied string
 	ModeYolo: {"never", "user", "danger-full-access", "dangerFullAccess"},
 }
 
+type codexProvider struct{}
+
+func (codexProvider) Name() string { return "codex" }
+
+func (codexProvider) Open(ctx context.Context, options Options, model, resume string) (Agent, error) {
+	return openCodex(ctx, exec.CommandContext, options, model, resume)
+}
+
+func (codexProvider) Discover(ctx context.Context) (Models, error) {
+	return codexModels(ctx, exec.CommandContext)
+}
+
+func (codexProvider) Usage(ctx context.Context) ProviderUsage {
+	return codexUsage(ctx, exec.CommandContext)
+}
+
 type Codex struct {
 	*process[codexMessage]
 	options  Options
@@ -53,10 +69,6 @@ type codexTurn struct {
 	} `json:"error"`
 }
 
-func OpenCodex(ctx context.Context, options Options, model, resume string) (*Codex, error) {
-	return openCodex(ctx, exec.CommandContext, options, model, resume)
-}
-
 func openCodex(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options, model, resume string) (*Codex, error) {
 	c, err := startCodex(ctx, command, options)
 	if err != nil {
@@ -74,7 +86,7 @@ func startCodex(ctx context.Context, command func(context.Context, string, ...st
 	if err != nil {
 		return nil, err
 	}
-	c := &Codex{process: p, options: options, progress: tracker{report: options.Progress, activity: options.Activity, secret: options.Secret}}
+	c := &Codex{process: p, options: options, progress: tracker{options: options}}
 	if err := c.initialize(ctx); err != nil {
 		c.Close()
 		if strings.Contains(p.stderr.String(), "failed to initialize sqlite state runtime") {
@@ -186,26 +198,19 @@ func (c *Codex) SetMode(context.Context, Mode) error {
 	return ErrLiveModeUnsupported
 }
 
-func CodexModels(ctx context.Context) ([]string, error) {
-	models, _, err := codexModels(ctx, exec.CommandContext)
-	return models, err
-}
+func (c *Codex) Skills() []Skill { return nil }
 
-func codexDiscover(ctx context.Context) ([]string, []Skill, error) {
-	return codexModels(ctx, exec.CommandContext)
-}
-
-func codexModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) ([]string, []Skill, error) {
+func codexModels(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) (Models, error) {
 	c, err := startCodex(ctx, command, Options{})
 	if err != nil {
-		return nil, nil, err
+		return Models{}, err
 	}
 	defer c.Close()
 
 	params := map[string]any{"includeHidden": false}
 	seen := make(map[string]bool)
 	cursors := make(map[string]bool)
-	var models []string
+	var models Models
 	for {
 		var page struct {
 			Data []struct {
@@ -217,7 +222,7 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 			NextCursor string `json:"nextCursor"`
 		}
 		if err := c.call(ctx, "model/list", params, &page); err != nil {
-			return nil, nil, err
+			return Models{}, err
 		}
 		for _, entry := range page.Data {
 			if entry.Hidden || (len(entry.InputModalities) > 0 && !slices.Contains(entry.InputModalities, "text")) {
@@ -228,7 +233,7 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 				model = entry.ID
 			}
 			if model != "" && !seen[model] {
-				models = append(models, model)
+				models.IDs = append(models.IDs, model)
 				seen[model] = true
 			}
 		}
@@ -236,12 +241,11 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 			break
 		}
 		if cursors[page.NextCursor] {
-			return nil, nil, errors.New("Codex repeated a model list cursor")
+			return Models{}, errors.New("Codex repeated a model list cursor")
 		}
 		cursors[page.NextCursor] = true
 		params["cursor"] = page.NextCursor
 	}
-	var skills []Skill
 	if cwd, err := os.Getwd(); err == nil {
 		var res struct {
 			Data []struct {
@@ -265,16 +269,16 @@ func codexModels(ctx context.Context, command func(context.Context, string, ...s
 						continue
 					}
 					seenSkill[name] = true
-					skills = append(skills, Skill{
+					models.Skills = append(models.Skills, Skill{
 						Name:        name,
 						Description: cmp.Or(cleanSkillText(s.ShortDescription), cleanSkillText(s.Description)),
 					})
 				}
 			}
-			slices.SortFunc(skills, func(a, b Skill) int { return cmp.Compare(a.Name, b.Name) })
+			slices.SortFunc(models.Skills, func(a, b Skill) int { return cmp.Compare(a.Name, b.Name) })
 		}
 	}
-	return models, skills, nil
+	return models, nil
 }
 
 type codexRateWindow struct {
@@ -314,10 +318,6 @@ func (r codexRateLimit) windows() []UsageWindow {
 		})
 	}
 	return out
-}
-
-func codexUsageProbe(ctx context.Context) ProviderUsage {
-	return codexUsage(ctx, exec.CommandContext)
 }
 
 func codexUsage(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd) ProviderUsage {
@@ -650,8 +650,8 @@ func (c *Codex) answerRequest(message codexMessage) error {
 		}
 		var answers map[string][]string
 		ok := false
-		if len(questions) > 0 && c.options.Ask != nil {
-			answers, ok = c.options.Ask(questions)
+		if len(questions) > 0 {
+			answers, ok = c.options.host().Ask(questions)
 		}
 		if !ok {
 			reply["error"] = codexRPCError{Code: -32800, Message: "The user cancelled the request"}
@@ -684,9 +684,7 @@ func (c *Codex) answerRequest(message codexMessage) error {
 			reply["result"] = result
 			break
 		}
-		if c.options.Notify != nil {
-			c.options.Notify(c.redact(fmt.Sprintf("Codex MCP server %s requested input that Relay cannot collect: %s", request.ServerName, request.Message)))
-		}
+		c.options.host().Notify(c.redact(fmt.Sprintf("Codex MCP server %s requested input that Relay cannot collect: %s", request.ServerName, request.Message)))
 		reply["result"] = map[string]any{"action": "cancel", "content": nil, "_meta": nil}
 	default:
 		reply["error"] = codexRPCError{Code: -32601, Message: "Unsupported Codex server request"}

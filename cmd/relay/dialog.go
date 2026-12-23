@@ -152,7 +152,7 @@ func dialog(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
 		return err
 	}
 	defer stop()
-	a.options = harness.Options{Mode: a.options.Mode, Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, GrantRoot: projectRoot(ctx), Approve: a.approve, Ask: a.questions, Notify: a.system, Progress: a.progress, Activity: a.activity}
+	a.options = harness.Options{Mode: a.options.Mode, Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, GrantRoot: projectRoot(ctx), Host: orchestratorHost{&a}}
 	a.openSession(ctx)
 	defer func() {
 		if a.agent != nil {
@@ -483,10 +483,8 @@ func (a *app) activeSkills() []harness.Skill {
 	agent := a.agent
 	a.stateMu.Unlock()
 	skills := a.skills[harnessName]
-	if len(skills) == 0 {
-		if live, ok := agent.(interface{ Skills() []harness.Skill }); ok && live != nil {
-			skills = live.Skills()
-		}
+	if len(skills) == 0 && agent != nil {
+		skills = agent.Skills()
 	}
 	return skills
 }
@@ -617,20 +615,18 @@ func (a *app) working(agent string) {
 	a.ui.SetWork(w)
 }
 
-func (a *app) progress(tool string) { a.progressFor("")(tool) }
+func (a *app) progress(tool string) { a.progressFor("", tool) }
 
-func (a *app) progressFor(jobID string) func(string) {
-	return func(tool string) {
-		a.workMu.Lock()
-		if a.work.Cancel == nil || tool == "" && a.work.Workers > 1 && a.toolJob != jobID {
-			a.workMu.Unlock()
-			return
-		}
-		a.work.Tool, a.toolJob = tool, jobID
-		w := a.work
+func (a *app) progressFor(jobID, tool string) {
+	a.workMu.Lock()
+	if a.work.Cancel == nil || tool == "" && a.work.Workers > 1 && a.toolJob != jobID {
 		a.workMu.Unlock()
-		a.ui.SetWork(w)
+		return
 	}
+	a.work.Tool, a.toolJob = tool, jobID
+	w := a.work
+	a.workMu.Unlock()
+	a.ui.SetWork(w)
 }
 
 func (a *app) showWorkers() {
@@ -666,36 +662,34 @@ func (a *app) activity(ev harness.ActivityEvent) {
 	}
 }
 
-func (a *app) activityFor(jobID string) func(harness.ActivityEvent) {
-	return func(ev harness.ActivityEvent) {
-		if ev.ID == "" && ev.Label == "" {
-			return
-		}
-		a.stateMu.Lock()
-		if a.jobActivity == nil {
-			a.jobActivity = map[string][]tui.JobActivity{}
-		}
-		list := a.jobActivity[jobID]
-		updated := false
-		if ev.ID != "" {
-			for i := range list {
-				if !list[i].Done && list[i].ID == ev.ID {
-					list[i].Done = ev.Done
-					if ev.Label != "" {
-						list[i].Label = ev.Label
-					}
-					a.jobActivity[jobID] = list
-					updated = true
-					break
+func (a *app) activityFor(jobID string, ev harness.ActivityEvent) {
+	if ev.ID == "" && ev.Label == "" {
+		return
+	}
+	a.stateMu.Lock()
+	if a.jobActivity == nil {
+		a.jobActivity = map[string][]tui.JobActivity{}
+	}
+	list := a.jobActivity[jobID]
+	updated := false
+	if ev.ID != "" {
+		for i := range list {
+			if !list[i].Done && list[i].ID == ev.ID {
+				list[i].Done = ev.Done
+				if ev.Label != "" {
+					list[i].Label = ev.Label
 				}
+				a.jobActivity[jobID] = list
+				updated = true
+				break
 			}
 		}
-		if !updated && ev.Label != "" {
-			a.jobActivity[jobID] = append(list, tui.JobActivity{ID: ev.ID, Label: ev.Label, Done: ev.Done})
-		}
-		a.stateMu.Unlock()
-		a.publishJobs()
 	}
+	if !updated && ev.Label != "" {
+		a.jobActivity[jobID] = append(list, tui.JobActivity{ID: ev.ID, Label: ev.Label, Done: ev.Done})
+	}
+	a.stateMu.Unlock()
+	a.publishJobs()
 }
 
 func isActiveJob(state session.JobState) bool {
@@ -845,10 +839,10 @@ func (a *app) cycleMode(ctx context.Context) {
 }
 
 func setAgentMode(ctx context.Context, agent harness.Agent, mode harness.Mode) error {
-	if setter, ok := agent.(harness.ModeSetter); ok {
-		return setter.SetMode(ctx, mode)
+	if agent == nil {
+		return harness.ErrLiveModeUnsupported
 	}
-	return harness.ErrLiveModeUnsupported
+	return agent.SetMode(ctx, mode)
 }
 
 func (a *app) setPendingMode(mode harness.Mode) {
@@ -1317,11 +1311,8 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 	if open == nil {
 		open = harness.Options.Open
 	}
-	approve := a.approveFor(job.ID, title, root, readOnly)
-	if tree != nil {
-		approve = resolvePaths(workDir, approve)
-	}
-	options := harness.Options{Mode: mode, WorkDir: workDir, GrantRoot: root, ReadOnly: readOnly, Approve: approve, Ask: a.questionsFor(job.ID, title), Notify: a.system, Progress: a.progressFor(job.ID), Activity: a.activityFor(job.ID)}
+	host := jobHost{a: a, jobID: job.ID, title: title, root: root, workDir: workDir, readOnly: readOnly}
+	options := harness.Options{Mode: mode, WorkDir: workDir, GrantRoot: root, ReadOnly: readOnly, Host: host}
 	err := a.opening(ctx, func(ctx context.Context) error {
 		agent, err := open(options, ctx, job.Harness, job.Model, job.Native)
 		if err == nil {

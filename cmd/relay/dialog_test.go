@@ -104,10 +104,14 @@ func (f *fakeAgent) Turn(ctx context.Context, input string) (string, error) {
 	}
 	return f.turn(input)
 }
-func (f *fakeAgent) Model() string { return f.model }
-func (f *fakeAgent) ID() string    { return f.id }
-func (f *fakeAgent) Alive() bool   { return !f.dead }
-func (f *fakeAgent) Close()        { f.dead = true }
+func (f *fakeAgent) SetMode(context.Context, harness.Mode) error {
+	return harness.ErrLiveModeUnsupported
+}
+func (f *fakeAgent) Skills() []harness.Skill { return nil }
+func (f *fakeAgent) Model() string           { return f.model }
+func (f *fakeAgent) ID() string              { return f.id }
+func (f *fakeAgent) Alive() bool             { return !f.dead }
+func (f *fakeAgent) Close()                  { f.dead = true }
 
 func captureUI(out *strings.Builder) tui.UI {
 	return tui.UI{Emit: func(e tui.Entry) {
@@ -1119,7 +1123,7 @@ func TestSessionGrantsAndDenials(t *testing.T) {
 	reply = "n"
 	a.subagent = func(options harness.Options, _ context.Context, _, _, _ string) (harness.Agent, error) {
 		return &fakeAgent{id: "worker", model: "m", turn: func(string) (string, error) {
-			options.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
+			options.Host.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
 			return "done", nil
 		}}, nil
 	}
@@ -1576,9 +1580,9 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 	}
 	a.subagent = func(options harness.Options, _ context.Context, _, _, _ string) (harness.Agent, error) {
 		return &fakeAgent{id: "w1", model: "m", turn: func(string) (string, error) {
-			options.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: false})
-			options.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: true})
-			options.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
+			options.Host.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: false})
+			options.Host.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: true})
+			options.Host.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
 			return "done", nil
 		}}, nil
 	}
@@ -1723,7 +1727,7 @@ func TestSkillCommandListingFilteringAndPassthrough(t *testing.T) {
 
 func TestLiveActivityRepeatedIDAppendsNewJobRow(t *testing.T) {
 	a := &app{ui: tui.UI{}}
-	report := a.activityFor("j1")
+	report := func(ev harness.ActivityEvent) { a.activityFor("j1", ev) }
 	report(harness.ActivityEvent{ID: "t1", Label: "first call", Done: false})
 	report(harness.ActivityEvent{ID: "t1", Label: "first call", Done: true})
 	report(harness.ActivityEvent{ID: "t1", Label: "second call", Done: false})

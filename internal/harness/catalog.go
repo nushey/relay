@@ -14,13 +14,48 @@ import (
 	"time"
 )
 
+type Provider interface {
+	Name() string
+	Open(ctx context.Context, options Options, model, resume string) (Agent, error)
+	Discover(context.Context) (Models, error)
+	Usage(context.Context) ProviderUsage
+}
+
+type Models struct {
+	IDs     []string
+	Aliases []string
+	Skills  []Skill
+}
+
 type Agent interface {
 	Turn(context.Context, string) (string, error)
+	SetMode(context.Context, Mode) error
+	Skills() []Skill
 	Model() string
 	ID() string
 	Alive() bool
 	Close()
 }
+
+type Host interface {
+	Approve(Permission) bool
+	Ask([]Question) (map[string][]string, bool)
+	Notify(string)
+	Progress(string)
+	Activity(ActivityEvent)
+}
+
+type noHost struct{}
+
+func (noHost) Approve(Permission) bool { return false }
+
+func (noHost) Ask([]Question) (map[string][]string, bool) { return nil, false }
+
+func (noHost) Notify(string) {}
+
+func (noHost) Progress(string) {}
+
+func (noHost) Activity(ActivityEvent) {}
 
 type ErrorKind string
 
@@ -39,10 +74,6 @@ var (
 	ErrModeRejected        = errors.New("mode rejected")
 	ErrLiveModeUnsupported = errors.New("live mode switching unsupported")
 )
-
-type ModeSetter interface {
-	SetMode(context.Context, Mode) error
-}
 
 type Error struct {
 	Harness string
@@ -142,9 +173,16 @@ func grantDir(root, dir string) string {
 	return filepath.ToSlash(relative)
 }
 
+func (o Options) host() Host {
+	if o.Host == nil {
+		return noHost{}
+	}
+	return o.Host
+}
+
 func (o Options) approve(p Permission) bool {
 	p.Action, p.Detail = redact(p.Action, o.Secret), redact(p.Detail, o.Secret)
-	return o.Approve != nil && o.Approve(p)
+	return o.host().Approve(p)
 }
 
 type Mode string
@@ -191,100 +229,51 @@ type Options struct {
 	Executable, Endpoint, Secret string
 	WorkDir, GrantRoot           string
 	ReadOnly                     bool
-	Approve                      func(Permission) bool
-	Ask                          func([]Question) (map[string][]string, bool)
-	Notify                       func(string)
-	Progress                     func(string)
-	Activity                     func(ActivityEvent)
+	Host                         Host
 }
 
 type tracker struct {
-	report   func(string)
-	activity func(ActivityEvent)
-	secret   string
-	id       string
-	labels   map[string]string
+	options Options
+	id      string
+	labels  map[string]string
 }
 
 func (t *tracker) start(id, label string) {
-	if t.report == nil && t.activity == nil {
-		return
+	clean := redact(strings.Join(strings.Fields(label), " "), t.options.Secret)
+	t.id = id
+	t.options.host().Progress(clean)
+	if t.labels == nil {
+		t.labels = make(map[string]string)
 	}
-	clean := redact(strings.Join(strings.Fields(label), " "), t.secret)
-	if t.report != nil {
-		t.id = id
-		t.report(clean)
-	}
-	if t.activity != nil {
-		if t.labels == nil {
-			t.labels = make(map[string]string)
-		}
-		t.labels[id] = clean
-		t.activity(ActivityEvent{ID: id, Label: clean, Done: false})
-	}
+	t.labels[id] = clean
+	t.options.host().Activity(ActivityEvent{ID: id, Label: clean, Done: false})
 }
 
 func (t *tracker) finish(id string) {
-	if t.report != nil && t.id != "" && t.id == id {
+	if t.id != "" && t.id == id {
 		t.id = ""
-		t.report("")
+		t.options.host().Progress("")
 	}
-	if t.activity != nil {
-		if label, ok := t.labels[id]; ok {
-			delete(t.labels, id)
-			t.activity(ActivityEvent{ID: id, Label: label, Done: true})
-		}
+	if label, ok := t.labels[id]; ok {
+		delete(t.labels, id)
+		t.options.host().Activity(ActivityEvent{ID: id, Label: label, Done: true})
 	}
 }
 
-type discovery func(context.Context) (models, aliases []string, skills []Skill, err error)
-
-type provider struct {
-	name     string
-	open     func(context.Context, Options, string, string) (Agent, error)
-	discover discovery
-	usage    func(context.Context) ProviderUsage
-}
-
-var providers = []provider{
-	{
-		name: "codex",
-		open: func(ctx context.Context, o Options, model, resume string) (Agent, error) {
-			return OpenCodex(ctx, o, model, resume)
-		},
-		discover: withoutAliases(codexDiscover),
-		usage:    codexUsageProbe,
-	},
-	{
-		name: "claude",
-		open: func(ctx context.Context, o Options, model, resume string) (Agent, error) {
-			return StartClaude(ctx, o, model, resume)
-		},
-		discover: claudeDiscover,
-		usage:    claudeUsageProbe,
-	},
-	{
-		name: "agy",
-		open: func(ctx context.Context, o Options, model, resume string) (Agent, error) {
-			return StartAgy(ctx, o, model, resume)
-		},
-		discover: withoutAliases(agyDiscover),
-		usage:    agyUsageProbe,
-	},
-}
+var providers = []Provider{codexProvider{}, claudeProvider{}, agyProvider{}}
 
 func DefaultOrder() []string {
 	order := make([]string, len(providers))
 	for i, p := range providers {
-		order[i] = p.name
+		order[i] = p.Name()
 	}
 	return order
 }
 
 func (o Options) Open(ctx context.Context, name, model, resume string) (Agent, error) {
 	for _, p := range providers {
-		if p.name == name {
-			return p.open(ctx, o, model, resume)
+		if p.Name() == name {
+			return p.Open(ctx, o, model, resume)
 		}
 	}
 	return nil, fmt.Errorf("unknown CLI: %s", name)
@@ -294,19 +283,7 @@ func DiscoverAll(ctx context.Context) Discovery {
 	return discoverAll(ctx, providers)
 }
 
-func Discover(ctx context.Context) (models, aliases map[string][]string, unavailable map[string]string) {
-	d := DiscoverAll(ctx)
-	return d.Models, d.Aliases, d.Unavailable
-}
-
-func withoutAliases(probe func(context.Context) ([]string, []Skill, error)) discovery {
-	return func(ctx context.Context) ([]string, []string, []Skill, error) {
-		models, skills, err := probe(ctx)
-		return models, nil, skills, err
-	}
-}
-
-func discoverAll(ctx context.Context, list []provider) Discovery {
+func discoverAll(ctx context.Context, list []Provider) Discovery {
 	d := Discovery{
 		Models:      map[string][]string{},
 		Aliases:     map[string][]string{},
@@ -319,17 +296,18 @@ func discoverAll(ctx context.Context, list []provider) Discovery {
 	var probes sync.WaitGroup
 	for _, p := range list {
 		probes.Go(func() {
-			ids, short, skills, err := p.discover(ctx)
+			models, err := p.Discover(ctx)
+			name := p.Name()
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				d.Unavailable[p.name] = err.Error()
-			} else if len(ids) == 0 {
-				d.Unavailable[p.name] = "no models available"
+				d.Unavailable[name] = err.Error()
+			} else if len(models.IDs) == 0 {
+				d.Unavailable[name] = "no models available"
 			} else {
-				d.Models[p.name], d.Aliases[p.name] = ids, short
-				if len(skills) > 0 {
-					d.Skills[p.name] = skills
+				d.Models[name], d.Aliases[name] = models.IDs, models.Aliases
+				if len(models.Skills) > 0 {
+					d.Skills[name] = models.Skills
 				}
 			}
 		})

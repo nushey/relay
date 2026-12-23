@@ -32,13 +32,13 @@ func UsageAll(ctx context.Context, names []string) []ProviderUsage {
 	return usageAll(ctx, providers, names)
 }
 
-func usageAll(ctx context.Context, list []provider, names []string) []ProviderUsage {
+func usageAll(ctx context.Context, list []Provider, names []string) []ProviderUsage {
 	if len(names) == 0 {
 		return nil
 	}
-	selected := make([]provider, 0, len(list))
+	selected := make([]Provider, 0, len(list))
 	for _, p := range list {
-		if p.usage != nil && slices.Contains(names, p.name) {
+		if slices.Contains(names, p.Name()) {
 			selected = append(selected, p)
 		}
 	}
@@ -52,8 +52,8 @@ func usageAll(ctx context.Context, list []provider, names []string) []ProviderUs
 	var wg sync.WaitGroup
 	for i, p := range selected {
 		wg.Go(func() {
-			u := p.usage(ctx)
-			u.Provider = p.name
+			u := p.Usage(ctx)
+			u.Provider = p.Name()
 			results[i] = u
 		})
 	}

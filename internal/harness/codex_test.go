@@ -29,8 +29,10 @@ func TestCodexAppServer(t *testing.T) {
 		var progress []string
 		var activities []ActivityEvent
 		c, err := startCodexTest(t, "early", Options{
-			Progress: func(tool string) { progress = append(progress, tool) },
-			Activity: func(e ActivityEvent) { activities = append(activities, e) },
+			Host: testHost{
+				progress: func(tool string) { progress = append(progress, tool) },
+				activity: func(e ActivityEvent) { activities = append(activities, e) },
+			},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -56,10 +58,10 @@ func TestCodexAppServer(t *testing.T) {
 	})
 	t.Run("continues the same thread after approval", func(t *testing.T) {
 		var approval string
-		c, err := startCodexTest(t, "chatgpt", Options{Approve: func(request Permission) bool {
+		c, err := startCodexTest(t, "chatgpt", Options{Host: testHost{approve: func(request Permission) bool {
 			approval = request.Action + ": " + request.Detail
 			return false
-		}})
+		}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,28 +116,28 @@ func TestCodexAppServer(t *testing.T) {
 		command, _ := codexTestCommand(t, "models")
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		models, skills, err := codexModels(ctx, command)
-		if err != nil || !reflect.DeepEqual(models, []string{"model-one", "model-two"}) || len(skills) != 0 {
-			t.Fatalf("models = %v, skills = %+v, %v", models, skills, err)
+		models, err := codexModels(ctx, command)
+		if err != nil || !reflect.DeepEqual(models.IDs, []string{"model-one", "model-two"}) || len(models.Skills) != 0 {
+			t.Fatalf("models = %+v, %v", models, err)
 		}
 	})
 	t.Run("discovers enabled skills alongside models and ignores skills/list error", func(t *testing.T) {
 		command, _ := codexTestCommand(t, "models-skills")
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		models, skills, err := codexModels(ctx, command)
+		models, err := codexModels(ctx, command)
 		wantSkills := []Skill{
 			{Name: "alpha", Description: "Short alpha"},
 			{Name: "beta", Description: "Long beta"},
 		}
-		if err != nil || !reflect.DeepEqual(models, []string{"model-one", "model-two"}) || !reflect.DeepEqual(skills, wantSkills) {
-			t.Fatalf("models = %v, skills = %+v, %v", models, skills, err)
+		if err != nil || !reflect.DeepEqual(models.IDs, []string{"model-one", "model-two"}) || !reflect.DeepEqual(models.Skills, wantSkills) {
+			t.Fatalf("models = %+v, %v", models, err)
 		}
 
 		errCmd, _ := codexTestCommand(t, "models-skills-error")
-		models, skills, err = codexModels(ctx, errCmd)
-		if err != nil || !reflect.DeepEqual(models, []string{"model-one", "model-two"}) || len(skills) != 0 {
-			t.Fatalf("models-skills-error: models = %v, skills = %+v, %v", models, skills, err)
+		models, err = codexModels(ctx, errCmd)
+		if err != nil || !reflect.DeepEqual(models.IDs, []string{"model-one", "model-two"}) || len(models.Skills) != 0 {
+			t.Fatalf("models-skills-error: models = %+v, %v", models, err)
 		}
 	})
 	t.Run("resumes a native thread with the session MCP", func(t *testing.T) {
@@ -188,21 +190,23 @@ func TestCodexAppServer(t *testing.T) {
 		var asked [][]Question
 		var notices, approvals []string
 		options := Options{
-			Approve: func(request Permission) bool {
-				approvals = append(approvals, request.Detail)
-				return false
+			Host: testHost{
+				approve: func(request Permission) bool {
+					approvals = append(approvals, request.Detail)
+					return false
+				},
+				ask: func(questions []Question) (map[string][]string, bool) {
+					if c.ID() != "thread-1" {
+						t.Errorf("ID during turn = %q", c.ID())
+					}
+					asked = append(asked, questions)
+					if len(asked) == 2 {
+						return nil, false
+					}
+					return map[string][]string{"scope": {"Narrow"}, "token": {"typed [redacted]"}}, true
+				},
+				notify: func(message string) { notices = append(notices, message) },
 			},
-			Ask: func(questions []Question) (map[string][]string, bool) {
-				if c.ID() != "thread-1" {
-					t.Errorf("ID during turn = %q", c.ID())
-				}
-				asked = append(asked, questions)
-				if len(asked) == 2 {
-					return nil, false
-				}
-				return map[string][]string{"scope": {"Narrow"}, "token": {"typed [redacted]"}}, true
-			},
-			Notify: func(message string) { notices = append(notices, message) },
 		}
 		var err error
 		c, err = startCodexTest(t, "question", options)
@@ -609,7 +613,7 @@ func TestCodexRequestsAreReadable(t *testing.T) {
 	} {
 		var out strings.Builder
 		var asked Permission
-		c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}, options: Options{Approve: func(p Permission) bool { asked = p; return allow }}}
+		c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}, options: Options{Host: testHost{approve: func(p Permission) bool { asked = p; return allow }}}}
 		err := c.answerRequest(codexMessage{ID: json.RawMessage(`1`), Method: "mcpServer/elicitation/request", Params: json.RawMessage(`{"serverName":"relay_x","message":"Allow?","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"delegate","tool_params":{"task":"x"}}}`)})
 		if err != nil || out.String() != want+"\n" || asked.Action != "use the tool relay_x/delegate" || !strings.Contains(asked.Detail, `"task": "x"`) || asked.Grant != "" {
 			t.Fatalf("reply = %s, permission = %+v, %v", out.String(), asked, err)
@@ -692,17 +696,17 @@ func TestUsageAll(t *testing.T) {
 	}
 	release := make(chan struct{})
 	started := make(chan string, 2)
-	list := []provider{
-		{name: "codex", usage: func(context.Context) ProviderUsage {
+	list := []Provider{
+		fakeProvider{name: "codex", usage: func(context.Context) ProviderUsage {
 			started <- "codex"
 			<-release
 			return ProviderUsage{Plan: "pro"}
 		}},
-		{name: "claude", usage: func(context.Context) ProviderUsage {
+		fakeProvider{name: "claude", usage: func(context.Context) ProviderUsage {
 			t.Error("claude should not be queried")
 			return ProviderUsage{}
 		}},
-		{name: "agy", usage: func(context.Context) ProviderUsage {
+		fakeProvider{name: "agy", usage: func(context.Context) ProviderUsage {
 			started <- "agy"
 			<-release
 			return ProviderUsage{Err: "boom"}
@@ -745,10 +749,10 @@ func TestCodexReadOnly(t *testing.T) {
 
 	var out strings.Builder
 	var asked []Permission
-	c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}, options: Options{ReadOnly: true, GrantRoot: "/repo", Approve: func(p Permission) bool {
+	c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}, options: Options{ReadOnly: true, GrantRoot: "/repo", Host: testHost{approve: func(p Permission) bool {
 		asked = append(asked, p)
 		return true
-	}}}
+	}}}}
 	for _, request := range []struct{ method, params string }{
 		{"item/fileChange/requestApproval", `{"itemId":"e1"}`},
 		{"item/permissions/requestApproval", `{"permissions":{"fileSystem":{"write":["/repo"]}}}`},

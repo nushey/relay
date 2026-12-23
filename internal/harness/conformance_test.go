@@ -142,23 +142,25 @@ func TestAgentConformance(t *testing.T) {
 				var approved, leaked, sawRedacted bool
 				opts := Options{
 					Secret: adapter.secret,
-					Approve: func(p Permission) bool {
-						approved = true
-						if strings.Contains(p.Action, adapter.secret) || strings.Contains(p.Detail, adapter.secret) {
-							leaked = true
-						}
-						if strings.Contains(p.Action, "[redacted]") || strings.Contains(p.Detail, "[redacted]") {
-							sawRedacted = true
-						}
-						return adapter.name == "agy"
-					},
-					Progress: func(msg string) {
-						if strings.Contains(msg, adapter.secret) {
-							leaked = true
-						}
-						if strings.Contains(msg, "[redacted]") {
-							sawRedacted = true
-						}
+					Host: testHost{
+						approve: func(p Permission) bool {
+							approved = true
+							if strings.Contains(p.Action, adapter.secret) || strings.Contains(p.Detail, adapter.secret) {
+								leaked = true
+							}
+							if strings.Contains(p.Action, "[redacted]") || strings.Contains(p.Detail, "[redacted]") {
+								sawRedacted = true
+							}
+							return adapter.name == "agy"
+						},
+						progress: func(msg string) {
+							if strings.Contains(msg, adapter.secret) {
+								leaked = true
+							}
+							if strings.Contains(msg, "[redacted]") {
+								sawRedacted = true
+							}
+						},
 					},
 				}
 				agent, err := adapter.happy(t, opts)
@@ -167,9 +169,6 @@ func TestAgentConformance(t *testing.T) {
 				}
 				if !agent.Alive() {
 					t.Fatal("agent reported dead immediately after open")
-				}
-				if _, ok := agent.(ModeSetter); !ok {
-					t.Fatalf("%s does not implement ModeSetter", adapter.name)
 				}
 				if agent.ID() == "" {
 					t.Fatal("agent returned empty ID")
@@ -247,14 +246,14 @@ func TestAgentConformance(t *testing.T) {
 				var leaked, sawProgRedacted bool
 				agent, err := adapter.redactErr(t, Options{
 					Secret: adapter.secret,
-					Progress: func(msg string) {
+					Host: testHost{progress: func(msg string) {
 						if strings.Contains(msg, adapter.secret) {
 							leaked = true
 						}
 						if strings.Contains(msg, "[redacted]") {
 							sawProgRedacted = true
 						}
-					},
+					}},
 				})
 				if err != nil {
 					t.Fatal(err)
