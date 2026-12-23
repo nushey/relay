@@ -171,16 +171,18 @@ func TestPublishJobsShowsOnlyActiveSubsessions(t *testing.T) {
 }
 
 func TestProgressWithSeveralWorkers(t *testing.T) {
+	var seen []tui.Work
 	var a activity
+	a.ui = tui.UI{Work: func(w tui.Work) { seen = append(seen, w) }}
 	a.setWork(tui.Work{Agent: "Orchestrator", Cancel: func() {}})
 	a.setWorkers(2, "Subagent [2]")
 	a.progress("j1", "read a")
 	a.progress("j2", "")
-	if a.work.Tool != "read a" {
-		t.Fatalf("another worker cleared the tool: %+v", a.work)
+	if len(seen) != 3 || seen[2].Tool != "read a" || seen[2].Workers != 2 || seen[2].Agent != "Subagent [2]" {
+		t.Fatalf("published work = %+v", seen)
 	}
 	a.progress("j1", "")
-	if a.work.Tool != "" || a.work.Workers != 2 || a.agent() != "Subagent [2]" {
-		t.Fatalf("work = %+v", a.work)
+	if len(seen) != 4 || seen[3].Tool != "" || seen[3].Workers != 2 || seen[3].Agent != "Subagent [2]" {
+		t.Fatalf("published work = %+v", seen)
 	}
 }
