@@ -37,10 +37,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 	if !ok {
 		return nil
 	}
-	if !r.resume && !r.retry {
-		a.conversation.addGoal(text)
-	}
-	a.conversation.addEntry(session.Entry{Role: session.RoleUser, Text: text})
+	a.conversation.addInput(text, !r.resume && !r.retry)
 	baseHead, headErr := changes.Head(ctx)
 	if err := a.save(); err != nil {
 		return err

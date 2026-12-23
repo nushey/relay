@@ -170,9 +170,12 @@ func (c *conversation) observe() (name, model string, changed bool) {
 	return c.history.Harness, model, true
 }
 
-func (c *conversation) addGoal(goal string) {
+func (c *conversation) addInput(text string, goal bool) {
 	c.stateMu.Lock()
-	c.history.Goals = append(c.history.Goals, goal)
+	if goal {
+		c.history.Goals = append(c.history.Goals, text)
+	}
+	c.history.Entries = append(c.history.Entries, session.Entry{Role: session.RoleUser, Text: text})
 	c.stateMu.Unlock()
 }
 

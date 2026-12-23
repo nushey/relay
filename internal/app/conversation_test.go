@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,6 +52,34 @@ func TestSaveOverlappingReopenKeepsCLIAndNativeID(t *testing.T) {
 	}
 	if a.conversation.history.Harness != "alt" || a.conversation.history.NativeID != "alt-thread" {
 		t.Fatalf("history = %+v", a.conversation.history)
+	}
+}
+
+func TestGoalAndMessageAppearTogether(t *testing.T) {
+	var c conversation
+	done := make(chan struct{})
+	var writer sync.WaitGroup
+	writer.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				c.load(session.History{})
+				c.addInput("build", true)
+			}
+		}
+	})
+	defer writer.Wait()
+	defer close(done)
+	for changes, last := 0, 0; changes < 1000; {
+		h := c.snapshot()
+		if len(h.Goals) != len(h.Entries) {
+			t.Fatalf("goals = %q, entries = %+v", h.Goals, h.Entries)
+		}
+		if len(h.Entries) != last {
+			changes, last = changes+1, len(h.Entries)
+		}
 	}
 }
 
