@@ -10,6 +10,10 @@ import (
 )
 
 func (a *app) open(ctx context.Context, name, model, resume string) error {
+	return a.openOrchestrator(ctx, name, model, resume, true)
+}
+
+func (a *app) openOrchestrator(ctx context.Context, name, model, resume string, announce bool) error {
 	if a.coord == nil {
 		return errors.New("session not initialized")
 	}
@@ -39,15 +43,17 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	a.conversation.swap(agent, release, name, model, opts.Mode, resume == "")
-	requested := "default"
-	if model != "" {
-		requested = "requested " + model
+	if announce {
+		requested := "default"
+		if model != "" {
+			requested = "requested " + model
+		}
+		evidence := "unverified model"
+		if agent.Model() != "" {
+			evidence = "observed " + agent.Model()
+		}
+		a.system("Orchestrator · " + name + " · " + requested + " · " + evidence)
 	}
-	evidence := "unverified model"
-	if agent.Model() != "" {
-		evidence = "observed " + agent.Model()
-	}
-	a.system("Orchestrator · " + name + " · " + requested + " · " + evidence)
 	a.updateStatus()
 	a.publishSkills()
 	return nil

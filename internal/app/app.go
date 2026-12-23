@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
@@ -24,8 +25,10 @@ type app struct {
 	publishMu     sync.Mutex
 	options       harness.Options
 	defaultTarget string
+	loading       string
 	principal     func(context.Context, string, string, string) (harness.Agent, error)
 	subagent      func(context.Context, harness.Options, string, string, string) (harness.Agent, error)
+	discoverAll   func(context.Context) registry.Discovery
 	usage         func(context.Context, []string) []harness.ProviderUsage
 }
 

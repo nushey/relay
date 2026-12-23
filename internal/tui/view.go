@@ -52,7 +52,7 @@ func (m *model) View() tea.View {
 			screen = append(screen, "")
 		}
 	} else if len(m.entries) == 0 && space >= 3 {
-		screen = append(screen, renderEmpty(width, space)...)
+		screen = append(screen, renderEmpty(width, space, m.status.Loading)...)
 	} else {
 		rows := m.rows()
 		bottom := max(0, len(rows)-m.scroll)
@@ -178,23 +178,37 @@ func (m *model) statusBadge() (string, string) {
 	case m.work.Cancel != nil:
 		text := "◌ Working " + m.elapsed()
 		return text, styleOrchLabel.Render(text)
+	case m.status.Loading != "":
+		if len(m.entries) == 0 {
+			return "◌ Loading…", styleOrchLabel.Render("◌ Loading…")
+		}
+		text := "◌ " + m.status.Loading
+		return text, styleOrchLabel.Render(text)
 	default:
 		return "◌ Working…", styleOrchLabel.Render("◌ Working…")
 	}
 }
 
-func renderEmpty(width, space int) []string {
+func renderEmpty(width, space int, loading string) []string {
 	lines := make([]string, space)
 	mid := space / 2
-	mark := "⇄ Relay"
-	subtitle := "Multi-model chat · F2 model · /help commands"
+	mark := clip("⇄ Relay", max(1, width))
 	if space >= 4 && mid > 0 {
 		mid--
 	}
 	lines[mid] = centerStyled(mark, styleBrand.Render(mark), width)
 	if mid+1 < space {
-		clipped := clip(subtitle, max(1, width-2))
-		lines[mid+1] = centerStyled(clipped, styleDim.Render(clipped), width)
+		if loading != "" {
+			plain := clip("◌ "+loading, max(1, width-2))
+			styled := styleMuted.Render(plain)
+			if rest, ok := strings.CutPrefix(plain, "◌ "); ok {
+				styled = styleOrchLabel.Render("◌ ") + styleMuted.Render(rest)
+			}
+			lines[mid+1] = centerStyled(plain, styled, width)
+		} else {
+			clipped := clip("Multi-model chat · F2 model · /help commands", max(1, width-2))
+			lines[mid+1] = centerStyled(clipped, styleDim.Render(clipped), width)
+		}
 	}
 	return lines
 }

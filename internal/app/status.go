@@ -27,6 +27,10 @@ func (a *app) refreshBranch(ctx context.Context) {
 	a.statusMu.Unlock()
 }
 
+func (a *app) interactive() bool {
+	return a.ui.Status != nil
+}
+
 func (a *app) updateStatus() {
 	a.publishMu.Lock()
 	defer a.publishMu.Unlock()
@@ -38,12 +42,20 @@ func (a *app) updateStatus() {
 	a.statusMu.Lock()
 	defaultTarget := a.defaultTarget
 	branch := a.branch
+	loading := a.loading
 	a.statusMu.Unlock()
 	pending := ""
 	if pendingMode != "" && pendingMode != mode {
 		pending = string(pendingMode)
 	}
-	a.ui.SetStatus(tui.Status{Target: a.conversation.target(), DefaultTarget: defaultTarget, Repo: a.repo, Branch: branch, State: state, Mode: string(mode), PendingMode: pending})
+	a.ui.SetStatus(tui.Status{Target: a.conversation.target(), DefaultTarget: defaultTarget, Repo: a.repo, Branch: branch, State: state, Loading: loading, Mode: string(mode), PendingMode: pending})
+}
+
+func (a *app) setLoading(label string) {
+	a.statusMu.Lock()
+	a.loading = label
+	a.statusMu.Unlock()
+	a.updateStatus()
 }
 
 func (a *app) setDefaultTarget(target string) {

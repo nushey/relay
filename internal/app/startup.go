@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nushey/relay/internal/bridge"
 	"github.com/nushey/relay/internal/changes"
@@ -18,24 +19,85 @@ import (
 )
 
 func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui.UI) error {
+	if len(args) > 1 {
+		return errors.New("usage: relay [resume | CLI/model]")
+	}
+	resuming := len(args) == 1 && args[0] == "resume"
+	if !resuming {
+		ui.SetStatus(tui.Status{Loading: "Starting…"})
+	}
 	store, err := session.OpenStore(ctx)
 	if err != nil {
+		if !resuming {
+			ui.SetStatus(tui.Status{})
+		}
 		return err
 	}
 	release, err := store.Lock()
 	if err != nil {
+		if !resuming {
+			ui.SetStatus(tui.Status{})
+		}
 		return err
 	}
 	defer release()
 	a := newApp(store, ask, ui)
+	if !resuming {
+		a.loading = "Starting…"
+	}
+	return a.start(ctx, args)
+}
+
+func (a *app) start(ctx context.Context, args []string) error {
+	resuming := len(args) == 1 && args[0] == "resume"
+	defer func() {
+		a.statusMu.Lock()
+		active := a.loading != ""
+		a.statusMu.Unlock()
+		if active {
+			a.setLoading("")
+		}
+	}()
+	var flush func()
+	if !resuming && a.interactive() && a.ui.Emit != nil {
+		origEmit := a.ui.Emit
+		var deferMu sync.Mutex
+		var deferred []tui.Entry
+		buffering := true
+		flush = func() {
+			deferMu.Lock()
+			if !buffering {
+				deferMu.Unlock()
+				return
+			}
+			buffering = false
+			pending := deferred
+			deferred = nil
+			deferMu.Unlock()
+			for _, e := range pending {
+				origEmit(e)
+			}
+		}
+		a.ui.Emit = func(e tui.Entry) {
+			deferMu.Lock()
+			if buffering {
+				deferred = append(deferred, e)
+				deferMu.Unlock()
+				return
+			}
+			deferMu.Unlock()
+			origEmit(e)
+		}
+		defer flush()
+	}
+	if !resuming && a.loading == "" {
+		a.setLoading("Starting…")
+	}
 	a.repo, a.branch = repoName(ctx), changes.Branch(ctx)
 	a.modes.load()
 	a.updateStatus()
-	if len(args) > 1 {
-		return errors.New("usage: relay [resume | CLI/model]")
-	}
 	var requestedTarget string
-	if len(args) == 1 && args[0] == "resume" {
+	if resuming {
 		if resumed, err := a.resumeAtStartup(ctx); err != nil || !resumed {
 			return err
 		}
@@ -46,6 +108,7 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 		return err
 	}
 	a.resolveStartupTarget(requestedTarget)
+	a.setLoading("Starting session…")
 	path, err := os.Executable()
 	if err != nil {
 		return err
@@ -58,9 +121,14 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 	a.options = harness.Options{Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, GrantRoot: projectRoot(ctx), Host: orchestratorHost{a}}
 	a.openSession(ctx)
 	defer a.modes.close()
-	a.updateStatus()
+	if flush != nil {
+		flush()
+	}
+	a.setLoading("")
 	a.publishSkills()
-	a.system(help)
+	if !a.interactive() {
+		a.system(help)
+	}
 	a.announcePause()
 	a.ui.SetCycleMode(func() { a.modes.cycle(ctx) })
 	return a.converse(ctx)
@@ -92,13 +160,21 @@ func (a *app) resumeAtStartup(ctx context.Context) (bool, error) {
 }
 
 func (a *app) discover(ctx context.Context) (bool, error) {
-	a.system("Discovering sessions and models…")
-	discovery := registry.DiscoverAll(ctx)
+	a.setLoading("Discovering models…")
+	if !a.interactive() {
+		a.system("Discovering sessions and models…")
+	}
+	discover := a.discoverAll
+	if discover == nil {
+		discover = registry.DiscoverAll
+	}
+	discovery := discover(ctx)
 	a.skills = discovery.Skills
 	for _, name := range slices.Sorted(maps.Keys(discovery.Unavailable)) {
 		a.fail(name + " unavailable · " + discovery.Unavailable[name])
 	}
 	if len(discovery.Models) == 0 {
+		a.setLoading("")
 		if a.conversation.id() != "" {
 			a.prompter.ask(tui.Prompt{Kind: tui.Question, Text: "No CLI available. Press Enter to close history."})
 			return false, nil

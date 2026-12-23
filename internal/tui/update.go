@@ -99,6 +99,7 @@ func (m *model) setStatus(msg statusMsg) {
 		Repo:          safeText(msg.Repo),
 		Branch:        safeText(msg.Branch),
 		State:         safeText(msg.State),
+		Loading:       safeText(msg.Loading),
 		Mode:          safeText(msg.Mode),
 		PendingMode:   safeText(msg.PendingMode),
 	}

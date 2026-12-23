@@ -62,15 +62,21 @@ func TestNewAndClearResetSession(t *testing.T) {
 			var lastJobs []tui.JobView
 			var lastSkills []tui.Skill
 			var status tui.Status
+			var loadingStates []string
 			a.setUI(tui.UI{
 				Emit:   captureUI(&output).Emit,
 				Reset:  func() { cleared++ },
 				Jobs:   func(jobs []tui.JobView) { lastJobs = jobs },
 				Skills: func(skills []tui.Skill) { lastSkills = skills },
-				Status: func(s tui.Status) { status = s },
+				Status: func(s tui.Status) {
+					status = s
+					loadingStates = append(loadingStates, s.Loading)
+				},
 			})
 			var opened []string
+			var loadingDuringOpen string
 			a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
+				loadingDuringOpen = status.Loading
 				opened = append(opened, name+"/"+model+":"+resume)
 				return &harnesstest.Agent{NativeID: "fresh-thread", ModelName: model}, nil
 			}
@@ -103,6 +109,12 @@ func TestNewAndClearResetSession(t *testing.T) {
 			if !reflect.DeepEqual(lastSkills, []tui.Skill{{Name: "review", Description: "Review"}}) {
 				t.Fatalf("skills not preserved/published: %+v", lastSkills)
 			}
+			if output.Len() != 0 {
+				t.Fatalf("interactive %s emitted unexpected transcript entries: %q", cmd, output.String())
+			}
+			if loadingDuringOpen != "Starting session…" || len(loadingStates) < 2 || loadingStates[0] != "Starting session…" || loadingStates[len(loadingStates)-1] != "" {
+				t.Fatalf("loadingDuringOpen=%q transitions=%q", loadingDuringOpen, loadingStates)
+			}
 			saved, _, err := store.List()
 			if err != nil || len(saved) != 1 || saved[0].ID != prevID || len(saved[0].Entries) != 1 {
 				t.Fatalf("disk history corrupted or blank session persisted: %+v err=%v", saved, err)
@@ -123,6 +135,24 @@ func TestNewAndClearResetSession(t *testing.T) {
 		}
 		if a.conversation.agent != nil || a.conversation.history.ID != "" || !strings.Contains(output.String(), "Use /model to start another thread.") {
 			t.Fatalf("agent=%v history=%+v out=%q", a.conversation.agent, a.conversation.history, output.String())
+		}
+	})
+
+	t.Run("plain mode announces new session", func(t *testing.T) {
+		store := tempStore(t, false)
+		a := fakeApp(t, store, session.History{}, nil, nil)
+		a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+			return &harnesstest.Agent{NativeID: "fresh", ModelName: model}, nil
+		}
+		var output strings.Builder
+		a.setUI(captureUI(&output))
+		if handled, err := a.command(t.Context(), "/new"); !handled || err != nil {
+			t.Fatalf("/new = %v, %v", handled, err)
+		}
+		for _, want := range []string{"Orchestrator · fake · requested m · observed m", "Started a new session."} {
+			if !strings.Contains(output.String(), want) {
+				t.Fatalf("plain /new missing %q in %q", want, output.String())
+			}
 		}
 	})
 }
@@ -409,4 +439,104 @@ func TestResetSavesTheCurrentNativeIDBeforeRemovingWorktrees(t *testing.T) {
 	if saved := onlySaved(t, r.store); saved.NativeID != "replacement" {
 		t.Fatalf("saved native ID = %q, want replacement", saved.NativeID)
 	}
+}
+
+func TestResetInteractiveWorktreeCleanupAndWarnings(t *testing.T) {
+	t.Run("successful cleanup keeps welcome screen clean", func(t *testing.T) {
+		r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+			return "done", put(options.WorkDir, "base.txt", taskName(task)+"\n")
+		}, []string{"a", "b"})
+		r.run(t, "go")
+		r.expectWorktrees(t, 1)
+
+		var out strings.Builder
+		var status tui.Status
+		var loadingDuringOpen string
+		cleared := 0
+		r.setUI(tui.UI{
+			Emit: func(e tui.Entry) {
+				if cleared > 0 {
+					captureUI(&out).Emit(e)
+				}
+			},
+			Reset:  func() { cleared++ },
+			Status: func(s tui.Status) { status = s },
+		})
+		r.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+			loadingDuringOpen = status.Loading
+			return &harnesstest.Agent{NativeID: "fresh", ModelName: "m"}, nil
+		}
+		if _, err := r.command(t.Context(), "/new"); err != nil {
+			t.Fatal(err)
+		}
+		r.expectWorktrees(t, 0)
+		if cleared != 1 || loadingDuringOpen != "Starting session…" || status.Loading != "" || out.Len() != 0 {
+			t.Fatalf("cleared=%d loadingDuringOpen=%q finalLoading=%q out=%q", cleared, loadingDuringOpen, status.Loading, out.String())
+		}
+	})
+
+	t.Run("cleanup warning survives clear in interactive mode", func(t *testing.T) {
+		r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+			return "done", put(options.WorkDir, "base.txt", taskName(task)+"\n")
+		}, []string{"a", "b"})
+		r.run(t, "go")
+		r.expectWorktrees(t, 1)
+		dir := r.sessionWorktrees()[0]
+		if err := os.Remove(filepath.Join(dir, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, ".git"), 0700); err != nil {
+			t.Fatal(err)
+		}
+
+		var entries []tui.Entry
+		var status tui.Status
+		r.setUI(tui.UI{
+			Emit:   func(e tui.Entry) { entries = append(entries, e) },
+			Reset:  func() { entries = nil },
+			Status: func(s tui.Status) { status = s },
+		})
+		r.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+			return &harnesstest.Agent{NativeID: "fresh", ModelName: "m"}, nil
+		}
+		if _, err := r.command(t.Context(), "/new"); err != nil {
+			t.Fatal(err)
+		}
+		if status.Loading != "" {
+			t.Fatalf("final loading = %q", status.Loading)
+		}
+		foundWarning := slices.ContainsFunc(entries, func(e tui.Entry) bool {
+			return e.Role == tui.RoleError && strings.Contains(e.Text, "could not remove worktree")
+		})
+		if !foundWarning {
+			t.Fatalf("cleanup warning lost after clear: %+v", entries)
+		}
+	})
+
+	t.Run("failed save clears loading without clearing transcript", func(t *testing.T) {
+		r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+			return "done", put(options.WorkDir, "base.txt", taskName(task)+"\n")
+		}, []string{"a", "b"})
+		r.run(t, "go")
+		path := filepath.Join(filepath.Dir(r.store.WorktreesDir()), r.conversation.id()+".json")
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(path, "blocked"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		var status tui.Status
+		cleared := 0
+		r.setUI(tui.UI{
+			Emit:   func(tui.Entry) {},
+			Reset:  func() { cleared++ },
+			Status: func(s tui.Status) { status = s },
+		})
+		if _, err := r.command(t.Context(), "/new"); err == nil {
+			t.Fatal("expected save failure")
+		}
+		if cleared != 0 || status.Loading != "" {
+			t.Fatalf("cleared=%d finalLoading=%q", cleared, status.Loading)
+		}
+	})
 }

@@ -117,25 +117,29 @@ func (a *app) sessionWorktrees() []string {
 	return dirs
 }
 
-func (a *app) removeWorktrees(ctx context.Context, dirs []string) int {
+func (a *app) removeWorktrees(ctx context.Context, dirs []string) (int, []string) {
 	root := projectRoot(ctx)
 	removed := 0
+	var warnings []string
 	for _, dir := range dirs {
 		if filepath.Dir(dir) != a.store.WorktreesDir() {
 			continue
 		}
 		if err := changes.RemoveWorktree(ctx, root, dir); err != nil {
-			a.fail("Warning: could not remove worktree " + dir + ": " + err.Error())
+			warnings = append(warnings, "Warning: could not remove worktree "+dir+": "+err.Error())
 			continue
 		}
 		removed++
 		a.conversation.dropWorktree(a.coord, dir)
 	}
-	return removed
+	return removed, warnings
 }
 
 func (a *app) cleanCommand(ctx context.Context) error {
-	removed := a.removeWorktrees(ctx, a.cleanableWorktrees())
+	removed, warnings := a.removeWorktrees(ctx, a.cleanableWorktrees())
+	for _, w := range warnings {
+		a.fail(w)
+	}
 	if removed == 0 {
 		a.system("No preserved worktrees to clean.")
 		return nil
