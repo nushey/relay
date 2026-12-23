@@ -75,6 +75,17 @@ func TestClaudeProcess(t *testing.T) {
 			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: missing-id"],"startup_failure_reason":"resume_target_not_found"}`)
 			os.Exit(1)
 		}
+		switch scenario {
+		case "init-other-request":
+			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"other"}}`)
+			os.Exit(0)
+		case "init-error":
+			fmt.Println(`{"type":"control_response","response":{"subtype":"error","request_id":"relay-init","error":"refused test-secret"}}`)
+			os.Exit(0)
+		case "init-error-result":
+			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["broken test-secret"]}`)
+			os.Exit(0)
+		}
 		if scenario == "usage" || scenario == "usage-unavailable" || scenario == "usage-error" {
 			fmt.Println(`{"type":"system","subtype":"hook_started","hook_name":"pre"}`)
 			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[]}}}`)
@@ -145,6 +156,10 @@ func TestClaudeProcess(t *testing.T) {
 		fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"m1","content":"ok"}]}}`)
 		fmt.Printf(`{"type":"result","subtype":"success","result":%q,"session_id":%q}`+"\n", strings.Join(seenModes, ","), session)
 		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	case "exit-during-approval":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":"default"}`+"\n", session)
+		fmt.Println(`{"type":"control_request","request_id":"stale-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}`)
 		os.Exit(0)
 	case "blocked-permission":
 		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":"default"}`+"\n", session)

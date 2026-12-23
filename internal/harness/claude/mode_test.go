@@ -2,10 +2,13 @@ package claude
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os/exec"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -201,6 +204,110 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 			t.Fatalf("yolo activities = %+v, want %+v", activities, want)
 		}
 	})
+}
+
+type replyingContext struct {
+	context.Context
+	reply func()
+}
+
+func (c replyingContext) Done() <-chan struct{} {
+	c.reply()
+	return c.Context.Done()
+}
+
+func TestClaudeSetModeKeepsDeliveredReply(t *testing.T) {
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, test := range []struct {
+		name    string
+		ctx     context.Context
+		closes  bool
+		subtype string
+		want    error
+		mode    harness.Mode
+	}{
+		{"rejection before the turn closes", t.Context(), true, "error", harness.ErrModeRejected, harness.ModeAsk},
+		{"success before the turn closes", t.Context(), true, "success", nil, harness.ModeAuto},
+		{"rejection before cancellation", cancelled, false, "error", harness.ErrModeRejected, harness.ModeAsk},
+		{"success before cancellation", cancelled, false, "success", nil, harness.ModeAuto},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for range 100 {
+				active := &activeTurn{
+					in:      json.NewEncoder(io.Discard),
+					pending: make(map[string]chan controlResponse),
+					done:    make(chan struct{}),
+				}
+				claude := &agent{mode: harness.ModeAsk, active: active}
+				ctx := replyingContext{test.ctx, func() {
+					active.deliver(controlResponse{RequestID: "relay-mode-1", Subtype: test.subtype})
+					if test.closes {
+						active.close()
+					}
+				}}
+				if err := claude.SetMode(ctx, harness.ModeAuto); !errors.Is(err, test.want) || claude.mode != test.mode {
+					t.Fatalf("SetMode = %v with mode %s, want %v with mode %s", err, claude.mode, test.want, test.mode)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeExitDuringApproval(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	releaseStale, releaseNext := make(chan struct{}), make(chan struct{})
+	asked := make(chan struct{}, 2)
+	var approvals atomic.Int32
+	options := harness.Options{Mode: harness.ModeAsk, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool {
+		release := releaseStale
+		if approvals.Add(1) > 1 {
+			release = releaseNext
+		}
+		asked <- struct{}{}
+		<-release
+		return true
+	}}}
+	scenario := "exit-during-approval"
+	command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		return fakeClaude(t, scenario)(ctx, name, args...)
+	}
+	claude, err := open(ctx, command, options, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	turn := func() {
+		_, err := claude.Turn(ctx, "work")
+		done <- err
+	}
+	go turn()
+	<-asked
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		close(releaseStale)
+		<-done
+		t.Fatal("turn kept waiting for an approval after the CLI exited")
+	}
+	if err == nil || !strings.Contains(err.Error(), "exited before completing") {
+		t.Fatalf("turn error = %v", err)
+	}
+
+	scenario = "blocked-permission"
+	go turn()
+	<-asked
+	close(releaseStale)
+	err = claude.SetMode(ctx, harness.ModeAuto)
+	close(releaseNext)
+	if err != nil {
+		t.Fatalf("SetMode in the next turn = %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("next turn = %v", err)
+	}
+	claude.Close()
 }
 
 func TestClaudeSetModeDuringOpenPermission(t *testing.T) {

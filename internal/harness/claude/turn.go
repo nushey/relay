@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 
 	"github.com/nushey/relay/internal/harness"
 )
@@ -25,7 +24,7 @@ func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 	defer stop()
 
 	if c.unsure {
-		switch err := checkResumable(ctx, c.command, c.ID(), c.options.WorkDir); {
+		switch err := checkResumable(ctx, c.command, c.ID(), c.options); {
 		case err == nil:
 			c.started = true
 		case errors.Is(err, harness.ErrSessionNotFound):
@@ -103,8 +102,6 @@ func runTurn(ctx context.Context, command launcher, args []string, expected, tas
 	streamCtx, abort := context.WithCancelCause(ctx)
 	defer abort(nil)
 	err := stream(streamCtx, command, options.WorkDir, args, options.Redact, func(in *json.Encoder, out *json.Decoder) error {
-		var permissions sync.WaitGroup
-		defer permissions.Wait()
 		active := &activeTurn{
 			in:          in,
 			launchedAsk: options.Mode == harness.ModeAsk,
@@ -133,11 +130,11 @@ func runTurn(ctx context.Context, command launcher, args []string, expected, tas
 			}
 			switch event.Type {
 			case "control_request":
-				permissions.Go(func() {
+				go func() {
 					if err := answerRequestWith(active.write, event, options, server); err != nil && !errors.Is(err, harness.ErrLiveModeUnsupported) {
 						abort(err)
 					}
-				})
+				}()
 			case "control_response":
 				active.receive(event.Response)
 			case "system":

@@ -219,3 +219,22 @@ func TestClaudeCloseWaitsForTurn(t *testing.T) {
 		return err
 	})
 }
+
+func TestClaudeResumeRejectsFailedInitialization(t *testing.T) {
+	for _, test := range []struct{ scenario, want string }{
+		{"init-other-request", "exited before completing"},
+		{"init-error", "initialize failed: refused [redacted]"},
+		{"init-error-result", "initialize failed: broken [redacted]"},
+	} {
+		t.Run(test.scenario, func(t *testing.T) {
+			claude, err := open(t.Context(), fakeClaude(t, test.scenario), harness.Options{Secret: "test-secret"}, "", "original-thread")
+			if err == nil {
+				claude.Close()
+				t.Fatal("accepted a session that failed to initialize")
+			}
+			if errors.Is(err, harness.ErrSessionNotFound) || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "test-secret") {
+				t.Fatalf("error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}

@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -53,7 +54,7 @@ func open(ctx context.Context, command launcher, options harness.Options, model,
 	id := resume
 	if resume == "" {
 		id = newSessionID()
-	} else if err := checkResumable(ctx, command, resume, options.WorkDir); err != nil {
+	} else if err := checkResumable(ctx, command, resume, options); err != nil {
 		return nil, err
 	}
 	lifetime, cancel := context.WithCancel(ctx)
@@ -68,38 +69,69 @@ func newSessionID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-func checkResumable(ctx context.Context, command launcher, id, workDir string) error {
+func initialize(in *json.Encoder, out *json.Decoder, redact func(string) string, inspect func(frame) error) (json.RawMessage, error) {
+	if err := in.Encode(map[string]any{
+		"type": "control_request", "request_id": "relay-init",
+		"request": map[string]string{"subtype": "initialize"},
+	}); err != nil {
+		return nil, err
+	}
+	for {
+		var event frame
+		if err := out.Decode(&event); err != nil {
+			return nil, err
+		}
+		if inspect != nil {
+			if err := inspect(event); err != nil {
+				return nil, err
+			}
+		}
+		switch event.Type {
+		case "control_request":
+			if err := answerRequest(in, event, harness.Options{}, ""); err != nil {
+				return nil, err
+			}
+		case "control_response":
+			var response controlResponse
+			if err := json.Unmarshal(event.Response, &response); err != nil {
+				return nil, err
+			}
+			if response.RequestID != "relay-init" {
+				continue
+			}
+			if response.Subtype != "success" {
+				return nil, initializeFailed(redact(cmp.Or(response.Error, response.Subtype)))
+			}
+			return response.Response, nil
+		}
+	}
+}
+
+func initializeFailed(detail string) error {
+	return harness.NewError("claude", harness.KindProtocol, "Claude Code initialize failed: "+detail, nil)
+}
+
+func checkResumable(ctx context.Context, command launcher, id string, options harness.Options) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	return stream(ctx, command, workDir, []string{"--no-session-persistence", "--resume=" + id}, nil, func(in *json.Encoder, out *json.Decoder) error {
-		if err := in.Encode(map[string]any{
-			"type": "control_request", "request_id": "relay-init",
-			"request": map[string]string{"subtype": "initialize"},
-		}); err != nil {
-			return err
-		}
-		for {
-			var event frame
-			if err := out.Decode(&event); err != nil {
-				return err
-			}
+	return stream(ctx, command, options.WorkDir, []string{"--no-session-persistence", "--resume=" + id}, options.Redact, func(in *json.Encoder, out *json.Decoder) error {
+		_, err := initialize(in, out, options.Redact, func(event frame) error {
 			if event.SessionID != "" && event.SessionID != id {
 				return harness.NewError("claude", harness.KindSessionNotFound, "Claude Code returned a different conversation ID", nil)
 			}
-			switch event.Type {
-			case "control_request":
-				if err := answerRequest(in, event, harness.Options{}, ""); err != nil {
-					return err
-				}
-			case "control_response":
-				return nil
-			case "result":
-				if event.missing() {
-					return harness.NewError("claude", harness.KindSessionNotFound, "native session not found: "+id, nil)
-				}
+			if event.Type != "result" {
 				return nil
 			}
-		}
+			if event.missing() {
+				return harness.NewError("claude", harness.KindSessionNotFound, "native session not found: "+id, nil)
+			}
+			detail := event.Result
+			if len(event.Errors) != 0 {
+				detail = event.Errors[0]
+			}
+			return initializeFailed(options.Redact(cmp.Or(detail, event.Subtype)))
+		})
+		return err
 	})
 }
 

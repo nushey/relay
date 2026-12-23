@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -18,37 +17,8 @@ func usage(ctx context.Context, command launcher) harness.ProviderUsage {
 		return u
 	}
 	err := stream(ctx, command, "", []string{"--no-session-persistence"}, nil, func(in *json.Encoder, out *json.Decoder) error {
-		if err := in.Encode(map[string]any{
-			"type": "control_request", "request_id": "relay-init",
-			"request": map[string]string{"subtype": "initialize"},
-		}); err != nil {
+		if _, err := initialize(in, out, harness.Options{}.Redact, nil); err != nil {
 			return err
-		}
-		for {
-			var event frame
-			if err := out.Decode(&event); err != nil {
-				return err
-			}
-			if event.Type == "control_request" {
-				if err := answerRequest(in, event, harness.Options{}, ""); err != nil {
-					return err
-				}
-				continue
-			}
-			if event.Type != "control_response" {
-				continue
-			}
-			var response controlResponse
-			if err := json.Unmarshal(event.Response, &response); err != nil {
-				return err
-			}
-			if response.RequestID != "relay-init" {
-				continue
-			}
-			if response.Subtype != "success" {
-				return harness.NewError("claude", harness.KindProtocol, fmt.Sprintf("Claude Code initialize failed: %s", cmp.Or(response.Error, response.Subtype)), nil)
-			}
-			break
 		}
 		if err := in.Encode(map[string]any{
 			"type": "control_request", "request_id": "relay-usage",

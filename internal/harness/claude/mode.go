@@ -67,8 +67,8 @@ func (a *activeTurn) close() {
 		close(ch)
 		delete(a.pending, id)
 	}
-	a.pendingMu.Unlock()
 	close(a.done)
+	a.pendingMu.Unlock()
 }
 
 func (a *activeTurn) deliver(resp controlResponse) {
@@ -143,21 +143,25 @@ func (c *agent) SetMode(ctx context.Context, mode harness.Mode) error {
 			return err
 		}
 	}
+	var resp controlResponse
+	var ok bool
 	select {
-	case resp, ok := <-ch:
-		if !ok {
-			return harness.ErrLiveModeUnsupported
-		}
-		if resp.Subtype != "success" {
-			return harness.NewError("claude", harness.KindModeRejected, fmt.Sprintf("Claude Code did not apply the %s mode: %s", mode, c.options.Redact(cmp.Or(resp.Error, resp.Subtype))), nil)
-		}
-		c.stateMu.Lock()
-		c.mode = mode
-		c.stateMu.Unlock()
-		return nil
-	case <-active.done:
-		return harness.ErrLiveModeUnsupported
+	case resp, ok = <-ch:
 	case <-ctx.Done():
-		return ctx.Err()
+		select {
+		case resp, ok = <-ch:
+		default:
+			return ctx.Err()
+		}
 	}
+	if !ok {
+		return harness.ErrLiveModeUnsupported
+	}
+	if resp.Subtype != "success" {
+		return harness.NewError("claude", harness.KindModeRejected, fmt.Sprintf("Claude Code did not apply the %s mode: %s", mode, c.options.Redact(cmp.Or(resp.Error, resp.Subtype))), nil)
+	}
+	c.stateMu.Lock()
+	c.mode = mode
+	c.stateMu.Unlock()
+	return nil
 }
