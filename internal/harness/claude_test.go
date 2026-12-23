@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nushey/relay/internal/testkit"
 )
 
 func fakeClaude(t *testing.T, scenario string) claudeCommand {
@@ -111,7 +113,7 @@ func TestClaudeProcess(t *testing.T) {
 	switch scenario {
 	case "hang":
 		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q}`+"\n", session)
-		hangWithChild()
+		testkit.HangWithChild()
 	case "different-session":
 		fmt.Println(`{"type":"system","subtype":"init","session_id":"other-thread"}`)
 		fmt.Println(`{"type":"control_request","request_id":"unexpected","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{}}}`)
@@ -159,6 +161,7 @@ func TestClaudeProcess(t *testing.T) {
 		os.Exit(0)
 	case "live-mode-reject":
 		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":"default"}`+"\n", session)
+		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model","content":[{"type":"tool_use","id":"r1","name":"Bash","input":{"command":"ls"}}]}}`)
 		var req struct {
 			RequestID string `json:"request_id"`
 		}
@@ -855,8 +858,9 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 	})
 
 	t.Run("reports rejected control_response as ErrModeRejected", func(t *testing.T) {
-		var ready = make(chan struct{}, 1)
-		claude, err := startClaude(ctx, fakeClaude(t, "live-mode-reject"), Options{Mode: ModeAsk}, "", "")
+		started := make(chan struct{}, 1)
+		opts := Options{Mode: ModeAsk, Activity: func(ActivityEvent) { started <- struct{}{} }}
+		claude, err := startClaude(ctx, fakeClaude(t, "live-mode-reject"), opts, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -867,17 +871,7 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 			_, err := claude.Turn(ctx, "work")
 			done <- err
 		}()
-		for {
-			claude.stateMu.RLock()
-			active := claude.active != nil
-			claude.stateMu.RUnlock()
-			if active {
-				close(ready)
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		<-ready
+		<-started
 		err = claude.SetMode(ctx, ModeAuto)
 		if !errors.Is(err, ErrModeRejected) || !strings.Contains(err.Error(), "permission mode forbidden") {
 			t.Fatalf("SetMode error = %v", err)

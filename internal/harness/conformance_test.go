@@ -3,12 +3,13 @@ package harness
 import (
 	"context"
 	"errors"
-	"net"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nushey/relay/internal/testkit"
 )
 
 func TestAgentConformance(t *testing.T) {
@@ -93,12 +94,7 @@ func TestAgentConformance(t *testing.T) {
 				return c, nil
 			},
 			cancel: func(t *testing.T) (Agent, error) {
-				listener, err := net.Listen("tcp", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = listener.Close() })
-				t.Setenv("RELAY_TEST_DIAL", listener.Addr().String())
+				testkit.ListenForChild(t)
 				return startClaude(t.Context(), fakeClaude(t, "hang"), Options{}, "", "")
 			},
 			redactErr: func(t *testing.T, opts Options) (Agent, error) {

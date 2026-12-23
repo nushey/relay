@@ -8,14 +8,16 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/nushey/relay/internal/testkit"
 )
 
 func TestDiffFromReportsStatusCommitsAndDiff(t *testing.T) {
-	initRepo(t)
+	t.Chdir(testkit.InitRepo(t))
 	writePath(t, "shared.txt", "initial\n")
 	writePath(t, "deleted.txt", "before deletion\n")
-	runGit(t, "add", ".")
-	runGit(t, "commit", "-m", "baseline commit")
+	testkit.Git(t, "add", ".")
+	testkit.Git(t, "commit", "-m", "baseline commit")
 
 	baseHead, err := Head(t.Context())
 	if err != nil || baseHead == "" {
@@ -23,7 +25,7 @@ func TestDiffFromReportsStatusCommitsAndDiff(t *testing.T) {
 	}
 
 	writePath(t, "shared.txt", "committed change\n")
-	runGit(t, "commit", "-am", "turn commit")
+	testkit.Git(t, "commit", "-am", "turn commit")
 	writePath(t, "shared.txt", "working tree change\n")
 	writePath(t, "new file.txt", "untracked content\n")
 	if err := os.Remove("deleted.txt"); err != nil {
@@ -59,7 +61,7 @@ func TestDiffFromReportsStatusCommitsAndDiff(t *testing.T) {
 }
 
 func TestDiffBeforeFirstCommit(t *testing.T) {
-	initRepo(t)
+	t.Chdir(testkit.InitRepo(t))
 	baseHead, err := Head(t.Context())
 	if err != nil || baseHead != "" {
 		t.Fatalf("unborn Head() = %q, %v", baseHead, err)
@@ -69,12 +71,12 @@ func TestDiffBeforeFirstCommit(t *testing.T) {
 		t.Fatalf("empty DiffFrom = %q, %v", empty, err)
 	}
 	writePath(t, "first.txt", "hello\n")
-	runGit(t, "add", "first.txt")
+	testkit.Git(t, "add", "first.txt")
 	staged, err := DiffFrom(t.Context(), "")
 	if err != nil || !strings.Contains(staged, "Status") || !strings.Contains(staged, "+hello") {
 		t.Fatalf("staged DiffFrom = %q, %v", staged, err)
 	}
-	runGit(t, "commit", "-m", "first commit")
+	testkit.Git(t, "commit", "-m", "first commit")
 	committed, err := DiffFrom(t.Context(), "")
 	if err != nil || !strings.Contains(committed, "first commit") {
 		t.Fatalf("committed DiffFrom = %q, %v", committed, err)
@@ -82,10 +84,10 @@ func TestDiffBeforeFirstCommit(t *testing.T) {
 }
 
 func TestDiffIncludesUntrackedContent(t *testing.T) {
-	initRepo(t)
+	t.Chdir(testkit.InitRepo(t))
 	writePath(t, ".gitignore", "ignored.txt\n")
-	runGit(t, "add", ".")
-	runGit(t, "commit", "-m", "baseline")
+	testkit.Git(t, "add", ".")
+	testkit.Git(t, "commit", "-m", "baseline")
 	baseHead, err := Head(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -199,16 +201,16 @@ func TestBranch(t *testing.T) {
 	})
 
 	t.Run("normal branch and detached head", func(t *testing.T) {
-		initRepo(t)
+		t.Chdir(testkit.InitRepo(t))
 		initial := Branch(t.Context())
 		if initial == "" || strings.HasPrefix(initial, "@") {
 			t.Fatalf("unborn Branch() = %q, want branch name", initial)
 		}
 		writePath(t, "file.txt", "hello\n")
-		runGit(t, "add", "file.txt")
-		runGit(t, "commit", "-m", "initial")
+		testkit.Git(t, "add", "file.txt")
+		testkit.Git(t, "commit", "-m", "initial")
 
-		runGit(t, "checkout", "-b", "feat/header-branch")
+		testkit.Git(t, "checkout", "-b", "feat/header-branch")
 		if got := Branch(t.Context()); got != "feat/header-branch" {
 			t.Fatalf("Branch() = %q, want feat/header-branch", got)
 		}
@@ -217,29 +219,12 @@ func TestBranch(t *testing.T) {
 		if err != nil || head == "" {
 			t.Fatalf("Head() = %q, %v", head, err)
 		}
-		runGit(t, "checkout", "--detach", "HEAD")
+		testkit.Git(t, "checkout", "--detach", "HEAD")
 		got := Branch(t.Context())
 		if !strings.HasPrefix(got, "@") || !strings.HasPrefix(head, got[1:]) {
 			t.Fatalf("detached Branch() = %q, want prefix @ matching head %q", got, head)
 		}
 	})
-}
-
-func initRepo(t *testing.T) {
-	t.Helper()
-	t.Chdir(t.TempDir())
-	runGit(t, "init")
-}
-
-func runGit(t *testing.T, args ...string) string {
-	t.Helper()
-	opts := []string{"-c", "user.name=Relay Test", "-c", "user.email=relay@example.invalid", "-c", "commit.gpgsign=false"}
-	cmd := exec.CommandContext(t.Context(), "git", append(opts, args...)...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, output)
-	}
-	return string(output)
 }
 
 func writePath(t *testing.T, path, content string) {
@@ -250,16 +235,16 @@ func writePath(t *testing.T, path, content string) {
 }
 
 func TestTreeSHAKeepsIndexAndHead(t *testing.T) {
-	initRepo(t)
+	t.Chdir(testkit.InitRepo(t))
 	if _, err := TreeSHA(t.Context()); err != nil {
 		t.Fatalf("unborn HEAD: %v", err)
 	}
 	writePath(t, "tracked.txt", "one\n")
-	runGit(t, "add", ".")
-	runGit(t, "commit", "-m", "baseline")
+	testkit.Git(t, "add", ".")
+	testkit.Git(t, "commit", "-m", "baseline")
 	writePath(t, "tracked.txt", "two\n")
 	writePath(t, "new.txt", "new\n")
-	state := func() string { return runGit(t, "status", "--short") + runGit(t, "rev-parse", "HEAD") }
+	state := func() string { return testkit.Git(t, "status", "--short") + testkit.Git(t, "rev-parse", "HEAD") }
 	before := state()
 	first, err := TreeSHA(t.Context())
 	if err != nil {

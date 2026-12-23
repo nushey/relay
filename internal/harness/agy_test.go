@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nushey/relay/internal/testkit"
 )
 
 func TestAgyACP(t *testing.T) {
@@ -310,7 +312,7 @@ func TestAgyProcess(t *testing.T) {
 		os.Exit(0)
 	}
 	if mode == "stuck" {
-		hangWithChild()
+		testkit.HangWithChild()
 	}
 	if mode == "cancel" {
 		if cancel := read("session/cancel"); len(cancel.ID) != 0 || string(cancel.Params) != `{"sessionId":"native-session"}` {

@@ -3,10 +3,11 @@ package session
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/nushey/relay/internal/testkit"
 )
 
 func TestProjectPersistenceAndLock(t *testing.T) {
@@ -108,19 +109,11 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	}
 }
 
-func configDir(t *testing.T) {
-	t.Helper()
-	t.Setenv("APPDATA", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-}
-
 func project(t *testing.T, repository bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	if repository {
-		if out, err := exec.Command("git", "init", dir).CombinedOutput(); err != nil {
-			t.Fatal(err, string(out))
-		}
+		dir = testkit.InitRepo(t)
 	}
 	if err := os.Mkdir(filepath.Join(dir, "sub"), 0700); err != nil {
 		t.Fatal(err)
@@ -139,7 +132,7 @@ func open(t *testing.T, dir string) *Store {
 }
 
 func TestRepositoryLockSharedFromSubfolder(t *testing.T) {
-	configDir(t)
+	testkit.IsolateConfig(t)
 	repo := project(t, true)
 	root := open(t, repo)
 	unlock, err := root.Lock()
@@ -160,7 +153,7 @@ func TestRepositoryLockSharedFromSubfolder(t *testing.T) {
 }
 
 func TestBrokenRepositoryCannotFallBackToDirectoryLock(t *testing.T) {
-	configDir(t)
+	testkit.IsolateConfig(t)
 	dir := project(t, false)
 	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: missing\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -172,7 +165,7 @@ func TestBrokenRepositoryCannotFallBackToDirectoryLock(t *testing.T) {
 }
 
 func TestIndependentProjectsLock(t *testing.T) {
-	configDir(t)
+	testkit.IsolateConfig(t)
 	for _, repository := range []bool{true, false} {
 		first, err := open(t, project(t, repository)).Lock()
 		if err != nil {
@@ -188,7 +181,7 @@ func TestIndependentProjectsLock(t *testing.T) {
 }
 
 func TestDirectoryLockOutsideRepository(t *testing.T) {
-	configDir(t)
+	testkit.IsolateConfig(t)
 	dir := project(t, false)
 	unlock, err := open(t, dir).Lock()
 	if err != nil {
@@ -207,7 +200,7 @@ func TestDirectoryLockOutsideRepository(t *testing.T) {
 }
 
 func TestHistoryKeptByStartDirectory(t *testing.T) {
-	configDir(t)
+	testkit.IsolateConfig(t)
 	repo := project(t, true)
 	dir := filepath.Join(repo, "sub")
 	t.Chdir(dir)

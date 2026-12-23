@@ -18,6 +18,7 @@ import (
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/session"
+	"github.com/nushey/relay/internal/testkit"
 	"github.com/nushey/relay/internal/tui"
 )
 
@@ -213,26 +214,17 @@ func TestNativeQuestionsAndPermissions(t *testing.T) {
 	}
 }
 
-func gitRun(t *testing.T, args ...string) {
-	t.Helper()
-	opts := []string{"-c", "user.name=Relay Test", "-c", "user.email=relay@example.invalid", "-c", "commit.gpgsign=false"}
-	if out, err := exec.Command("git", append(opts, args...)...).CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
-	}
-}
-
 func tempStore(t *testing.T, repository bool) *session.Store {
 	t.Helper()
-	t.Setenv("APPDATA", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	testkit.IsolateConfig(t)
 	t.Chdir(t.TempDir())
 	if repository {
-		gitRun(t, "init")
+		t.Chdir(testkit.InitRepo(t))
 		if err := os.WriteFile("base.txt", []byte("base\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		gitRun(t, "add", ".")
-		gitRun(t, "commit", "-m", "baseline")
+		testkit.Git(t, "add", ".")
+		testkit.Git(t, "commit", "-m", "baseline")
 	}
 	store, err := session.OpenStore(t.Context())
 	if err != nil {
@@ -685,7 +677,7 @@ func TestDiffInsideAndOutsideRepository(t *testing.T) {
 		if err := os.WriteFile("base.txt", []byte("changed in turn\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		gitRun(t, "commit", "-am", "turn commit")
+		testkit.Git(t, "commit", "-am", "turn commit")
 		return "done", nil
 	}, nil)
 	if err := a.chat(t.Context(), "go"); err != nil {
@@ -1323,9 +1315,9 @@ func TestModelsAndNoArgModelCommands(t *testing.T) {
 
 func TestBranchRefreshedAfterTurn(t *testing.T) {
 	store := tempStore(t, true)
-	gitRun(t, "checkout", "-b", "initial-branch")
+	testkit.Git(t, "checkout", "-b", "initial-branch")
 	a := fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
-		gitRun(t, "checkout", "-b", "switched-branch")
+		testkit.Git(t, "checkout", "-b", "switched-branch")
 		return "switched", nil
 	}, nil)
 	var statuses []tui.Status

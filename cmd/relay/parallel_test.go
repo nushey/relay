@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -20,6 +19,7 @@ import (
 	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/session"
+	"github.com/nushey/relay/internal/testkit"
 	"github.com/nushey/relay/internal/tui"
 )
 
@@ -252,6 +252,15 @@ func TestParallelModeCycleReconcilesStartingWorker(t *testing.T) {
 			},
 		}, nil
 	}
+	settled := make(chan struct{})
+	var once sync.Once
+	capture := a.ui.Status
+	a.ui.Status = func(s tui.Status) {
+		capture(s)
+		if s.Mode == "auto" {
+			once.Do(func() { close(settled) })
+		}
+	}
 	done := make(chan error, 1)
 	go func() { done <- a.chat(t.Context(), "review") }()
 	<-running
@@ -264,13 +273,13 @@ func TestParallelModeCycleReconcilesStartingWorker(t *testing.T) {
 		t.Fatalf("pending mode hidden while a worker starts: %+v", status)
 	}
 	close(open)
-	deadline := time.Now().Add(10 * time.Second)
-	for status.Mode != "auto" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-		a.mu.Lock()
-		status = a.status
-		a.mu.Unlock()
+	select {
+	case <-settled:
+	case <-time.After(10 * time.Second):
 	}
+	a.mu.Lock()
+	status = a.status
+	a.mu.Unlock()
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -460,8 +469,8 @@ func commitFiles(t *testing.T, files map[string]string) {
 			t.Fatal(err)
 		}
 	}
-	gitRun(t, "add", ".")
-	gitRun(t, "commit", "-m", "fixture")
+	testkit.Git(t, "add", ".")
+	testkit.Git(t, "commit", "-m", "fixture")
 }
 
 func (r *parallelRun) expectWorktrees(t *testing.T, want int) {
@@ -607,9 +616,10 @@ func TestWorktreeNewSessionRemovesPreserved(t *testing.T) {
 }
 
 func TestWorktreeNestedRepositoryIsNotIntegrated(t *testing.T) {
-	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+	r := writerApp(t, func(ctx context.Context, options harness.Options, task string) (string, error) {
 		if task == "a" {
-			return "done", exec.Command("git", "init", filepath.Join(options.WorkDir, "nested")).Run()
+			_, err := testkit.RunGit(ctx, "init", filepath.Join(options.WorkDir, "nested"))
+			return "done", err
 		}
 		return "done", put(options.WorkDir, "b.txt", "b\n")
 	}, []string{"a", "b"})
@@ -1050,15 +1060,15 @@ func TestWorktreeSetupFailure(t *testing.T) {
 func TestWorktreeRetryKeepsPreservedWorktree(t *testing.T) {
 	var mu sync.Mutex
 	attempts := map[string]int{}
-	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+	r := writerApp(t, func(ctx context.Context, options harness.Options, task string) (string, error) {
 		name := taskName(task)
 		mu.Lock()
 		defer mu.Unlock()
 		if attempts[name]++; attempts[name] == 1 {
 			nested := filepath.Join(options.WorkDir, "nested")
-			err := errors.Join(exec.Command("git", "init", nested).Run(),
-				exec.Command("git", "-C", nested, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "x").Run())
-			return "", errors.Join(&harness.Error{Kind: harness.KindQuota}, err, put(options.WorkDir, name+".partial", "half\n"))
+			_, initErr := testkit.RunGit(ctx, "init", nested)
+			_, commitErr := testkit.RunGit(ctx, "-C", nested, "commit", "--allow-empty", "-m", "x")
+			return "", errors.Join(&harness.Error{Kind: harness.KindQuota}, initErr, commitErr, put(options.WorkDir, name+".partial", "half\n"))
 		}
 		return "done", put(options.WorkDir, name+".txt", name+"\n")
 	}, []string{"a", "b"})

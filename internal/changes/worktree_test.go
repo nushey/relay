@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nushey/relay/internal/testkit"
 )
 
 func put(t *testing.T, root, name, content string) {
@@ -38,8 +40,8 @@ func absent(t *testing.T, path string) {
 
 func seedRepo(t *testing.T, files map[string]string) string {
 	t.Helper()
-	initRepo(t)
-	runGit(t, "config", "core.autocrlf", "false")
+	t.Chdir(testkit.InitRepo(t))
+	testkit.Git(t, "config", "core.autocrlf", "false")
 	root, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -47,8 +49,8 @@ func seedRepo(t *testing.T, files map[string]string) string {
 	for name, content := range files {
 		put(t, root, name, content)
 	}
-	runGit(t, "add", "-A")
-	runGit(t, "commit", "--allow-empty", "-m", "baseline")
+	testkit.Git(t, "add", "-A")
+	testkit.Git(t, "commit", "--allow-empty", "-m", "baseline")
 	return root
 }
 
@@ -81,12 +83,12 @@ func capture(t *testing.T, wt Worktree) CaptureResult {
 
 func showFile(t *testing.T, commit, name string) string {
 	t.Helper()
-	return runGit(t, "show", commit+":"+name)
+	return testkit.Git(t, "show", commit+":"+name)
 }
 
 func treeNames(t *testing.T, commit string) []string {
 	t.Helper()
-	return strings.Fields(runGit(t, "ls-tree", "-r", "--name-only", commit))
+	return strings.Fields(testkit.Git(t, "ls-tree", "-r", "--name-only", commit))
 }
 
 func TestMergeTreeSupport(t *testing.T) {
@@ -106,14 +108,14 @@ func TestMergeTreeSupport(t *testing.T) {
 func TestSnapshotCapturesDirtyTreeWithoutMutation(t *testing.T) {
 	root := seedRepo(t, map[string]string{".gitignore": "*.log\n", "a.txt": "a\n", "gone.txt": "gone\n", "old.txt": "rename me\n", "run.sh": "#!/bin/sh\n"})
 	put(t, root, "forced.log", "forced\n")
-	runGit(t, "add", "-f", "forced.log")
+	testkit.Git(t, "add", "-f", "forced.log")
 	put(t, root, "ignored.log", "ignored\n")
 	put(t, root, "a.txt", "staged\n")
-	runGit(t, "add", "a.txt")
+	testkit.Git(t, "add", "a.txt")
 	put(t, root, "a.txt", "unstaged\n")
 	put(t, root, "new file.txt", "new\n")
 	put(t, root, "bin.dat", "a\x00b")
-	runGit(t, "mv", "old.txt", "renamed.txt")
+	testkit.Git(t, "mv", "old.txt", "renamed.txt")
 	if err := os.Remove("gone.txt"); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +123,7 @@ func TestSnapshotCapturesDirtyTreeWithoutMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := func() string {
-		return runGit(t, "status", "--short") + runGit(t, "rev-parse", "HEAD") + runGit(t, "reflog") + runGit(t, "ls-files", "-s")
+		return testkit.Git(t, "status", "--short") + testkit.Git(t, "rev-parse", "HEAD") + testkit.Git(t, "reflog") + testkit.Git(t, "ls-files", "-s")
 	}
 	before := state()
 	commit := snapshot(t, root, "")
@@ -138,21 +140,21 @@ func TestSnapshotCapturesDirtyTreeWithoutMutation(t *testing.T) {
 	if got := showFile(t, commit.SHA, "a.txt"); got != "unstaged\n" {
 		t.Fatalf("a.txt = %q", got)
 	}
-	if runtime.GOOS != "windows" && !strings.HasPrefix(runGit(t, "ls-tree", commit.SHA, "run.sh"), "100755") {
+	if runtime.GOOS != "windows" && !strings.HasPrefix(testkit.Git(t, "ls-tree", commit.SHA, "run.sh"), "100755") {
 		t.Fatal("executable bit lost")
 	}
-	head := strings.TrimSpace(runGit(t, "rev-parse", "HEAD"))
-	if got := strings.TrimSpace(runGit(t, "rev-parse", commit.SHA+"^")); got != head {
+	head := strings.TrimSpace(testkit.Git(t, "rev-parse", "HEAD"))
+	if got := strings.TrimSpace(testkit.Git(t, "rev-parse", commit.SHA+"^")); got != head {
 		t.Fatalf("parent = %s, want HEAD", got)
 	}
 	child := snapshot(t, root, commit.SHA)
-	if got := strings.TrimSpace(runGit(t, "rev-parse", child.SHA+"^")); got != commit.SHA || child.Tree != commit.Tree {
+	if got := strings.TrimSpace(testkit.Git(t, "rev-parse", child.SHA+"^")); got != commit.SHA || child.Tree != commit.Tree {
 		t.Fatalf("child parent = %s tree = %s", got, child.Tree)
 	}
 }
 
 func TestSnapshotUnbornWithoutIdentityAndWithSigning(t *testing.T) {
-	initRepo(t)
+	t.Chdir(testkit.InitRepo(t))
 	empty := filepath.Join(t.TempDir(), "gitconfig")
 	writePath(t, empty, "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = relay-missing-gpg\n[user]\n\tuseConfigOnly = true\n")
 	t.Setenv("GIT_CONFIG_GLOBAL", empty)
@@ -162,7 +164,7 @@ func TestSnapshotUnbornWithoutIdentityAndWithSigning(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := snapshot(t, root, "")
-	if out := runGit(t, "rev-list", "--count", first.SHA); strings.TrimSpace(out) != "1" {
+	if out := testkit.Git(t, "rev-list", "--count", first.SHA); strings.TrimSpace(out) != "1" {
 		t.Fatalf("unborn snapshot has parents: %s", out)
 	}
 	wt := prepare(t, root, first.SHA, WorktreeConfig{})
@@ -174,20 +176,20 @@ func TestSnapshotUnbornWithoutIdentityAndWithSigning(t *testing.T) {
 
 func TestSnapshotRejectsUnmergedAndCommitlessRepo(t *testing.T) {
 	root := seedRepo(t, map[string]string{"a.txt": "base\n"})
-	runGit(t, "checkout", "-q", "-b", "other")
+	testkit.Git(t, "checkout", "-q", "-b", "other")
 	put(t, root, "a.txt", "other\n")
-	runGit(t, "commit", "-am", "other")
-	runGit(t, "checkout", "-q", "-")
+	testkit.Git(t, "commit", "-am", "other")
+	testkit.Git(t, "checkout", "-q", "-")
 	put(t, root, "a.txt", "mine\n")
-	runGit(t, "commit", "-am", "mine")
+	testkit.Git(t, "commit", "-am", "mine")
 	if _, err := git(t.Context(), root, "-c", "user.name=a", "-c", "user.email=a@b", "merge", "other"); err == nil {
 		t.Fatal("expected merge conflict")
 	}
 	if _, err := Snapshot(t.Context(), root, ""); !errors.Is(err, ErrUnmergedIndex) {
 		t.Fatalf("unmerged err = %v", err)
 	}
-	runGit(t, "reset", "-q", "--hard")
-	runGit(t, "init", "-q", "nested")
+	testkit.Git(t, "reset", "-q", "--hard")
+	testkit.Git(t, "init", "-q", "nested")
 	put(t, root, "nested/file.txt", "x\n")
 	if _, err := Snapshot(t.Context(), root, ""); !errors.Is(err, ErrNestedRepository) {
 		t.Fatalf("nested err = %v", err)
@@ -322,8 +324,8 @@ func TestSharedLinkCaptureAndRemoval(t *testing.T) {
 	if result := capture(t, wt); result.Changed || result.Blocked != "" || len(result.Patch) != 0 {
 		t.Fatalf("links leaked into capture: %+v", result)
 	}
-	runGit(t, "-C", wt.Dir, "add", "-A", "-f")
-	runGit(t, "-C", wt.Dir, "commit", "-q", "-m", "agent commits links")
+	testkit.Git(t, "-C", wt.Dir, "add", "-A", "-f")
+	testkit.Git(t, "-C", wt.Dir, "commit", "-q", "-m", "agent commits links")
 	put(t, wt.Dir, "a.txt", "edited\n")
 	result := capture(t, wt)
 	if !result.Changed || result.Blocked != "" || strings.Contains(string(result.Patch), "node_modules") {
@@ -340,7 +342,7 @@ func TestSharedLinkCaptureAndRemoval(t *testing.T) {
 	if read(t, "node_modules/pkg/index.js") != "pkg\n" || read(t, "web/node_modules/dep.js") != "dep\n" {
 		t.Fatal("real shared directories damaged")
 	}
-	if list := runGit(t, "worktree", "list"); strings.Count(list, "\n") != 1 {
+	if list := testkit.Git(t, "worktree", "list"); strings.Count(list, "\n") != 1 {
 		t.Fatalf("registration remains: %s", list)
 	}
 }
@@ -361,7 +363,7 @@ func TestCaptureCommit(t *testing.T) {
 		t.Fatalf("unchanged = %+v", result)
 	}
 	put(t, wt.Dir, "a.txt", "committed\n")
-	runGit(t, "-C", wt.Dir, "commit", "-q", "-am", "agent")
+	testkit.Git(t, "-C", wt.Dir, "commit", "-q", "-am", "agent")
 	put(t, wt.Dir, "new.bin", "a\x00b")
 	if err := os.Remove(filepath.Join(wt.Dir, "gone.txt")); err != nil {
 		t.Fatal(err)
@@ -372,7 +374,7 @@ func TestCaptureCommit(t *testing.T) {
 	if !result.Changed || result.Blocked != "" || !strings.Contains(result.Diff, "+committed") || !bytes.Contains(result.Patch, []byte("GIT binary patch")) {
 		t.Fatalf("capture = %+v", result)
 	}
-	if got := strings.TrimSpace(runGit(t, "rev-parse", result.CommitSHA+"^", result.CommitSHA+"^{tree}")); got != base+"\n"+result.TreeSHA {
+	if got := strings.TrimSpace(testkit.Git(t, "rev-parse", result.CommitSHA+"^", result.CommitSHA+"^{tree}")); got != base+"\n"+result.TreeSHA {
 		t.Fatalf("parent/tree = %s", got)
 	}
 	if read(t, "a.txt") != "a\n" {
@@ -383,19 +385,19 @@ func TestCaptureCommit(t *testing.T) {
 func TestCaptureDetectsNestedReposAndSubmodules(t *testing.T) {
 	source := seedRepo(t, map[string]string{"lib.txt": "lib\n"})
 	root := seedRepo(t, map[string]string{"a.txt": "a\n"})
-	runGit(t, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "lib")
-	runGit(t, "commit", "-q", "-m", "submodule")
+	testkit.Git(t, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "lib")
+	testkit.Git(t, "commit", "-q", "-m", "submodule")
 	base := snapshot(t, root, "").SHA
 	update := []string{"-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q"}
 
 	nested := prepare(t, root, base, WorktreeConfig{})
-	runGit(t, "init", "-q", filepath.Join(nested.Dir, "nested"))
+	testkit.Git(t, "init", "-q", filepath.Join(nested.Dir, "nested"))
 	put(t, nested.Dir, "nested/file", "x\n")
 	if result := capture(t, nested); result.Blocked == "" || !result.Changed {
 		t.Fatalf("commitless = %+v", result)
 	}
-	runGit(t, "-C", filepath.Join(nested.Dir, "nested"), "add", "file")
-	runGit(t, "-C", filepath.Join(nested.Dir, "nested"), "commit", "-q", "-m", "n")
+	testkit.Git(t, "-C", filepath.Join(nested.Dir, "nested"), "add", "file")
+	testkit.Git(t, "-C", filepath.Join(nested.Dir, "nested"), "commit", "-q", "-m", "n")
 	if result := capture(t, nested); !strings.Contains(result.Blocked, "nested") || !result.Changed {
 		t.Fatalf("nested = %+v", result)
 	}
@@ -407,7 +409,7 @@ func TestCaptureDetectsNestedReposAndSubmodules(t *testing.T) {
 	}
 
 	initialized := prepare(t, root, base, WorktreeConfig{})
-	runGit(t, append([]string{"-C", initialized.Dir}, update...)...)
+	testkit.Git(t, append([]string{"-C", initialized.Dir}, update...)...)
 	if result := capture(t, initialized); result.Blocked != "" || result.Changed {
 		t.Fatalf("clean submodule = %+v", result)
 	}
@@ -441,9 +443,9 @@ func TestMergeAndApplyWriters(t *testing.T) {
 	root := seedRepo(t, map[string]string{"shared.txt": lines, "file with space ñ.txt": "x\n", "gone.txt": "g\n"})
 	put(t, root, "dirty.txt", "dirty before batch\n")
 	base := snapshot(t, root, "").SHA
-	runGit(t, "config", "diff.noprefix", "true")
-	runGit(t, "config", "diff.mnemonicprefix", "true")
-	runGit(t, "config", "apply.whitespace", "error")
+	testkit.Git(t, "config", "diff.noprefix", "true")
+	testkit.Git(t, "config", "diff.mnemonicprefix", "true")
+	testkit.Git(t, "config", "apply.whitespace", "error")
 
 	first := writer(t, root, base, map[string]string{"shared.txt": strings.Replace(lines, "one", "ONE  ", 1), "new/bin.dat": "a\x00b"})
 	second := writer(t, root, base, map[string]string{"shared.txt": strings.Replace(lines, "ten", "TEN\t", 1), "second.txt": "trailing   \n"})
@@ -465,7 +467,7 @@ func TestMergeAndApplyWriters(t *testing.T) {
 	if next != "" || !slices.Equal(conflicts, []string{"file with space ñ.txt", "shared.txt"}) {
 		t.Fatalf("conflict = %q %q", next, conflicts)
 	}
-	head, index := runGit(t, "rev-parse", "HEAD"), runGit(t, "ls-files", "-s")
+	head, index := testkit.Git(t, "rev-parse", "HEAD"), testkit.Git(t, "ls-files", "-s")
 	if err := ApplyTreeDelta(t.Context(), root, current, merged); err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +480,7 @@ func TestMergeAndApplyWriters(t *testing.T) {
 			t.Errorf("%s = %q", name, got)
 		}
 	}
-	if runGit(t, "rev-parse", "HEAD") != head || runGit(t, "ls-files", "-s") != index {
+	if testkit.Git(t, "rev-parse", "HEAD") != head || testkit.Git(t, "ls-files", "-s") != index {
 		t.Fatal("HEAD or index mutated")
 	}
 	if _, _, err := MergeCommits(t.Context(), root, base, base, "missing"); err == nil {
@@ -509,7 +511,7 @@ func TestApplyPreflightKeepsIgnoredFile(t *testing.T) {
 	wt := prepare(t, root, base, WorktreeConfig{})
 	put(t, wt.Dir, "local", "worker\n")
 	put(t, wt.Dir, "a.txt", "worker\n")
-	runGit(t, "-C", wt.Dir, "add", "-f", "local")
+	testkit.Git(t, "-C", wt.Dir, "add", "-f", "local")
 	result := capture(t, wt)
 	put(t, root, "local", "precious\n")
 	if err := ApplyTreeDelta(t.Context(), root, base, result.CommitSHA); err == nil {
@@ -546,7 +548,7 @@ func TestApplyRollsBackOnWriteError(t *testing.T) {
 	}
 	absent(t, "added")
 	absent(t, "zz.txt")
-	if status := runGit(t, "status", "--short"); status != "" {
+	if status := testkit.Git(t, "status", "--short"); status != "" {
 		t.Fatalf("status after rollback = %q", status)
 	}
 }
@@ -570,7 +572,7 @@ func TestCaseCollision(t *testing.T) {
 	root := seedRepo(t, map[string]string{"Foo.go": "a\n"})
 	base := snapshot(t, root, "").SHA
 	result := writer(t, root, base, map[string]string{"foo.go": "b\n"})
-	runGit(t, "config", "core.ignorecase", "true")
+	testkit.Git(t, "config", "core.ignorecase", "true")
 	if err := ApplyTreeDelta(t.Context(), root, base, result.CommitSHA); !errors.Is(err, ErrCaseCollision) {
 		t.Fatalf("apply err = %v", err)
 	}
@@ -603,7 +605,7 @@ func TestPruneWorktrees(t *testing.T) {
 		t.Fatal("kept worktree or shared dir damaged")
 	}
 	read(t, filepath.Join(dir, "keep.links.json"))
-	if list := runGit(t, "worktree", "list"); strings.Count(list, "\n") != 2 {
+	if list := testkit.Git(t, "worktree", "list"); strings.Count(list, "\n") != 2 {
 		t.Fatalf("worktrees = %s", list)
 	}
 	if err := PruneWorktrees(t.Context(), root, filepath.Join(dir, "none"), nil); err != nil {

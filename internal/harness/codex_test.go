@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nushey/relay/internal/testkit"
 )
 
 func TestCodexAppServer(t *testing.T) {
@@ -502,11 +504,11 @@ func TestCodexProcess(t *testing.T) {
 		}
 		reply(start, map[string]any{"turn": map[string]string{"id": turnID, "status": "inProgress"}})
 		if mode == "stuck" {
-			hangWithChild()
+			testkit.HangWithChild()
 		}
 		if mode == "cancel" || mode == "cancel-child" {
 			if mode == "cancel-child" {
-				startChild()
+				testkit.StartChild()
 			}
 			interrupt := read("turn/interrupt")
 			if string(interrupt.Params) != `{"threadId":"thread-1","turnId":"turn-0"}` {
