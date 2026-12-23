@@ -35,7 +35,7 @@ func (a *app) openSession(ctx context.Context) {
 	h := a.conversation.snapshot()
 	if h.ID != "" && h.NativeID == "" {
 		a.system("No recoverable native session ID. History is loaded; use /model to start another thread.")
-	} else if err := a.open(ctx, h.Harness, h.Model, h.NativeID); err != nil {
+	} else if err := a.openOrchestrator(ctx, h.Harness, h.Model, h.NativeID, h.ID != "" || !a.interactive()); err != nil {
 		a.fail(err.Error() + " · Use /model to start another thread.")
 	}
 }
@@ -51,20 +51,33 @@ func (a *app) resetSession(ctx context.Context) error {
 	if err := a.coord.Idle(); err != nil {
 		return err
 	}
+	a.setLoading("Starting session…")
+	cleared := false
+	defer func() {
+		if !cleared {
+			a.setLoading("")
+		}
+	}()
 	dirs := a.sessionWorktrees()
 	if len(dirs) > 0 {
 		if err := a.saveStarted(); err != nil {
 			return err
 		}
 	}
-	cleaned := a.removeWorktrees(ctx, dirs)
+	cleaned, warnings := a.removeWorktrees(ctx, dirs)
 	if cleaned > 0 {
 		if err := a.saveStarted(); err != nil {
+			for _, w := range warnings {
+				a.fail(w)
+			}
 			return err
 		}
 	}
 	h := a.conversation.snapshot()
 	if err := a.coord.Reset(); err != nil {
+		for _, w := range warnings {
+			a.fail(w)
+		}
 		return err
 	}
 	a.conversation.close()
@@ -73,16 +86,22 @@ func (a *app) resetSession(ctx context.Context) error {
 	a.ui.Clear()
 	a.activity.publish()
 	a.prepareWorktrees(ctx)
-	if cleaned > 0 {
-		a.system(fmt.Sprintf("Removed %d preserved worktree(s).", cleaned))
-	}
-	if err := a.open(ctx, h.Harness, h.Model, ""); err != nil {
+	if err := a.openOrchestrator(ctx, h.Harness, h.Model, "", !a.interactive()); err != nil {
 		a.fail(err.Error() + " · Use /model to start another thread.")
 	}
 	a.refreshBranch(ctx)
-	a.updateStatus()
+	for _, w := range warnings {
+		a.fail(w)
+	}
+	if cleaned > 0 && !a.interactive() {
+		a.system(fmt.Sprintf("Removed %d preserved worktree(s).", cleaned))
+	}
+	cleared = true
+	a.setLoading("")
 	a.publishSkills()
-	a.system("Started a new session.")
+	if !a.interactive() {
+		a.system("Started a new session.")
+	}
 	return nil
 }
 
@@ -146,6 +165,7 @@ func (a *app) resumeSession(ctx context.Context) error {
 	}
 	a.conversation.close()
 	a.resetSessionState()
+	a.setLoading("Resuming session…")
 	a.ui.Clear()
 	a.conversation.load(selected)
 	a.replayHistory(selected.Entries, interrupted)
@@ -154,7 +174,7 @@ func (a *app) resumeSession(ctx context.Context) error {
 	a.activity.publish()
 	a.openSession(ctx)
 	a.refreshBranch(ctx)
-	a.updateStatus()
+	a.setLoading("")
 	a.publishSkills()
 	a.announcePause()
 	return nil

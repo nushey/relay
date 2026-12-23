@@ -71,6 +71,7 @@ type Status struct {
 	Repo          string
 	Branch        string
 	State         string
+	Loading       string
 	Mode          string
 	PendingMode   string
 }

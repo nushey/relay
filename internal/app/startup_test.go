@@ -1,11 +1,15 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
+	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
@@ -155,4 +159,176 @@ func TestConverseContinuesAfterCommandErrors(t *testing.T) {
 	if err := a.converse(t.Context()); err != nil || !strings.Contains(output.String(), "Use /model CLI/model") {
 		t.Fatal(err, output.String())
 	}
+}
+
+func TestOpenSessionInteractiveQuietOnlyForFreshSession(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: resume, ModelName: model}, nil
+	}
+
+	var output strings.Builder
+	a.setUI(tui.UI{
+		Emit:   captureUI(&output).Emit,
+		Status: func(tui.Status) {},
+	})
+	a.openSession(t.Context())
+	if output.Len() != 0 {
+		t.Fatalf("fresh interactive openSession emitted %q, want empty", output.String())
+	}
+
+	a.conversation.load(session.History{ID: "saved-1", Harness: "fake", Model: "m", NativeID: "native-1"})
+	a.openSession(t.Context())
+	if !strings.Contains(output.String(), "Orchestrator · fake · requested m · observed m") {
+		t.Fatalf("resumed interactive openSession missing announcement: %q", output.String())
+	}
+
+	output.Reset()
+	a.conversation.load(session.History{Harness: "fake", Model: "m"})
+	a.setUI(captureUI(&output))
+	a.openSession(t.Context())
+	if !strings.Contains(output.String(), "Orchestrator · fake · requested m · observed m") {
+		t.Fatalf("fresh plain openSession missing announcement: %q", output.String())
+	}
+}
+
+func TestStartLoadingAndOutputModes(t *testing.T) {
+	t.Run("interactive fresh start defers warnings until open finishes", func(t *testing.T) {
+		store := tempStore(t, false)
+		var out strings.Builder
+		var status tui.Status
+		var loadingAtDiscover, loadingAtOpen, loadingAtChat string
+		var outputAtOpen string
+		ask := func(p tui.Prompt) string {
+			if p.Kind == tui.Chat {
+				loadingAtChat = status.Loading
+				return "/exit"
+			}
+			return ""
+		}
+		ui := tui.UI{
+			Emit:   captureUI(&out).Emit,
+			Status: func(s tui.Status) { status = s },
+		}
+		a := newApp(store, ask, ui)
+		a.discoverAll = func(context.Context) registry.Discovery {
+			loadingAtDiscover = status.Loading
+			return registry.Discovery{
+				Models:      map[string][]string{"codex": {"m"}},
+				Unavailable: map[string]string{"agy": "not installed"},
+			}
+		}
+		a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+			loadingAtOpen = status.Loading
+			outputAtOpen = out.String()
+			return &harnesstest.Agent{NativeID: "t1", ModelName: model}, nil
+		}
+		if err := a.start(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		if loadingAtDiscover != "Discovering models…" || loadingAtOpen != "Starting session…" || loadingAtChat != "" {
+			t.Fatalf("loading states: discover=%q open=%q chat=%q", loadingAtDiscover, loadingAtOpen, loadingAtChat)
+		}
+		if outputAtOpen != "" {
+			t.Fatalf("warnings emitted before open finished: %q", outputAtOpen)
+		}
+		if !strings.Contains(out.String(), "agy unavailable · not installed") {
+			t.Fatalf("deferred warning missing after setup: %q", out.String())
+		}
+		for _, unwanted := range []string{"Discovering sessions and models", "Orchestrator ·", "/models · /model"} {
+			if strings.Contains(out.String(), unwanted) {
+				t.Fatalf("interactive startup emitted boilerplate %q in %q", unwanted, out.String())
+			}
+		}
+	})
+
+	t.Run("interactive clean start leaves transcript empty for welcome screen", func(t *testing.T) {
+		store := tempStore(t, false)
+		var out strings.Builder
+		ask := func(tui.Prompt) string { return "/exit" }
+		ui := tui.UI{
+			Emit:   captureUI(&out).Emit,
+			Status: func(tui.Status) {},
+		}
+		a := newApp(store, ask, ui)
+		a.discoverAll = func(context.Context) registry.Discovery {
+			return registry.Discovery{Models: map[string][]string{"codex": {"m"}}}
+		}
+		a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+			return &harnesstest.Agent{NativeID: "t1", ModelName: model}, nil
+		}
+		if err := a.start(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		if out.Len() != 0 {
+			t.Fatalf("clean interactive startup emitted %q, want empty", out.String())
+		}
+	})
+
+	t.Run("interactive resume replays history before discovery", func(t *testing.T) {
+		store := tempStore(t, false)
+		saved := session.History{
+			Harness:  "codex",
+			Model:    "m",
+			NativeID: "native-1",
+			Entries:  []session.Entry{{Role: session.RoleUser, Text: "earlier message"}},
+		}
+		if err := store.Save(&saved); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		var status tui.Status
+		var outputAtDiscover, loadingAtDiscover, loadingAtOpen, loadingAtChat string
+		ask := func(p tui.Prompt) string {
+			if p.Kind == tui.Select {
+				return saved.ID
+			}
+			loadingAtChat = status.Loading
+			return "/exit"
+		}
+		ui := tui.UI{
+			Emit:   captureUI(&out).Emit,
+			Status: func(s tui.Status) { status = s },
+		}
+		a := newApp(store, ask, ui)
+		a.discoverAll = func(context.Context) registry.Discovery {
+			outputAtDiscover = out.String()
+			loadingAtDiscover = status.Loading
+			return registry.Discovery{Models: map[string][]string{"codex": {"m"}}}
+		}
+		a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+			loadingAtOpen = status.Loading
+			return &harnesstest.Agent{NativeID: resume, ModelName: model}, nil
+		}
+		if err := a.start(t.Context(), []string{"resume"}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(outputAtDiscover, "earlier message") {
+			t.Fatalf("resumed history not visible during discovery: %q", outputAtDiscover)
+		}
+		if loadingAtDiscover != "Discovering models…" || loadingAtOpen != "Starting session…" || loadingAtChat != "" {
+			t.Fatalf("resume loading states: discover=%q open=%q chat=%q", loadingAtDiscover, loadingAtOpen, loadingAtChat)
+		}
+	})
+
+	t.Run("plain mode keeps discovery, orchestrator, and help output", func(t *testing.T) {
+		store := tempStore(t, false)
+		var out strings.Builder
+		a := newApp(store, func(tui.Prompt) string { return "/exit" }, captureUI(&out))
+		a.discoverAll = func(context.Context) registry.Discovery {
+			return registry.Discovery{Models: map[string][]string{"codex": {"m"}}}
+		}
+		a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+			return &harnesstest.Agent{NativeID: "t1", ModelName: model}, nil
+		}
+		if err := a.start(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"Discovering sessions and models…", "Orchestrator · codex", help} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("plain startup missing %q in %q", want, out.String())
+			}
+		}
+	})
 }

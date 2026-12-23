@@ -135,3 +135,50 @@ func TestPendingModeDisplayAndShiftTabCycle(t *testing.T) {
 		t.Fatal("shift+tab should be ignored during picker")
 	}
 }
+
+func TestEmptyViewActsAsLoaderUntilSetupFinishes(t *testing.T) {
+	m := &model{width: 80, height: 24, jobBarRow: -1}
+	m.Update(statusMsg{Repo: "relay", Mode: "ask", Loading: "Discovering models…"})
+	loadingView := ansi.Strip(m.View().Content)
+	if !strings.Contains(loadingView, "⇄ Relay") || !strings.Contains(loadingView, "◌ Discovering models…") || !strings.Contains(loadingView, "◌ Loading…") {
+		t.Fatalf("loading view missing expected elements:\n%s", loadingView)
+	}
+	if strings.Contains(loadingView, "Multi-model chat") {
+		t.Fatalf("idle subtitle should be hidden while loading:\n%s", loadingView)
+	}
+
+	m.Update(entryMsg{Role: RoleUser, Text: "Restored prompt"})
+	resumingView := ansi.Strip(m.View().Content)
+	if !strings.Contains(resumingView, "Restored prompt") || !strings.Contains(resumingView, "◌ Discovering models…") {
+		t.Fatalf("existing entries should stay visible with header loading badge:\n%s", resumingView)
+	}
+
+	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "ask", Loading: "Starting session…"})
+	m.Update(clearMsg{})
+	restarting := ansi.Strip(m.View().Content)
+	if !strings.Contains(restarting, "◌ Starting session…") || strings.Contains(restarting, "Multi-model chat") {
+		t.Fatalf("reset loading view wrong:\n%s", restarting)
+	}
+
+	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "ask", Loading: ""})
+	ready := ansi.Strip(m.View().Content)
+	if !strings.Contains(ready, "⇄ Relay") || !strings.Contains(ready, "Multi-model chat · F2 model · /help commands") {
+		t.Fatalf("clean ready view should stay on welcome screen:\n%s", ready)
+	}
+
+	m.Update(entryMsg{Role: RoleUser, Text: "Hello"})
+	started := ansi.Strip(m.View().Content)
+	if !strings.Contains(started, "Hello") || strings.Contains(started, "Multi-model chat") {
+		t.Fatalf("first message should replace welcome screen:\n%s", started)
+	}
+
+	for _, width := range []int{1, 2, 4, 6, 7, 10} {
+		for _, loading := range []string{"", "Discovering models…"} {
+			for _, row := range renderEmpty(width, 6, loading) {
+				if lipgloss.Width(row) > width {
+					t.Fatalf("renderEmpty(width=%d, loading=%q) overflowed: %q", width, loading, ansi.Strip(row))
+				}
+			}
+		}
+	}
+}
