@@ -567,3 +567,172 @@ func TestModeCycleDuringRestartMatchesNewAgent(t *testing.T) {
 		t.Fatalf("after turn: mode=%s pending=%s", current, pending)
 	}
 }
+
+type relaunchRun struct {
+	*app
+	store  *session.Store
+	output strings.Builder
+	status tui.Status
+	reject bool
+	opened []harness.Mode
+	turns  []harness.Mode
+	onOpen func()
+}
+
+func relaunchApp(t *testing.T, mode harness.Mode, turn func(a *app, input string) (string, error)) *relaunchRun {
+	t.Helper()
+	r := &relaunchRun{store: tempStore(t, false)}
+	if err := r.store.SaveMode(string(mode)); err != nil {
+		t.Fatal(err)
+	}
+	r.app = fakeApp(t, r.store, session.History{}, nil, nil)
+	r.modes.current = mode
+	r.setUI(tui.UI{Emit: captureUI(&r.output).Emit, Status: func(s tui.Status) { r.status = s }})
+	r.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+		launched := r.modes.current
+		r.opened = append(r.opened, launched)
+		if r.reject {
+			return nil, harness.ErrModeRejected
+		}
+		if r.onOpen != nil {
+			r.onOpen()
+		}
+		return &harnesstest.Agent{NativeID: "p1", ModelName: model, OnTurn: func(_ context.Context, input string) (string, error) {
+			r.turns = append(r.turns, launched)
+			return turn(r.app, input)
+		}}, nil
+	}
+	if err := r.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (r *relaunchRun) expectMode(t *testing.T, want harness.Mode) {
+	t.Helper()
+	saved, err := r.store.Mode()
+	if current, pending := r.modes.state(); current != want || pending != "" || r.status.Mode != string(want) || saved != string(want) || err != nil {
+		t.Fatalf("want %s: current=%s pending=%s header=%s saved=%s err=%v\n%s", want, current, pending, r.status.Mode, saved, err, r.output.String())
+	}
+}
+
+func delegateOnce(worker *harnesstest.Agent) func(*app, string) (string, error) {
+	delegated := false
+	return func(a *app, _ string) (string, error) {
+		if delegated {
+			return "ok", nil
+		}
+		delegated = true
+		a.subagent = func(context.Context, harness.Options, string, string, string) (harness.Agent, error) {
+			return worker, nil
+		}
+		_, err := a.coord.Delegate(session.Request{Harness: "alt", Model: "x", Task: "work"})
+		return "queued", err
+	}
+}
+
+func TestFailedRelaunchAfterWorkerModeChangeKeepsStricterMode(t *testing.T) {
+	for name, setModeErr := range map[string]error{"applied live": nil, "pending": harness.ErrLiveModeUnsupported} {
+		t.Run(name, func(t *testing.T) {
+			var r *relaunchRun
+			worker := &harnesstest.Agent{
+				NativeID: "w1", ModelName: "x",
+				OnSetMode: func(context.Context, harness.Mode) error { return setModeErr },
+				OnTurn: func(context.Context, string) (string, error) {
+					r.modes.cycle(t.Context())
+					r.reject = true
+					return "sub done", nil
+				},
+			}
+			r = relaunchApp(t, harness.ModeYolo, delegateOnce(worker))
+			if err := r.chat(t.Context(), "delegate"); err != nil {
+				t.Fatal(err)
+			}
+			r.expectMode(t, harness.ModeAsk)
+			if !strings.Contains(r.output.String(), "mode is now ask:") {
+				t.Fatalf("missing error:\n%s", r.output.String())
+			}
+			if err := r.chat(t.Context(), "still rejected"); err != nil {
+				t.Fatal(err)
+			}
+			r.expectMode(t, harness.ModeAsk)
+			r.reject = false
+			if err := r.chat(t.Context(), "accepted"); err != nil {
+				t.Fatal(err)
+			}
+			r.expectMode(t, harness.ModeAsk)
+			if !slices.Equal(r.turns, []harness.Mode{harness.ModeYolo, harness.ModeAsk}) {
+				t.Fatalf("turns ran in %v, opened %v", r.turns, r.opened)
+			}
+			if slices.Contains(r.opened[1:], harness.ModeYolo) {
+				t.Fatalf("reopened in the old mode: %v", r.opened)
+			}
+		})
+	}
+}
+
+func TestFailedSwitchToStricterModeKeepsIt(t *testing.T) {
+	for name, test := range map[string]struct {
+		from, to harness.Mode
+		change   func(t *testing.T, r *relaunchRun)
+	}{
+		"command": {harness.ModeAuto, harness.ModeAsk, func(t *testing.T, r *relaunchRun) {
+			if _, err := r.command(t.Context(), "/mode ask"); err == nil || !strings.Contains(err.Error(), "mode is now ask:") {
+				t.Fatal(err)
+			}
+		}},
+		"idle cycle": {harness.ModeYolo, harness.ModeAsk, func(t *testing.T, r *relaunchRun) {
+			r.modes.cycle(t.Context())
+		}},
+		"pending": {harness.ModeYolo, harness.ModeAuto, func(t *testing.T, r *relaunchRun) {
+			r.modes.pending = harness.ModeAuto
+			if err := r.chat(t.Context(), "hello"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := relaunchApp(t, test.from, func(*app, string) (string, error) { return "ok", nil })
+			r.reject = true
+			test.change(t, r)
+			r.expectMode(t, test.to)
+			if (name != "command" && !strings.Contains(r.output.String(), "mode is now "+string(test.to))) || len(r.turns) != 0 {
+				t.Fatalf("turns ran in %v:\n%s", r.turns, r.output.String())
+			}
+			r.reject = false
+			if err := r.chat(t.Context(), "again"); err != nil {
+				t.Fatal(err)
+			}
+			r.expectMode(t, test.to)
+			if !slices.Equal(r.turns, []harness.Mode{test.to}) || slices.Contains(r.opened[1:], test.from) {
+				t.Fatalf("turns ran in %v, opened %v", r.turns, r.opened)
+			}
+		})
+	}
+}
+
+func TestSessionSaveErrorAfterRelaunchKeepsAppliedMode(t *testing.T) {
+	t.Run("command", func(t *testing.T) {
+		r := relaunchApp(t, harness.ModeYolo, nil)
+		r.conversation.history.ID = "invalid/id"
+		if _, err := r.command(t.Context(), "/mode ask"); err == nil || !strings.Contains(err.Error(), "invalid session ID") {
+			t.Fatal(err)
+		}
+		r.expectMode(t, harness.ModeAsk)
+	})
+	t.Run("worker", func(t *testing.T) {
+		var r *relaunchRun
+		worker := &harnesstest.Agent{
+			NativeID: "w1", ModelName: "x",
+			OnSetMode: func(context.Context, harness.Mode) error { return nil },
+			OnTurn: func(context.Context, string) (string, error) {
+				r.modes.cycle(t.Context())
+				r.onOpen = func() { r.conversation.history.ID = "invalid/id" }
+				return "sub done", nil
+			},
+		}
+		r = relaunchApp(t, harness.ModeYolo, delegateOnce(worker))
+		_ = r.chat(t.Context(), "delegate")
+		r.expectMode(t, harness.ModeAsk)
+	})
+}

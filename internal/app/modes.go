@@ -101,9 +101,14 @@ func (m *modes) switchLocked(ctx context.Context, mode, fallback harness.Mode) e
 	m.setState(mode, "")
 	if m.conversation.stop() {
 		if err := m.openThread(ctx); err != nil {
-			m.setState(fallback, "")
+			kept := stricter(mode, fallback)
+			m.setState(kept, "")
 			m.status()
-			return fmt.Errorf("mode is still %s: %w", fallback, err)
+			verb := "still"
+			if kept != fallback {
+				verb = "now"
+			}
+			return errors.Join(fmt.Errorf("mode is %s %s: %w", verb, kept, err), m.store.SaveMode(string(kept)))
 		}
 	}
 	m.status()
@@ -112,15 +117,21 @@ func (m *modes) switchLocked(ctx context.Context, mode, fallback harness.Mode) e
 		harness.ModeAuto: "each CLI decides what needs your approval",
 		harness.ModeYolo: "commands and file edits run without approval",
 	}[mode])
-	if err := m.saveSession(); err != nil {
-		return err
+	return errors.Join(m.store.SaveMode(string(mode)), m.saveSession())
+}
+
+func stricter(a, b harness.Mode) harness.Mode {
+	if a == harness.ModeAsk || b == harness.ModeYolo {
+		return a
 	}
-	return m.store.SaveMode(string(mode))
+	return b
 }
 
 func (m *modes) beginTurn(ctx context.Context) (context.Context, context.CancelFunc) {
 	defer m.hold()()
-	m.applyPendingLocked(ctx)
+	if err := m.applyPendingLocked(ctx); err != nil {
+		m.fail(err.Error())
+	}
 	turn, cancel := context.WithCancel(ctx)
 	m.setTurn(turn)
 	return turn, cancel
@@ -129,51 +140,54 @@ func (m *modes) beginTurn(ctx context.Context) (context.Context, context.CancelF
 func (m *modes) endTurn(ctx context.Context) {
 	defer m.hold()()
 	m.setTurn(nil)
-	m.applyPendingLocked(ctx)
-}
-
-func (m *modes) applyPendingLocked(ctx context.Context) {
-	if ctx.Err() != nil {
-		return
-	}
-	current, pending := m.state()
-	m.setState(current, "")
-	if pending == "" || pending == current {
-		return
-	}
-	if err := m.switchLocked(ctx, pending, current); err != nil {
+	if err := m.applyPendingLocked(ctx); err != nil {
 		m.fail(err.Error())
 	}
 }
 
+func (m *modes) applyPendingLocked(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	current, pending := m.state()
+	m.setState(current, "")
+	if pending == "" || pending == current {
+		return nil
+	}
+	return m.switchLocked(ctx, pending, current)
+}
+
 func (m *modes) prepareAgent(ctx context.Context) error {
 	defer m.hold()()
-	m.syncAgentLocked(ctx)
+	if err := m.syncAgentLocked(ctx); err != nil {
+		return err
+	}
 	if agent, _ := m.conversation.launched(); agent != nil && !agent.Alive() {
 		return m.reopen(ctx)
 	}
 	return nil
 }
 
-func (m *modes) syncAgentLocked(ctx context.Context) {
+func (m *modes) syncAgentLocked(ctx context.Context) error {
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
 	current, pending := m.state()
+	var err error
 	if pending != "" && pending != current {
-		m.applyPendingLocked(ctx)
-		return
+		err = m.applyPendingLocked(ctx)
+	} else if agent, launched := m.conversation.launched(); agent != nil && launched != "" && launched != current {
+		err = m.switchLocked(ctx, current, launched)
 	}
-	agent, launched := m.conversation.launched()
-	if agent == nil || launched == "" || launched == current {
-		return
+	if err == nil {
+		return nil
 	}
-	if err := m.switchLocked(ctx, current, launched); err != nil {
-		if saveErr := m.store.SaveMode(string(launched)); saveErr != nil {
-			m.fail(saveErr.Error())
-		}
-		m.fail(err.Error())
+	current, _ = m.state()
+	if _, launched := m.conversation.launched(); launched != current {
+		return err
 	}
+	m.fail(err.Error())
+	return nil
 }
 
 func nextMode(mode harness.Mode) harness.Mode {
@@ -307,7 +321,9 @@ func (m *modes) startWorker(ctx context.Context, jobID, label string) harness.Mo
 	idle := len(m.workers) == 0
 	m.stateMu.Unlock()
 	if idle {
-		m.applyPendingLocked(ctx)
+		if err := m.applyPendingLocked(ctx); err != nil {
+			m.fail(err.Error())
+		}
 	}
 	m.stateMu.Lock()
 	mode := cmp.Or(m.pending, m.current)
