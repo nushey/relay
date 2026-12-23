@@ -178,9 +178,16 @@ func TestCaseCollision(t *testing.T) {
 	}
 	root := seedRepo(t, map[string]string{"Foo.go": "a\n"})
 	base := snapshot(t, root, "").SHA
-	result := writer(t, root, base, map[string]string{"foo.go": "b\n"})
 	testkit.Git(t, "config", "core.ignorecase", "true")
-	if err := ApplyTreeDelta(t.Context(), root, base, result.CommitSHA); !errors.Is(err, ErrCaseCollision) {
+	blob := strings.TrimSpace(testkit.Git(t, "rev-parse", base+":Foo.go"))
+	testkit.Git(t, "-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", "100644,"+blob+",foo.go")
+	tree := strings.TrimSpace(testkit.Git(t, "write-tree"))
+	result := strings.TrimSpace(testkit.Git(t, "commit-tree", tree, "-p", base, "-m", "collision"))
+	testkit.Git(t, "read-tree", base)
+	if names := treeNames(t, result); !slices.Equal(names, []string{"Foo.go", "foo.go"}) {
+		t.Fatalf("tree = %v", names)
+	}
+	if err := ApplyTreeDelta(t.Context(), root, base, result); !errors.Is(err, ErrCaseCollision) {
 		t.Fatalf("apply err = %v", err)
 	}
 }
