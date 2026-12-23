@@ -535,7 +535,7 @@ func TestClaudeCancel(t *testing.T) {
 		}
 		defer claude.Close()
 		id := claude.ID()
-		cancelWithChild(t, func(ctx context.Context) error {
+		testkit.CancelWithChild(t, func(ctx context.Context) error {
 			_, err := claude.Turn(ctx, "first")
 			return err
 		})
@@ -995,7 +995,7 @@ func TestClaudeCloseWaitsForTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cancelWithChild(t, func(ctx context.Context) error {
+	testkit.CancelWithChild(t, func(ctx context.Context) error {
 		finished := make(chan struct{})
 		stop := context.AfterFunc(ctx, func() {
 			claude.Close()

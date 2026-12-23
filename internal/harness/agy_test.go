@@ -145,8 +145,9 @@ func TestAgyCancel(t *testing.T) {
 	})
 	t.Run("ends a stuck process", func(t *testing.T) {
 		var agy *Agy
-		cancelWithChild(t, func(ctx context.Context) error {
+		testkit.CancelWithChild(t, func(ctx context.Context) error {
 			agy = start(t, "stuck")
+			agy.grace = 200 * time.Millisecond
 			_, err := agy.Turn(ctx, "first")
 			return err
 		})
@@ -375,25 +376,19 @@ func TestAgyProcess(t *testing.T) {
 }
 
 func TestAgyPermissionPreservedForRelayToolTitle(t *testing.T) {
-	var out strings.Builder
-	a := &Agy{
-		id:      "native-session",
-		process: &process[acpFrame]{input: json.NewEncoder(&out)},
-	}
+	a := &Agy{id: "native-session"}
 	prompted := false
 	a.options.Host = testHost{approve: func(Permission) bool {
 		prompted = true
 		return false
 	}}
 	params := json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"relay_abc/list_models"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
-	if err := a.answerRequest(acpFrame{ID: json.RawMessage(`"p1"`), Method: "session/request_permission", Params: params}); err != nil {
-		t.Fatal(err)
-	}
+	reply := encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`"p1"`), Method: "session/request_permission", Params: params}))
 	if !prompted {
 		t.Fatal("ACP permission prompt was bypassed without user approval")
 	}
-	if !strings.Contains(out.String(), `"optionId":"no"`) {
-		t.Fatalf("unexpected permission reply: %s", out.String())
+	if !strings.Contains(reply, `"optionId":"no"`) {
+		t.Fatalf("unexpected permission reply: %s", reply)
 	}
 }
 
@@ -440,12 +435,11 @@ func TestAgyModes(t *testing.T) {
 		t.Fatalf("rejected set_mode error = %v", err)
 	}
 
-	var out strings.Builder
 	asked := false
-	a := &Agy{id: "s", process: &process[acpFrame]{input: json.NewEncoder(&out)}, options: Options{Mode: ModeYolo, Host: testHost{approve: func(Permission) bool { asked = true; return false }}}}
+	a := &Agy{id: "s", options: Options{Mode: ModeYolo, Host: testHost{approve: func(Permission) bool { asked = true; return false }}}}
 	params := json.RawMessage(`{"sessionId":"s","toolCall":{},"options":[{"optionId":"forever","kind":"allow_always"},{"optionId":"no","kind":"reject_once"}]}`)
-	if err := a.answerRequest(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params}); err != nil || !asked || !strings.Contains(out.String(), `"optionId":"no"`) {
-		t.Fatalf("permanent approval = %s, asked = %t, %v", out.String(), asked, err)
+	if reply := encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params})); !asked || !strings.Contains(reply, `"optionId":"no"`) {
+		t.Fatalf("permanent approval = %s, asked = %t", reply, asked)
 	}
 }
 
@@ -750,21 +744,19 @@ func TestAgyReadOnly(t *testing.T) {
 	}
 
 	for _, kind := range []string{"edit", "delete", "move"} {
-		var out strings.Builder
-		a := &Agy{id: "s", process: &process[acpFrame]{input: json.NewEncoder(&out)}, options: Options{Mode: ModeYolo, ReadOnly: true, Host: testHost{approve: func(Permission) bool { return true }}}}
+		a := &Agy{id: "s", options: Options{Mode: ModeYolo, ReadOnly: true, Host: testHost{approve: func(Permission) bool { return true }}}}
 		params := json.RawMessage(`{"sessionId":"s","toolCall":{"kind":"` + kind + `"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
-		if err := a.answerRequest(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params}); err != nil || !strings.Contains(out.String(), `"optionId":"no"`) {
-			t.Fatalf("%s reply = %s, %v", kind, out.String(), err)
+		if reply := encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params})); !strings.Contains(reply, `"optionId":"no"`) {
+			t.Fatalf("%s reply = %s", kind, reply)
 		}
 	}
 
 	for _, kind := range []string{"execute", "other"} {
-		var out strings.Builder
 		asked := 0
-		a := &Agy{id: "s", process: &process[acpFrame]{input: json.NewEncoder(&out)}, options: Options{Mode: ModeYolo, ReadOnly: true, Host: testHost{approve: func(Permission) bool { asked++; return false }}}}
+		a := &Agy{id: "s", options: Options{Mode: ModeYolo, ReadOnly: true, Host: testHost{approve: func(Permission) bool { asked++; return false }}}}
 		params := json.RawMessage(`{"sessionId":"s","toolCall":{"kind":"` + kind + `"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)
-		if err := a.answerRequest(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params}); err != nil || asked != 1 || !strings.Contains(out.String(), `"optionId":"no"`) {
-			t.Fatalf("%s reply = %s, asked = %d, %v", kind, out.String(), asked, err)
+		if reply := encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: params})); asked != 1 || !strings.Contains(reply, `"optionId":"no"`) {
+			t.Fatalf("%s reply = %s, asked = %d", kind, reply, asked)
 		}
 	}
 

@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nushey/relay/internal/harness/process"
 )
 
 type claudeCommand func(context.Context, string, ...string) *exec.Cmd
@@ -215,7 +217,7 @@ func claudeSessionID() string {
 func claudeResumable(ctx context.Context, command claudeCommand, id, workDir string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	return claudeStream(ctx, command, workDir, []string{"--no-session-persistence", "--resume=" + id}, "", func(in *json.Encoder, out *json.Decoder) error {
+	return claudeStream(ctx, command, workDir, []string{"--no-session-persistence", "--resume=" + id}, nil, func(in *json.Encoder, out *json.Decoder) error {
 		if err := in.Encode(map[string]any{
 			"type": "control_request", "request_id": "relay-init",
 			"request": map[string]string{"subtype": "initialize"},
@@ -465,7 +467,7 @@ func claudeModels(ctx context.Context, command claudeCommand) (Models, error) {
 		return Models{}, err
 	}
 	var models Models
-	err := claudeStream(ctx, command, "", []string{"--no-session-persistence"}, "", func(in *json.Encoder, out *json.Decoder) error {
+	err := claudeStream(ctx, command, "", []string{"--no-session-persistence"}, nil, func(in *json.Encoder, out *json.Decoder) error {
 		err := in.Encode(map[string]any{
 			"type": "control_request", "request_id": "relay-init",
 			"request": map[string]string{"subtype": "initialize"},
@@ -550,7 +552,7 @@ func claudeUsage(ctx context.Context, command claudeCommand) ProviderUsage {
 		u.Err = err.Error()
 		return u
 	}
-	err := claudeStream(ctx, command, "", []string{"--no-session-persistence"}, "", func(in *json.Encoder, out *json.Decoder) error {
+	err := claudeStream(ctx, command, "", []string{"--no-session-persistence"}, nil, func(in *json.Encoder, out *json.Decoder) error {
 		if err := in.Encode(map[string]any{
 			"type": "control_request", "request_id": "relay-init",
 			"request": map[string]string{"subtype": "initialize"},
@@ -725,7 +727,7 @@ func claudeTurnWith(ctx context.Context, command claudeCommand, args []string, e
 	var text, observedModel, id string
 	streamCtx, abort := context.WithCancelCause(ctx)
 	defer abort(nil)
-	err := claudeStream(streamCtx, command, options.WorkDir, args, options.Secret, func(in *json.Encoder, out *json.Decoder) error {
+	err := claudeStream(streamCtx, command, options.WorkDir, args, options.redact, func(in *json.Encoder, out *json.Decoder) error {
 		var permissions sync.WaitGroup
 		defer permissions.Wait()
 		active := &claudeActiveTurn{
@@ -854,7 +856,7 @@ func claudeSubscription(ctx context.Context, command claudeCommand) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := command(ctx, "claude", "auth", "status")
-	var stderr stderrTail
+	var stderr process.StderrTail
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = 5 * time.Second
 	data, err := cmd.Output()
@@ -867,7 +869,7 @@ func claudeSubscription(ctx context.Context, command claudeCommand) error {
 	}
 	if decodeErr := json.Unmarshal(data, &status); decodeErr != nil {
 		if err != nil {
-			return stderr.explain(harnessError("claude", KindAuth, fmt.Sprintf("Claude Code authentication check failed: %s", err), err), "")
+			return stderr.Explain(harnessError("claude", KindAuth, fmt.Sprintf("Claude Code authentication check failed: %s", err), err), nil)
 		}
 		return harnessError("claude", KindAuth, "Claude Code returned an invalid authentication status", nil)
 	}
@@ -875,7 +877,7 @@ func claudeSubscription(ctx context.Context, command claudeCommand) error {
 		return harnessError("claude", KindAuth, "Claude Code requires a Claude subscription login", nil)
 	}
 	if err != nil {
-		return stderr.explain(harnessError("claude", KindAuth, fmt.Sprintf("Claude Code authentication check failed: %s", err), err), "")
+		return stderr.Explain(harnessError("claude", KindAuth, fmt.Sprintf("Claude Code authentication check failed: %s", err), err), nil)
 	}
 	if status.AuthMethod != "claude.ai" {
 		return harnessError("claude", KindAuth, "Claude Code is authenticated without a Claude subscription", nil)
@@ -983,42 +985,42 @@ func claudeQuestions(input json.RawMessage, options Options) map[string]any {
 	return map[string]any{"behavior": "allow", "updatedInput": fields}
 }
 
-func claudeStream(ctx context.Context, command claudeCommand, workDir string, args []string, secret string, exchange func(*json.Encoder, *json.Decoder) error) error {
+func claudeStream(ctx context.Context, command claudeCommand, workDir string, args []string, redact func(string) string, exchange func(*json.Encoder, *json.Decoder) error) error {
 	args = append([]string{"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--permission-prompt-tool=stdio"}, args...)
-	proc, err := launch(ctx, command, workDir, "Claude Code", "claude", args...)
+	proc, err := process.Launch(ctx, command, workDir, "Claude Code", "claude", args...)
 	if err != nil {
 		return err
 	}
-	defer proc.stdin.Close()
-	defer proc.stdout.Close()
-	defer proc.family.release()
-	stopRead := context.AfterFunc(ctx, func() { _ = proc.stdout.Close() })
+	defer proc.Stdin.Close()
+	defer proc.Stdout.Close()
+	defer proc.Release()
+	stopRead := context.AfterFunc(ctx, func() { _ = proc.Stdout.Close() })
 	defer stopRead()
 
-	protocolErr := exchange(json.NewEncoder(proc.stdin), json.NewDecoder(proc.stdout))
-	_ = proc.stdin.Close()
-	timer := time.AfterFunc(5*time.Second, func() {
-		_ = proc.family.kill()
-		_ = proc.stdout.Close()
+	protocolErr := exchange(json.NewEncoder(proc.Stdin), json.NewDecoder(proc.Stdout))
+	_ = proc.Stdin.Close()
+	timer := time.AfterFunc(process.DefaultGrace, func() {
+		proc.Kill()
+		_ = proc.Stdout.Close()
 	})
 	defer timer.Stop()
-	_, _ = io.Copy(io.Discard, proc.stdout)
-	exitErr := proc.cmd.Wait()
+	_, _ = io.Copy(io.Discard, proc.Stdout)
+	exitErr := proc.Cmd.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if protocolErr != nil && !errors.Is(protocolErr, io.EOF) {
 		err := fmt.Errorf("Claude Code stream: %w", protocolErr)
 		if exitErr != nil {
-			return proc.stderr.explain(err, secret)
+			return proc.Stderr.Explain(err, redact)
 		}
 		return err
 	}
 	if exitErr != nil {
-		return proc.stderr.explain(fmt.Errorf("Claude Code process: %w", exitErr), secret)
+		return proc.Stderr.Explain(fmt.Errorf("Claude Code process: %w", exitErr), redact)
 	}
 	if protocolErr != nil {
-		return proc.stderr.explain(errors.New("Claude Code exited before completing its response"), secret)
+		return proc.Stderr.Explain(errors.New("Claude Code exited before completing its response"), redact)
 	}
 	return nil
 }

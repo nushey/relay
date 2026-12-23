@@ -1,4 +1,4 @@
-package harness
+package process
 
 import (
 	"context"
@@ -20,14 +20,6 @@ func TestHangingParent(t *testing.T) {
 	if os.Getenv("RELAY_TEST_PARENT") != "" {
 		testkit.HangWithChild()
 	}
-}
-
-func cancelWithChild(t *testing.T, turn func(context.Context) error) {
-	t.Helper()
-	previous := cancelGrace
-	cancelGrace = 200 * time.Millisecond
-	t.Cleanup(func() { cancelGrace = previous })
-	testkit.CancelWithChild(t, turn)
 }
 
 func TestPrintEnvironment(t *testing.T) {
@@ -73,7 +65,7 @@ func TestRunCommand(t *testing.T) {
 func TestRunCommandKillsChildren(t *testing.T) {
 	t.Run("cancelled", func(t *testing.T) {
 		t.Setenv("RELAY_TEST_PARENT", "1")
-		cancelWithChild(t, func(ctx context.Context) error {
+		testkit.CancelWithChild(t, func(ctx context.Context) error {
 			_, err := RunCommand(ctx, "", testCommand("TestHangingParent"), time.Minute)
 			return err
 		})

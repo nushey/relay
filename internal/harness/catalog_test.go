@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/nushey/relay/internal/testkit"
 )
+
+func TestSurvivingChild(t *testing.T) { testkit.SurvivingChild() }
 
 type testHost struct {
 	approve  func(Permission) bool
@@ -64,24 +68,29 @@ func answerClaude(t *testing.T, options Options, request string) string {
 	return out.String()
 }
 
-func answerCodex(t *testing.T, options Options, method, params string) string {
+func encodeReply(t *testing.T, reply map[string]any) string {
 	t.Helper()
-	var out strings.Builder
-	c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}, options: options}
-	if err := c.answerRequest(codexMessage{ID: json.RawMessage(`1`), Method: method, Params: json.RawMessage(params)}); err != nil {
+	data, err := json.Marshal(reply)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return out.String()
+	return string(data)
+}
+
+func answerCodex(t *testing.T, options Options, method, params string) string {
+	t.Helper()
+	c := &Codex{options: options}
+	reply, err := c.reply(codexMessage{ID: json.RawMessage(`1`), Method: method, Params: json.RawMessage(params)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encodeReply(t, reply)
 }
 
 func answerAgy(t *testing.T, options Options, params string) string {
 	t.Helper()
-	var out strings.Builder
-	a := &Agy{id: "s", process: &process[acpFrame]{input: json.NewEncoder(&out)}, options: options}
-	if err := a.answerRequest(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: json.RawMessage(params)}); err != nil {
-		t.Fatal(err)
-	}
-	return out.String()
+	a := &Agy{id: "s", options: options}
+	return encodeReply(t, a.reply(acpFrame{ID: json.RawMessage(`1`), Method: "session/request_permission", Params: json.RawMessage(params)}))
 }
 
 func TestMissingHost(t *testing.T) {

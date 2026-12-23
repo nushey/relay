@@ -12,6 +12,7 @@ import (
 
 	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/process"
 	"github.com/nushey/relay/internal/session"
 )
 
@@ -140,7 +141,7 @@ func (a *app) provision(ctx context.Context, data *batchData, cfg changes.Worktr
 		return nil
 	}
 	a.progress("Running worktree setup…")
-	if output, err := harness.RunCommand(ctx, wt.Dir, cfg.Setup, setupTimeout); err != nil {
+	if output, err := process.RunCommand(ctx, wt.Dir, cfg.Setup, setupTimeout); err != nil {
 		return fmt.Errorf("worktree setup failed: %w\n%s", err, strings.TrimSpace(output))
 	}
 	tree.workDir = launchDir(data.root, wt.Dir)

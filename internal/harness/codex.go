@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nushey/relay/internal/harness/process"
 )
 
 var codexPolicies = map[Mode]struct{ approval, reviewer, sandbox, applied string }{
@@ -37,7 +39,7 @@ func (codexProvider) Usage(ctx context.Context) ProviderUsage {
 }
 
 type Codex struct {
-	*process[codexMessage]
+	*process.Process[codexMessage]
 	options  Options
 	threadID string
 	model    string
@@ -45,6 +47,7 @@ type Codex struct {
 	early    []codexMessage
 	progress tracker
 	edits    map[string][]string
+	grace    time.Duration
 }
 
 type codexMessage struct {
@@ -82,14 +85,14 @@ func openCodex(ctx context.Context, command func(context.Context, string, ...str
 }
 
 func startCodex(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options) (*Codex, error) {
-	p, err := startProcess[codexMessage](ctx, command, options.WorkDir, "Codex", options.Secret, "codex", "app-server", "--stdio")
+	p, err := process.Start[codexMessage](ctx, command, options.WorkDir, "Codex", options.redact, "codex", "app-server", "--stdio")
 	if err != nil {
 		return nil, err
 	}
-	c := &Codex{process: p, options: options, progress: tracker{options: options}}
+	c := &Codex{Process: p, options: options, progress: tracker{options: options}, grace: process.DefaultGrace}
 	if err := c.initialize(ctx); err != nil {
 		c.Close()
-		if strings.Contains(p.stderr.String(), "failed to initialize sqlite state runtime") {
+		if strings.Contains(p.Stderr(), "failed to initialize sqlite state runtime") {
 			return nil, errors.New("Codex App Server could not initialize SQLite. Check write access to the Codex state directory")
 		}
 		return nil, err
@@ -103,7 +106,7 @@ func (c *Codex) initialize(ctx context.Context) error {
 	}, nil); err != nil {
 		return err
 	}
-	if err := c.send(map[string]any{"method": "initialized"}); err != nil {
+	if err := c.Send(map[string]any{"method": "initialized"}); err != nil {
 		return err
 	}
 	var account struct {
@@ -377,7 +380,7 @@ func (c *Codex) Turn(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	wait, done := grace(ctx)
+	wait, done := process.Grace(ctx, c.grace)
 	defer done()
 	text, err := c.turn(ctx, wait, input)
 	if ctx.Err() != nil {
@@ -402,8 +405,8 @@ func (c *Codex) turn(ctx, wait context.Context, input string) (string, error) {
 		return "", harnessError("codex", KindProtocol, "Codex did not return a turn ID", nil)
 	}
 	stop := context.AfterFunc(ctx, func() {
-		c.family.hold()
-		_ = c.send(map[string]any{"id": "relay-interrupt", "method": "turn/interrupt", "params": map[string]string{
+		c.HoldTree()
+		_ = c.Send(map[string]any{"id": "relay-interrupt", "method": "turn/interrupt", "params": map[string]string{
 			"threadId": c.threadID, "turnId": started.Turn.ID,
 		}})
 	})
@@ -465,9 +468,9 @@ func (c *Codex) turn(ctx, wait context.Context, input string) (string, error) {
 				switch string(event.Turn.Error.Info) {
 				case `"usageLimitExceeded"`, `"rateLimitExceeded"`, `"sessionBudgetExceeded"`, `"apiKeySpendLimitExceeded"`,
 					`"projectSpendLimitExceeded"`, `"organizationSpendLimitExceeded"`, `"gatewaySpendLimitExceeded"`:
-					return text, harnessError("codex", KindQuota, "Codex quota exhausted: "+c.redact(event.Turn.Error.Message), nil)
+					return text, harnessError("codex", KindQuota, "Codex quota exhausted: "+c.options.redact(event.Turn.Error.Message), nil)
 				}
-				return text, harnessError("codex", KindProtocol, fmt.Sprintf("Codex turn %s: %s", event.Turn.Status, c.redact(event.Turn.Error.Message)), nil)
+				return text, harnessError("codex", KindProtocol, fmt.Sprintf("Codex turn %s: %s", event.Turn.Status, c.options.redact(event.Turn.Error.Message)), nil)
 			}
 			return text, harnessError("codex", KindProtocol, fmt.Sprintf("Codex turn %s", event.Turn.Status), nil)
 		}
@@ -481,7 +484,7 @@ func (m codexMessage) turnEvent() bool {
 func (c *Codex) call(ctx context.Context, method string, params, result any) error {
 	c.nextID++
 	id := strconv.Itoa(c.nextID)
-	if err := c.send(map[string]any{"id": c.nextID, "method": method, "params": params}); err != nil {
+	if err := c.Send(map[string]any{"id": c.nextID, "method": method, "params": params}); err != nil {
 		return err
 	}
 	for {
@@ -496,7 +499,7 @@ func (c *Codex) call(ctx context.Context, method string, params, result any) err
 			continue
 		}
 		if message.Error != nil {
-			msg := fmt.Sprintf("Codex %s (%d): %s", method, message.Error.Code, c.redact(message.Error.Message))
+			msg := fmt.Sprintf("Codex %s (%d): %s", method, message.Error.Code, c.options.redact(message.Error.Message))
 			if message.Error.Code == -32600 && strings.Contains(message.Error.Message, "no rollout found") {
 				return harnessError("codex", KindSessionNotFound, msg, errors.New(msg))
 			}
@@ -514,7 +517,7 @@ func (c *Codex) call(ctx context.Context, method string, params, result any) err
 
 func (c *Codex) receive(ctx context.Context) (codexMessage, error) {
 	for {
-		message, err := c.process.receive(ctx)
+		message, err := c.Process.Receive(ctx)
 		if err != nil {
 			return message, err
 		}
@@ -522,7 +525,11 @@ func (c *Codex) receive(ctx context.Context) (codexMessage, error) {
 		if len(message.ID) == 0 || message.Method == "" {
 			return message, nil
 		}
-		if err := c.answerRequest(message); err != nil {
+		reply, err := c.reply(message)
+		if err != nil {
+			return message, err
+		}
+		if err := c.Send(reply); err != nil {
 			return message, err
 		}
 	}
@@ -597,13 +604,13 @@ func (c *Codex) track(message codexMessage) {
 	}
 }
 
-func (c *Codex) answerRequest(message codexMessage) error {
+func (c *Codex) reply(message codexMessage) (map[string]any, error) {
 	reply := map[string]any{"id": message.ID}
 	switch message.Method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
 		request, err := c.permission(message)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		decision := "decline"
 		writes := c.options.ReadOnly && message.Method == "item/fileChange/requestApproval"
@@ -617,7 +624,7 @@ func (c *Codex) answerRequest(message codexMessage) error {
 			Reason      string          `json:"reason"`
 		}
 		if err := json.Unmarshal(message.Params, &request); err != nil {
-			return fmt.Errorf("decode Codex permissions request: %w", err)
+			return nil, fmt.Errorf("decode Codex permissions request: %w", err)
 		}
 		var scopes map[string]json.RawMessage
 		_ = json.Unmarshal(request.Permissions, &scopes)
@@ -642,11 +649,11 @@ func (c *Codex) answerRequest(message codexMessage) error {
 			} `json:"questions"`
 		}
 		if err := json.Unmarshal(message.Params, &request); err != nil {
-			return fmt.Errorf("decode Codex user input request: %w", err)
+			return nil, fmt.Errorf("decode Codex user input request: %w", err)
 		}
 		questions := make([]Question, len(request.Questions))
 		for i, q := range request.Questions {
-			questions[i] = Question{ID: q.ID, Header: c.redact(q.Header), Text: c.redact(q.Question), Choices: q.Options, Other: q.IsOther, Secret: q.IsSecret}
+			questions[i] = Question{ID: q.ID, Header: c.options.redact(q.Header), Text: c.options.redact(q.Question), Choices: q.Options, Other: q.IsOther, Secret: q.IsSecret}
 		}
 		var answers map[string][]string
 		ok := false
@@ -673,7 +680,7 @@ func (c *Codex) answerRequest(message codexMessage) error {
 			} `json:"_meta"`
 		}
 		if err := json.Unmarshal(message.Params, &request); err != nil {
-			return fmt.Errorf("decode Codex elicitation request: %w", err)
+			return nil, fmt.Errorf("decode Codex elicitation request: %w", err)
 		}
 		if request.Meta.Kind == "mcp_tool_call" {
 			tool := strings.Trim(request.ServerName+"/"+request.Meta.Tool, "/")
@@ -684,12 +691,12 @@ func (c *Codex) answerRequest(message codexMessage) error {
 			reply["result"] = result
 			break
 		}
-		c.options.host().Notify(c.redact(fmt.Sprintf("Codex MCP server %s requested input that Relay cannot collect: %s", request.ServerName, request.Message)))
+		c.options.host().Notify(c.options.redact(fmt.Sprintf("Codex MCP server %s requested input that Relay cannot collect: %s", request.ServerName, request.Message)))
 		reply["result"] = map[string]any{"action": "cancel", "content": nil, "_meta": nil}
 	default:
 		reply["error"] = codexRPCError{Code: -32601, Message: "Unsupported Codex server request"}
 	}
-	return c.send(reply)
+	return reply, nil
 }
 
 func (c *Codex) permission(message codexMessage) (Permission, error) {

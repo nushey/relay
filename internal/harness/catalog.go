@@ -180,8 +180,17 @@ func (o Options) host() Host {
 	return o.Host
 }
 
+func redact(text, secret string) string {
+	if secret == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, secret, "[redacted]")
+}
+
+func (o Options) redact(text string) string { return redact(text, o.Secret) }
+
 func (o Options) approve(p Permission) bool {
-	p.Action, p.Detail = redact(p.Action, o.Secret), redact(p.Detail, o.Secret)
+	p.Action, p.Detail = o.redact(p.Action), o.redact(p.Detail)
 	return o.host().Approve(p)
 }
 
@@ -239,7 +248,7 @@ type tracker struct {
 }
 
 func (t *tracker) start(id, label string) {
-	clean := redact(strings.Join(strings.Fields(label), " "), t.options.Secret)
+	clean := t.options.redact(strings.Join(strings.Fields(label), " "))
 	t.id = id
 	t.options.host().Progress(clean)
 	if t.labels == nil {

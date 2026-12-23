@@ -1,4 +1,4 @@
-package harness
+package process
 
 import (
 	"context"
@@ -18,11 +18,10 @@ const (
 	stderrShown = 600
 )
 
-var cancelGrace = 5 * time.Second
+const DefaultGrace = 5 * time.Second
 
-func grace(ctx context.Context) (context.Context, func()) {
+func Grace(ctx context.Context, limit time.Duration) (context.Context, func()) {
 	wait, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	limit := cancelGrace
 	stop := context.AfterFunc(ctx, func() {
 		select {
 		case <-time.After(limit):
@@ -36,12 +35,12 @@ func grace(ctx context.Context) (context.Context, func()) {
 	}
 }
 
-type stderrTail struct {
+type StderrTail struct {
 	mu   sync.Mutex
 	data []byte
 }
 
-func (t *stderrTail) Write(data []byte) (int, error) {
+func (t *StderrTail) Write(data []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.data = append(t.data, data...)
@@ -51,7 +50,7 @@ func (t *stderrTail) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func (t *stderrTail) String() string {
+func (t *StderrTail) String() string {
 	if t == nil {
 		return ""
 	}
@@ -60,11 +59,15 @@ func (t *stderrTail) String() string {
 	return string(t.data)
 }
 
-func (t *stderrTail) explain(err error, secret string) error {
+func (t *StderrTail) Explain(err error, redact func(string) string) error {
 	if t == nil {
 		return err
 	}
-	text := []rune(strings.TrimSpace(strings.ToValidUTF8(redact(t.String(), secret), "")))
+	output := t.String()
+	if redact != nil {
+		output = redact(output)
+	}
+	text := []rune(strings.TrimSpace(strings.ToValidUTF8(output, "")))
 	if len(text) == 0 {
 		return err
 	}
@@ -74,20 +77,17 @@ func (t *stderrTail) explain(err error, secret string) error {
 	return fmt.Errorf("%w\nstderr: %s", err, string(text))
 }
 
-func redact(text, secret string) string {
-	if secret == "" {
-		return text
-	}
-	return strings.ReplaceAll(text, secret, "[redacted]")
-}
-
-type launched struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	stderr *stderrTail
+type Launched struct {
+	Cmd    *exec.Cmd
+	Stdin  io.WriteCloser
+	Stdout io.ReadCloser
+	Stderr *StderrTail
 	family *tree
 }
+
+func (l Launched) Kill() { _ = l.family.kill() }
+
+func (l Launched) Release() { l.family.release() }
 
 func isolate(cmd *exec.Cmd, workDir string) {
 	if workDir == "" {
@@ -105,7 +105,7 @@ func RunCommand(ctx context.Context, workDir, command string, timeout time.Durat
 	defer cancel()
 	cmd := shellCommand(ctx, command)
 	isolate(cmd, workDir)
-	output := &stderrTail{}
+	output := &StderrTail{}
 	cmd.Stdout, cmd.Stderr = output, output
 	cmd.WaitDelay = 5 * time.Second
 	family := trackTree(cmd)
@@ -127,66 +127,66 @@ func RunCommand(ctx context.Context, workDir, command string, timeout time.Durat
 	return output.String(), nil
 }
 
-func launch(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, workDir, name, executable string, args ...string) (launched, error) {
-	stderr := &stderrTail{}
+func Launch(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, workDir, name, executable string, args ...string) (Launched, error) {
+	stderr := &StderrTail{}
 	cmd := command(ctx, executable, args...)
 	isolate(cmd, workDir)
 	cmd.Stderr = stderr
 	cmd.WaitDelay = 5 * time.Second
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return launched{}, err
+		return Launched{}, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
-		return launched{}, err
+		return Launched{}, err
 	}
 	family := trackTree(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
-		return launched{}, fmt.Errorf("start %s: %w", name, err)
+		return Launched{}, fmt.Errorf("start %s: %w", name, err)
 	}
 	family.started()
-	return launched{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr, family: family}, nil
+	return Launched{Cmd: cmd, Stdin: stdin, Stdout: stdout, Stderr: stderr, family: family}, nil
 }
 
-type process[Frame any] struct {
+type Process[Frame any] struct {
 	name    string
-	secret  string
+	redact  func(string) string
 	ctx     context.Context
 	cancel  context.CancelFunc
 	writing sync.Mutex
 	input   *json.Encoder
 	family  *tree
 	frames  chan Frame
-	stderr  *stderrTail
+	stderr  *StderrTail
 	failure error
 	done    chan struct{}
 }
 
-func startProcess[Frame any](ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, workDir, name, secret, executable string, args ...string) (*process[Frame], error) {
+func Start[Frame any](ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, workDir, name string, redact func(string) string, executable string, args ...string) (*Process[Frame], error) {
 	ctx, cancel := context.WithCancel(ctx)
-	proc, err := launch(ctx, command, workDir, name, executable, args...)
+	proc, err := Launch(ctx, command, workDir, name, executable, args...)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	p := &process[Frame]{
-		name: name, secret: secret, ctx: ctx, cancel: cancel,
+	p := &Process[Frame]{
+		name: name, redact: redact, ctx: ctx, cancel: cancel,
 		frames: make(chan Frame, 256), done: make(chan struct{}),
-		family: proc.family, stderr: proc.stderr, input: json.NewEncoder(proc.stdin),
+		family: proc.family, stderr: proc.Stderr, input: json.NewEncoder(proc.Stdin),
 	}
 	context.AfterFunc(ctx, func() {
-		_ = proc.stdin.Close()
-		_ = proc.stdout.Close()
+		_ = proc.Stdin.Close()
+		_ = proc.Stdout.Close()
 	})
-	go p.read(proc.cmd, json.NewDecoder(proc.stdout))
+	go p.read(proc.Cmd, json.NewDecoder(proc.Stdout))
 	return p, nil
 }
 
-func (p *process[Frame]) read(cmd *exec.Cmd, output *json.Decoder) {
+func (p *Process[Frame]) read(cmd *exec.Cmd, output *json.Decoder) {
 	defer close(p.done)
 	defer close(p.frames)
 	defer p.family.release()
@@ -211,7 +211,7 @@ func (p *process[Frame]) read(cmd *exec.Cmd, output *json.Decoder) {
 	_ = cmd.Wait()
 }
 
-func (p *process[Frame]) receive(ctx context.Context) (Frame, error) {
+func (p *Process[Frame]) Receive(ctx context.Context) (Frame, error) {
 	select {
 	case frame, ok := <-p.frames:
 		if ok {
@@ -221,14 +221,14 @@ func (p *process[Frame]) receive(ctx context.Context) (Frame, error) {
 		if ctx.Err() != nil {
 			return frame, ctx.Err()
 		}
-		return frame, p.stderr.explain(p.failure, p.secret)
+		return frame, p.stderr.Explain(p.failure, p.redact)
 	case <-ctx.Done():
 		var frame Frame
 		return frame, ctx.Err()
 	}
 }
 
-func (p *process[Frame]) send(message any) error {
+func (p *Process[Frame]) Send(message any) error {
 	p.writing.Lock()
 	err := p.input.Encode(message)
 	p.writing.Unlock()
@@ -236,18 +236,19 @@ func (p *process[Frame]) send(message any) error {
 		return nil
 	}
 	err = fmt.Errorf("write %s request: %w", p.name, err)
-	if p.done == nil {
-		return err
-	}
 	p.Close()
-	return p.stderr.explain(err, p.secret)
+	return p.stderr.Explain(err, p.redact)
 }
 
-func (p *process[Frame]) redact(text string) string { return redact(text, p.secret) }
+func (p *Process[Frame]) Stderr() string { return p.stderr.String() }
 
-func (p *process[Frame]) Alive() bool { return p.ctx.Err() == nil }
+func (p *Process[Frame]) HoldTree() { p.family.hold() }
 
-func (p *process[Frame]) Close() {
+func (p *Process[Frame]) Cancel() { p.cancel() }
+
+func (p *Process[Frame]) Alive() bool { return p.ctx.Err() == nil }
+
+func (p *Process[Frame]) Close() {
 	p.cancel()
 	<-p.done
 }

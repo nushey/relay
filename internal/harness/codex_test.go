@@ -242,28 +242,28 @@ func TestCodexAppServer(t *testing.T) {
 		time.AfterFunc(100*time.Millisecond, cancel)
 		start := time.Now()
 		text, err := c.Turn(ctx, "delegate")
-		if !errors.Is(err, context.Canceled) || text != "partial" || time.Since(start) >= cancelGrace || c.Alive() || c.ID() != "thread-1" {
+		if !errors.Is(err, context.Canceled) || text != "partial" || time.Since(start) >= c.grace || c.Alive() || c.ID() != "thread-1" {
 			t.Fatalf("cancelled turn = %q, %v after %s, alive = %t", text, err, time.Since(start), c.Alive())
 		}
 	})
 	for _, mode := range []string{"cancel-child", "stuck"} {
 		t.Run("leaves no command running when cancelled: "+mode, func(t *testing.T) {
-			cancelWithChild(t, func(ctx context.Context) error {
+			testkit.CancelWithChild(t, func(ctx context.Context) error {
 				c, err := startCodexTest(t, mode, Options{})
 				if err != nil {
 					return err
 				}
+				c.grace = 200 * time.Millisecond
 				_, err = c.Turn(ctx, "delegate")
 				return err
 			})
 		})
 	}
 	t.Run("cancels questions without a callback", func(t *testing.T) {
-		var out strings.Builder
-		c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}}
-		err := c.answerRequest(codexMessage{ID: json.RawMessage(`"q"`), Method: "item/tool/requestUserInput", Params: json.RawMessage(`{"questions":[{"id":"a","question":"?"}]}`)})
-		if err != nil || out.String() != `{"error":{"code":-32800,"message":"The user cancelled the request"},"id":"q"}`+"\n" {
-			t.Fatalf("reply = %s, %v", out.String(), err)
+		c := &Codex{}
+		reply, err := c.reply(codexMessage{ID: json.RawMessage(`"q"`), Method: "item/tool/requestUserInput", Params: json.RawMessage(`{"questions":[{"id":"a","question":"?"}]}`)})
+		if got := encodeReply(t, reply); err != nil || got != `{"error":{"code":-32800,"message":"The user cancelled the request"},"id":"q"}` {
+			t.Fatalf("reply = %s, %v", got, err)
 		}
 	})
 }
@@ -611,12 +611,11 @@ func TestCodexRequestsAreReadable(t *testing.T) {
 		true:  `{"id":1,"result":{"_meta":null,"action":"accept","content":{}}}`,
 		false: `{"id":1,"result":{"_meta":null,"action":"decline","content":null}}`,
 	} {
-		var out strings.Builder
 		var asked Permission
-		c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}, options: Options{Host: testHost{approve: func(p Permission) bool { asked = p; return allow }}}}
-		err := c.answerRequest(codexMessage{ID: json.RawMessage(`1`), Method: "mcpServer/elicitation/request", Params: json.RawMessage(`{"serverName":"relay_x","message":"Allow?","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"delegate","tool_params":{"task":"x"}}}`)})
-		if err != nil || out.String() != want+"\n" || asked.Action != "use the tool relay_x/delegate" || !strings.Contains(asked.Detail, `"task": "x"`) || asked.Grant != "" {
-			t.Fatalf("reply = %s, permission = %+v, %v", out.String(), asked, err)
+		c := &Codex{options: Options{Host: testHost{approve: func(p Permission) bool { asked = p; return allow }}}}
+		reply, err := c.reply(codexMessage{ID: json.RawMessage(`1`), Method: "mcpServer/elicitation/request", Params: json.RawMessage(`{"serverName":"relay_x","message":"Allow?","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"delegate","tool_params":{"task":"x"}}}`)})
+		if got := encodeReply(t, reply); err != nil || got != want || asked.Action != "use the tool relay_x/delegate" || !strings.Contains(asked.Detail, `"task": "x"`) || asked.Grant != "" {
+			t.Fatalf("reply = %s, permission = %+v, %v", got, asked, err)
 		}
 	}
 }
@@ -747,9 +746,9 @@ func TestCodexReadOnly(t *testing.T) {
 		c.Close()
 	}
 
-	var out strings.Builder
+	var replies []string
 	var asked []Permission
-	c := &Codex{process: &process[codexMessage]{input: json.NewEncoder(&out)}, options: Options{ReadOnly: true, GrantRoot: "/repo", Host: testHost{approve: func(p Permission) bool {
+	c := &Codex{options: Options{ReadOnly: true, GrantRoot: "/repo", Host: testHost{approve: func(p Permission) bool {
 		asked = append(asked, p)
 		return true
 	}}}}
@@ -758,14 +757,18 @@ func TestCodexReadOnly(t *testing.T) {
 		{"item/permissions/requestApproval", `{"permissions":{"fileSystem":{"write":["/repo"]}}}`},
 		{"item/commandExecution/requestApproval", `{"command":"go test","cwd":"/repo/pkg"}`},
 	} {
-		if err := c.answerRequest(codexMessage{ID: json.RawMessage(`1`), Method: request.method, Params: json.RawMessage(request.params)}); err != nil {
+		reply, err := c.reply(codexMessage{ID: json.RawMessage(`1`), Method: request.method, Params: json.RawMessage(request.params)})
+		if err != nil {
 			t.Fatal(err)
 		}
+		replies = append(replies, encodeReply(t, reply))
 	}
-	want := `{"id":1,"result":{"decision":"decline"}}` + "\n" +
-		`{"id":1,"result":{"permissions":{},"scope":"turn"}}` + "\n" +
-		`{"id":1,"result":{"decision":"accept"}}` + "\n"
-	if out.String() != want || len(asked) != 1 || asked[0].Grant != "Codex\x00pkg\x00go test" {
-		t.Fatalf("replies = %s, asked = %+v", out.String(), asked)
+	want := []string{
+		`{"id":1,"result":{"decision":"decline"}}`,
+		`{"id":1,"result":{"permissions":{},"scope":"turn"}}`,
+		`{"id":1,"result":{"decision":"accept"}}`,
+	}
+	if !reflect.DeepEqual(replies, want) || len(asked) != 1 || asked[0].Grant != "Codex\x00pkg\x00go test" {
+		t.Fatalf("replies = %s, asked = %+v", replies, asked)
 	}
 }
