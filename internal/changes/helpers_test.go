@@ -45,7 +45,6 @@ func absent(t *testing.T, path string) {
 func seedRepo(t *testing.T, files map[string]string) string {
 	t.Helper()
 	t.Chdir(testkit.InitRepo(t))
-	testkit.Git(t, "config", "core.autocrlf", "false")
 	root, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)

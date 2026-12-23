@@ -29,5 +29,6 @@ func InitRepo(t testing.TB) string {
 	t.Helper()
 	dir := t.TempDir()
 	Git(t, "init", dir)
+	Git(t, "-C", dir, "config", "core.autocrlf", "false")
 	return dir
 }
