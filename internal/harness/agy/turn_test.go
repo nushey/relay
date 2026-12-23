@@ -2,16 +2,114 @@ package agy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/testkit"
 )
+
+type heldWrite struct {
+	entered, release chan struct{}
+	size             int
+}
+
+func (w heldWrite) MarshalJSON() ([]byte, error) {
+	close(w.entered)
+	<-w.release
+	return json.Marshal(map[string]string{"method": "test/noise", "params": strings.Repeat("a", w.size)})
+}
+
+func openGated(t *testing.T, mode string) (agy *agent, reached, proceed chan struct{}) {
+	t.Helper()
+	reached, proceed = make(chan struct{}), make(chan struct{})
+	command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+		cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
+		return cmd
+	}
+	var once sync.Once
+	agy, err := open(t.Context(), command, harness.Options{Host: harnesstest.Host{OnProgress: func(string) {
+		once.Do(func() {
+			close(reached)
+			<-proceed
+		})
+	}}}, "chosen", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(agy.Close)
+	return agy, reached, proceed
+}
+
+func cancelDuringHeldWrite(t *testing.T, agy *agent, reached, proceed chan struct{}, size int) (heldWrite, <-chan error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	turn := make(chan error, 1)
+	go func() {
+		_, err := agy.Turn(ctx, "first")
+		turn <- err
+	}()
+	<-reached
+	held := heldWrite{entered: make(chan struct{}), release: make(chan struct{}), size: size}
+	go func() { _ = agy.Send(held) }()
+	<-held.entered
+	cancel()
+	close(proceed)
+	return held, turn
+}
+
+func TestAgyCancelJoinsStartedCancellation(t *testing.T) {
+	agy, reached, proceed := openGated(t, "late-cancel")
+	held, turn := cancelDuringHeldWrite(t, agy, reached, proceed, 0)
+	select {
+	case err := <-turn:
+		close(held.release)
+		t.Fatalf("turn returned %v while its session/cancel was still being written", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(held.release)
+	if err := <-turn; !errors.Is(err, context.Canceled) || !agy.Alive() {
+		t.Fatalf("cancelled turn = %v, alive = %t", err, agy.Alive())
+	}
+	if _, err := agy.Turn(t.Context(), "second"); err != nil {
+		t.Fatalf("next turn = %v", err)
+	}
+}
+
+func TestAgyGraceReleasesBlockedCancellation(t *testing.T) {
+	var agy *agent
+	testkit.CancelWithChild(t, func(ctx context.Context) error {
+		var reached, proceed chan struct{}
+		agy, reached, proceed = openGated(t, "blocked-cancel")
+		agy.grace = 200 * time.Millisecond
+		turnCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		turn := make(chan error, 1)
+		go func() {
+			_, err := agy.Turn(turnCtx, "first")
+			turn <- err
+		}()
+		<-reached
+		held := heldWrite{entered: make(chan struct{}), release: make(chan struct{}), size: 4 << 20}
+		go func() { _ = agy.Send(held) }()
+		<-held.entered
+		close(held.release)
+		<-ctx.Done()
+		close(proceed)
+		return <-turn
+	})
+	if agy.Alive() {
+		t.Fatal("blocked process reported alive")
+	}
+}
 
 func TestAgyCancel(t *testing.T) {
 	start := func(t *testing.T, mode string) *agent {

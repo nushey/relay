@@ -8,7 +8,7 @@ import (
 	"github.com/nushey/relay/internal/harness"
 )
 
-func (a *agent) reply(frame acpFrame) map[string]any {
+func (a *agent) reply(frame acpFrame, late bool) map[string]any {
 	reply := map[string]any{"jsonrpc": "2.0", "id": frame.ID}
 	if frame.Method != "session/request_permission" {
 		reply["error"] = map[string]any{"code": -32601, "message": "Unsupported Antigravity client method"}
@@ -44,7 +44,7 @@ func (a *agent) reply(frame acpFrame) map[string]any {
 		permission.Grant, permission.Paths = "", nil
 	}
 	selected := reject
-	if !writes && request.SessionID == a.ID() && allow != "" &&
+	if !late && !writes && request.SessionID == a.ID() && allow != "" &&
 		(a.launchedYolo && kinds["allow_once"] != "" || a.options.Approve(permission)) {
 		selected = allow
 	}

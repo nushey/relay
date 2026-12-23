@@ -53,6 +53,8 @@ type agent struct {
 
 	answerMu sync.Mutex
 	answer   *strings.Builder
+	prompt   *sync.WaitGroup
+	prompted bool
 
 	handlers  sync.WaitGroup
 	done      chan struct{}
@@ -90,7 +92,7 @@ func open(ctx context.Context, command func(context.Context, string, ...string) 
 	defer done()
 	stop := context.AfterFunc(setupCtx, a.Cancel)
 	defer stop()
-	if err := a.setup(setupCtx, options.Executable, options.Endpoint, model, resume); err != nil {
+	if err := a.setup(setupCtx, model, resume); err != nil {
 		a.Close()
 		return nil, err
 	}

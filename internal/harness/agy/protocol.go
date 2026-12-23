@@ -93,6 +93,7 @@ func (a *agent) dispatch() {
 			close(waiter.ch)
 			delete(a.pending, id)
 		}
+		a.pending = nil
 		a.pendingMu.Unlock()
 	}()
 	for {
@@ -103,8 +104,17 @@ func (a *agent) dispatch() {
 		}
 		switch {
 		case frame.Method != "" && len(frame.ID) != 0:
+			a.answerMu.Lock()
+			prompt, late := a.prompt, a.prompt == nil && a.prompted
+			if prompt != nil {
+				prompt.Add(1)
+			}
+			a.answerMu.Unlock()
 			a.handlers.Go(func() {
-				if err := a.Send(a.reply(frame)); err != nil {
+				if prompt != nil {
+					defer prompt.Done()
+				}
+				if err := a.Send(a.reply(frame, late)); err != nil {
 					a.Cancel()
 				}
 			})
@@ -151,13 +161,11 @@ func (a *agent) call(ctx context.Context, method string, params, result any) err
 	id := strconv.FormatInt(reqID, 10)
 	ch := make(chan acpFrame, 1)
 	a.pendingMu.Lock()
-	select {
-	case <-a.done:
+	if a.pending == nil {
 		a.pendingMu.Unlock()
 		return fmt.Errorf("Antigravity %s: %w", method, a.readerErr)
-	default:
-		a.pending[id] = acpPending{method: method, ch: ch}
 	}
+	a.pending[id] = acpPending{method: method, ch: ch}
 	a.pendingMu.Unlock()
 	defer func() {
 		a.pendingMu.Lock()
@@ -167,38 +175,39 @@ func (a *agent) call(ctx context.Context, method string, params, result any) err
 	if err := a.Send(map[string]any{"jsonrpc": "2.0", "id": reqID, "method": method, "params": params}); err != nil {
 		return err
 	}
+	var frame acpFrame
+	var ok bool
 	select {
-	case frame, ok := <-ch:
-		if !ok {
-			if ctx.Err() != nil {
-				return fmt.Errorf("Antigravity %s: %w", method, ctx.Err())
-			}
-			return fmt.Errorf("Antigravity %s: %w", method, a.readerErr)
+	case frame, ok = <-ch:
+	case <-ctx.Done():
+		select {
+		case frame, ok = <-ch:
+		default:
+			return fmt.Errorf("Antigravity %s: %w", method, ctx.Err())
 		}
-		if frame.Error != nil {
-			detail := a.options.Redact(frame.Error.Message)
-			normalized := strings.ToLower(detail)
-			rpcErr := &acpRPCError{code: frame.Error.Code, message: fmt.Sprintf("Antigravity %s (%d): %s", method, frame.Error.Code, detail)}
-			kind := harness.KindProtocol
-			switch {
-			case frame.Error.Code == 429 || strings.Contains(normalized, "quota") ||
-				strings.Contains(normalized, "resource_exhausted") || strings.Contains(normalized, "rate limit"):
-				kind = harness.KindQuota
-			case frame.Error.Code == -32000:
-				kind = harness.KindAuth
-			}
-			return harness.NewError("agy", kind, rpcErr.message, rpcErr)
-		}
-		if result == nil {
-			return nil
-		}
-		return json.Unmarshal(frame.Result, result)
-	case <-a.done:
+	}
+	if !ok {
 		if ctx.Err() != nil {
 			return fmt.Errorf("Antigravity %s: %w", method, ctx.Err())
 		}
 		return fmt.Errorf("Antigravity %s: %w", method, a.readerErr)
-	case <-ctx.Done():
-		return fmt.Errorf("Antigravity %s: %w", method, ctx.Err())
 	}
+	if frame.Error != nil {
+		detail := a.options.Redact(frame.Error.Message)
+		normalized := strings.ToLower(detail)
+		rpcErr := &acpRPCError{code: frame.Error.Code, message: fmt.Sprintf("Antigravity %s (%d): %s", method, frame.Error.Code, detail)}
+		kind := harness.KindProtocol
+		switch {
+		case frame.Error.Code == 429 || strings.Contains(normalized, "quota") ||
+			strings.Contains(normalized, "resource_exhausted") || strings.Contains(normalized, "rate limit"):
+			kind = harness.KindQuota
+		case frame.Error.Code == -32000:
+			kind = harness.KindAuth
+		}
+		return harness.NewError("agy", kind, rpcErr.message, rpcErr)
+	}
+	if result == nil {
+		return nil
+	}
+	return json.Unmarshal(frame.Result, result)
 }

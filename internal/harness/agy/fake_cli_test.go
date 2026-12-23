@@ -81,6 +81,14 @@ func TestAgyProcess(t *testing.T) {
 		os.Exit(0)
 	}
 	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	if mode == "reply-and-exit" {
+		var request acpFrame
+		if err := in.Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		_ = out.Encode(map[string]any{"id": request.ID, "error": map[string]any{"code": -32603, "message": "RESOURCE_EXHAUSTED"}})
+		os.Exit(0)
+	}
 	read := func(method string) acpFrame {
 		t.Helper()
 		var f acpFrame
@@ -243,6 +251,39 @@ func TestAgyProcess(t *testing.T) {
 	}
 	if mode == "stuck" {
 		testkit.HangWithChild()
+	}
+	if mode == "late-cancel" || mode == "blocked-cancel" || mode == "late-permission" || mode == "pending-permission" {
+		started := map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"g1","title":"gate","status":"in_progress"}}`)}
+		ask := map[string]any{"id": "perm", "method": "session/request_permission", "params": json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"Late"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)}
+		done := `{"stopReason":"end_turn"}`
+		switch mode {
+		case "late-cancel":
+			send(started)
+			reply(prompt, done)
+			read("test/noise")
+			read("session/cancel")
+			reply(read("session/prompt"), done)
+		case "blocked-cancel":
+			send(started)
+			reply(prompt, done)
+			testkit.HangWithChild()
+		case "pending-permission":
+			send(ask)
+			reply(prompt, done)
+			read("")
+		case "late-permission":
+			reply(prompt, done)
+			read("test/noise")
+			send(ask)
+			answer := read("")
+			send(started)
+			reply(read("session/prompt"), done)
+			if !strings.Contains(string(answer.Result), `"optionId":"no"`) {
+				os.Exit(4)
+			}
+		}
+		_, _ = os.Stdin.Read(make([]byte, 16))
+		os.Exit(0)
 	}
 	if mode == "cancel" {
 		if cancel := read("session/cancel"); len(cancel.ID) != 0 || string(cancel.Params) != `{"sessionId":"native-session"}` {

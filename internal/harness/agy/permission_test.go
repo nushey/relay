@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,6 +108,80 @@ func TestAgyMalformedPermissionAndCloseWaits(t *testing.T) {
 			t.Fatal("Close did not return after permission handler finished")
 		}
 		<-turnDone
+	})
+}
+
+func TestAgyPermissionStaysInItsTurn(t *testing.T) {
+	start := func(t *testing.T, mode string, host harnesstest.Host) *agent {
+		t.Helper()
+		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
+			return cmd
+		}
+		agy, err := open(t.Context(), command, harness.Options{Host: host}, "chosen", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(agy.Close)
+		return agy
+	}
+
+	t.Run("pending when the prompt is answered", func(t *testing.T) {
+		var current atomic.Int64
+		current.Store(1)
+		entered, release, decided := make(chan struct{}), make(chan struct{}), make(chan int64, 1)
+		agy := start(t, "pending-permission", harnesstest.Host{OnApprove: func(harness.Permission) bool {
+			close(entered)
+			<-release
+			decided <- current.Load()
+			return false
+		}})
+		turn := make(chan error, 1)
+		go func() {
+			_, err := agy.Turn(t.Context(), "first")
+			turn <- err
+		}()
+		<-entered
+		select {
+		case err := <-turn:
+			turn <- err
+			current.Store(2)
+		case <-time.After(200 * time.Millisecond):
+		}
+		close(release)
+		if err := <-turn; err != nil {
+			t.Fatal(err)
+		}
+		if got := <-decided; got != 1 {
+			t.Fatalf("permission from turn 1 was decided under turn %d", got)
+		}
+	})
+
+	t.Run("requested after the prompt is answered", func(t *testing.T) {
+		var asked atomic.Bool
+		answered := make(chan struct{})
+		var once sync.Once
+		agy := start(t, "late-permission", harnesstest.Host{
+			OnApprove: func(harness.Permission) bool {
+				asked.Store(true)
+				return true
+			},
+			OnProgress: func(string) { once.Do(func() { close(answered) }) },
+		})
+		if _, err := agy.Turn(t.Context(), "first"); err != nil {
+			t.Fatal(err)
+		}
+		if err := agy.Send(map[string]any{"method": "test/noise"}); err != nil {
+			t.Fatal(err)
+		}
+		<-answered
+		if _, err := agy.Turn(t.Context(), "second"); err != nil {
+			t.Fatal(err)
+		}
+		if asked.Load() {
+			t.Fatal("permission requested between turns reached the host")
+		}
 	})
 }
 

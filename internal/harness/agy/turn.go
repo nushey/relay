@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nushey/relay/internal/harness"
 )
@@ -23,13 +24,16 @@ func (a *agent) Turn(ctx context.Context, input string) (string, error) {
 	if a.options.ReadOnly {
 		input = readOnlyGuard + input
 	}
+	cancelled := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
+		defer close(cancelled)
 		_ = a.Send(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": sessionID}})
 	})
-	defer stop()
 	answer := &strings.Builder{}
+	handlers := &sync.WaitGroup{}
 	a.answerMu.Lock()
 	a.answer = answer
+	a.prompt, a.prompted = handlers, true
 	a.answerMu.Unlock()
 	var result struct {
 		StopReason string `json:"stopReason"`
@@ -37,10 +41,14 @@ func (a *agent) Turn(ctx context.Context, input string) (string, error) {
 	err := a.call(wait, "session/prompt", map[string]any{
 		"sessionId": sessionID, "prompt": []map[string]string{{"type": "text", "text": input}},
 	}, &result)
+	if !stop() {
+		<-cancelled
+	}
 	a.answerMu.Lock()
-	a.answer = nil
+	a.answer, a.prompt = nil, nil
 	text := answer.String()
 	a.answerMu.Unlock()
+	handlers.Wait()
 	if ctx.Err() != nil {
 		if !a.Alive() {
 			a.Close()

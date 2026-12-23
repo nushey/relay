@@ -17,12 +17,12 @@ type acpCapabilities struct {
 	} `json:"sessionCapabilities"`
 }
 
-func (a *agent) setup(ctx context.Context, executable, endpoint, model, resume string) error {
+func (a *agent) setup(ctx context.Context, model, resume string) error {
 	capabilities, err := a.initialize(ctx)
 	if err != nil {
 		return err
 	}
-	state, err := a.openSession(ctx, capabilities, executable, endpoint, resume)
+	state, err := a.openSession(ctx, capabilities, resume)
 	if err != nil {
 		return err
 	}
@@ -51,7 +51,7 @@ func (a *agent) initialize(ctx context.Context) (acpCapabilities, error) {
 	return initialization.Agent, nil
 }
 
-func (a *agent) sessionParams(executable, endpoint string) (map[string]any, error) {
+func (a *agent) sessionParams() (map[string]any, error) {
 	cwd := a.options.WorkDir
 	if cwd == "" {
 		var err error
@@ -60,17 +60,17 @@ func (a *agent) sessionParams(executable, endpoint string) (map[string]any, erro
 		}
 	}
 	servers := []map[string]any{}
-	if executable != "" {
+	if a.options.Executable != "" {
 		servers = append(servers, map[string]any{
-			"name": harness.MCPServerName(), "command": executable, "args": []string{"mcp"},
-			"env": mcpEnvList(harness.Options{Endpoint: endpoint, Secret: a.options.Secret}),
+			"name": harness.MCPServerName(), "command": a.options.Executable, "args": []string{"mcp"},
+			"env": mcpEnvList(a.options),
 		})
 	}
 	return map[string]any{"cwd": cwd, "mcpServers": servers}, nil
 }
 
-func (a *agent) openSession(ctx context.Context, capabilities acpCapabilities, executable, endpoint, resume string) (acpModelState, error) {
-	params, err := a.sessionParams(executable, endpoint)
+func (a *agent) openSession(ctx context.Context, capabilities acpCapabilities, resume string) (acpModelState, error) {
+	params, err := a.sessionParams()
 	if err != nil {
 		return acpModelState{}, err
 	}
