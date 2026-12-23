@@ -31,9 +31,8 @@ func (Provider) Usage(ctx context.Context) harness.ProviderUsage {
 
 type agent struct {
 	*process.Process[acpFrame]
-	options      harness.Options
-	launchedYolo bool
-	grace        time.Duration
+	options harness.Options
+	grace   time.Duration
 
 	stateMu        sync.RWMutex
 	id             string
@@ -63,8 +62,7 @@ type agent struct {
 
 func open(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options harness.Options, model, resume string) (*agent, error) {
 	args := []string{"acp"}
-	launchedYolo := options.Mode == harness.ModeYolo && !options.ReadOnly
-	if launchedYolo {
+	if options.Mode == harness.ModeYolo && !options.ReadOnly {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	if options.ReadOnly {
@@ -79,7 +77,6 @@ func open(ctx context.Context, command func(context.Context, string, ...string) 
 	a := &agent{
 		Process:       p,
 		options:       options,
-		launchedYolo:  launchedYolo,
 		grace:         process.DefaultGrace,
 		commandsReady: make(chan struct{}),
 		pending:       make(map[string]acpPending),
