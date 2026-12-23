@@ -734,5 +734,49 @@ func TestSessionSaveErrorAfterRelaunchKeepsAppliedMode(t *testing.T) {
 		r = relaunchApp(t, harness.ModeYolo, delegateOnce(worker))
 		_ = r.chat(t.Context(), "delegate")
 		r.expectMode(t, harness.ModeAsk)
+		if !strings.Contains(r.output.String(), "invalid session ID") {
+			t.Fatalf("save error not reported:\n%s", r.output.String())
+		}
+		if !slices.Equal(r.turns, []harness.Mode{harness.ModeYolo, harness.ModeAsk}) {
+			t.Fatalf("turns ran in %v, opened %v", r.turns, r.opened)
+		}
 	})
+}
+
+func TestFailedPendingRelaunchIsTriedAndReportedOncePerTurn(t *testing.T) {
+	r := relaunchApp(t, harness.ModeYolo, func(*app, string) (string, error) { return "ok", nil })
+	r.reject = true
+	r.modes.pending = harness.ModeAuto
+	if err := r.chat(t.Context(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	r.expectMode(t, harness.ModeAuto)
+	if !slices.Equal(r.opened, []harness.Mode{harness.ModeYolo, harness.ModeAuto}) || strings.Count(r.output.String(), "mode rejected") != 1 || len(r.turns) != 0 {
+		t.Fatalf("opened %v, turns %v:\n%s", r.opened, r.turns, r.output.String())
+	}
+}
+
+func TestWorkerCountsPublishInMembershipOrder(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	var counts []int
+	var trigger int
+	var compete func()
+	var newer <-chan struct{}
+	a.activity.ui = tui.UI{Work: func(w tui.Work) {
+		if w.Workers == trigger && compete != nil {
+			run := compete
+			compete = nil
+			newer = overtake(&a.modes.transitionMu, run)
+		}
+		counts = append(counts, w.Workers)
+	}}
+	trigger, compete = 1, func() { a.modes.startWorker(t.Context(), "b", "B") }
+	a.modes.startWorker(t.Context(), "a", "A")
+	<-newer
+	trigger, compete = 1, func() { a.modes.finishWorker("b") }
+	a.modes.finishWorker("a")
+	<-newer
+	if !slices.Equal(counts, []int{1, 2, 1, 0}) {
+		t.Fatalf("published counts = %v", counts)
+	}
 }

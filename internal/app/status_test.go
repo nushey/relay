@@ -1,7 +1,9 @@
 package app
 
 import (
+	"github.com/nushey/relay/internal/harness"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/nushey/relay/internal/session"
@@ -65,5 +67,26 @@ func TestBranchRefreshedAfterTurn(t *testing.T) {
 	}
 	if got := statuses[len(statuses)-1].Branch; got != "switched-branch" {
 		t.Fatalf("post-turn branch = %q, want switched-branch", got)
+	}
+}
+
+func TestStatusPublicationsArriveInOrder(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	a.modes.current = harness.ModeAsk
+	var shown []string
+	var newer <-chan struct{}
+	a.setUI(tui.UI{Status: func(s tui.Status) {
+		if s.Mode == "ask" {
+			newer = overtake(&a.publishMu, func() {
+				a.modes.setState(harness.ModeAuto, "")
+				a.updateStatus()
+			})
+		}
+		shown = append(shown, s.Mode)
+	}})
+	a.updateStatus()
+	<-newer
+	if !slices.Equal(shown, []string{"ask", "auto"}) {
+		t.Fatalf("published modes = %q", shown)
 	}
 }

@@ -24,11 +24,21 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 			return registry.Open(ctx, opts, name, model, resume)
 		}
 	}
-	agent, err := open(ctx, name, model, resume)
+	var agent harness.Agent
+	release, err := a.opening(ctx, func(ctx context.Context) error {
+		opened, err := open(ctx, name, model, resume)
+		if err == nil {
+			agent = opened
+		}
+		return err
+	})
 	if err != nil {
+		if agent != nil {
+			agent.Close()
+		}
 		return fmt.Errorf("%s: %w", name, err)
 	}
-	a.conversation.swap(agent, name, model, opts.Mode, resume == "")
+	a.conversation.swap(agent, release, name, model, opts.Mode, resume == "")
 	requested := "default"
 	if model != "" {
 		requested = "requested " + model
@@ -43,21 +53,21 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 	return nil
 }
 
-func (a *app) opening(ctx context.Context, open func(context.Context) error) error {
+func (a *app) opening(ctx context.Context, open func(context.Context) error) (context.CancelFunc, error) {
+	ctx, release := context.WithCancel(ctx)
 	turn := a.modes.turnCtx()
-	if turn == nil {
-		return open(ctx)
+	stop := func() bool { return true }
+	if turn != nil {
+		stop = context.AfterFunc(turn, release)
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(turn, cancel)
 	err := open(ctx)
-	if err != nil {
-		cancel()
-	}
 	if !stop() {
-		return turn.Err()
+		err = turn.Err()
 	}
-	return err
+	if err != nil {
+		release()
+	}
+	return release, err
 }
 
 func (a *app) openThread(ctx context.Context) error {
@@ -72,7 +82,7 @@ func (a *app) openThread(ctx context.Context) error {
 func (a *app) reopen(ctx context.Context) error {
 	harnessName, _ := a.conversation.active()
 	a.system("Restarting " + harnessName + "…")
-	err := a.opening(ctx, a.openThread)
+	err := a.openThread(ctx)
 	if turn := a.modes.turnCtx(); turn != nil && turn.Err() != nil {
 		return turn.Err()
 	}

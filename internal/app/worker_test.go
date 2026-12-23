@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"github.com/nushey/relay/internal/harness/harnesstest"
 	"os"
 	"strings"
 	"sync"
@@ -129,4 +130,24 @@ func TestWorktreeQuotaAndRetry(t *testing.T) {
 		t.Fatalf("dirs = %v returns = %q", dirs, r.returns)
 	}
 	r.expectWorktrees(t, 0)
+}
+
+func TestWorkerReleasesItsOpeningContext(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	var opened context.Context
+	var during error
+	a.subagent = func(ctx context.Context, _ harness.Options, _, model, _ string) (harness.Agent, error) {
+		opened = ctx
+		return &harnesstest.Agent{ModelName: model, OnTurn: func(context.Context, string) (string, error) {
+			during = opened.Err()
+			return "done", nil
+		}}, nil
+	}
+	a.modes.turn = t.Context()
+	if _, _, err := a.worker(t.Context(), session.Job{ID: "j1", Harness: "fake", Model: "m", Access: session.AccessRead}, "task", nil); err != nil {
+		t.Fatal(err)
+	}
+	if during != nil || opened.Err() == nil {
+		t.Fatalf("during the turn: %v, after the job: %v", during, opened.Err())
+	}
 }

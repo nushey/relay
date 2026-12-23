@@ -95,12 +95,14 @@ func (p *prompter) approve(jobID, title, root string, readOnly bool, request har
 }
 
 func (p *prompter) questions(jobID, title string, questions []harness.Question) (map[string][]string, bool) {
+	turn := p.turn()
+	cancelled := func() bool { return turn != nil && turn.Err() != nil }
 	if p.cancelled() {
 		return nil, false
 	}
 	p.promptMu.Lock()
 	defer p.promptMu.Unlock()
-	if p.cancelled() {
+	if cancelled() {
 		return nil, false
 	}
 	answers := map[string][]string{}
@@ -127,8 +129,8 @@ func (p *prompter) questions(jobID, title string, questions []harness.Question) 
 			}
 		}
 		for {
-			text := strings.TrimSpace(p.ask(tui.Prompt{Kind: tui.Question, Text: hint + " (empty or Esc cancels): ", Secret: q.Secret, Ctx: p.turn(), Title: title, Action: q.Header}))
-			if text == "" {
+			text := strings.TrimSpace(p.ask(tui.Prompt{Kind: tui.Question, Text: hint + " (empty or Esc cancels): ", Secret: q.Secret, Ctx: turn, Title: title, Action: q.Header}))
+			if text == "" || cancelled() {
 				return nil, false
 			}
 			if values, ok := choose(q, text); ok {

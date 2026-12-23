@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -196,5 +197,87 @@ func TestSaveBetweenRetryAndItsFirstRecordIsInterruptedAfterRestart(t *testing.T
 	}
 	if !strings.Contains(output.String(), "marked 1 running job(s) as interrupted") {
 		t.Fatalf("out = %q", output.String())
+	}
+}
+
+func TestSaveBetweenJobCompletionAndItsRecordKeepsTheResult(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, delegateOnce(nil), nil)
+	run := &turnRun{app: a, ctx: t.Context(), turnCtx: t.Context()}
+	var saved session.History
+	_, err := a.coord.Chat(t.Context(), "go", run.orchestrate, func(context.Context, session.Job, string) (string, string, error) {
+		return "done", "observed", nil
+	}, func(j session.Job) {
+		if j.State == session.StateCompleted && saved.ID == "" {
+			if err := a.save(); err != nil {
+				t.Error(err)
+			}
+			saved = onlySaved(t, store)
+		}
+		run.show(j)
+	})
+	if err != nil || len(saved.Jobs) != 1 || saved.Jobs[0].State != session.StateCompleted || saved.Jobs[0].Result != "done" || saved.Jobs[0].Observed != "observed" {
+		t.Fatalf("err = %v, saved jobs = %+v", err, saved.Jobs)
+	}
+}
+
+func TestSaveReadsTheCoordinatorUnderTheStateLock(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{Jobs: []session.Job{{ID: "j1", State: session.StateRunning}}}, nil, nil)
+	a.conversation.agent = identifyingAgent{&harnesstest.Agent{NativeID: "thread"}, func() { a.coord.Deny("j1", "late") }}
+	if err := a.save(); err != nil {
+		t.Fatal(err)
+	}
+	if jobs := onlySaved(t, store).Jobs; len(jobs) != 1 || !slices.Equal(jobs[0].Denied, []string{"late"}) {
+		t.Fatalf("saved jobs = %+v", jobs)
+	}
+}
+
+func TestSaveDuringIntegrationKeepsWhatTheMergeRecorded(t *testing.T) {
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		name := taskName(task)
+		err := put(options.WorkDir, name+".txt", name+"\n")
+		if name == "b" {
+			return "", errors.Join(errors.New("boom"), err)
+		}
+		return "done", err
+	}, []string{"a", "b"})
+	var during []session.Job
+	emit := r.ui.Emit
+	r.ui.Emit = func(e tui.Entry) {
+		if e.Role == tui.RoleSubagent && strings.Contains(e.Title, "completed") {
+			during = onlySaved(t, r.store).Jobs
+		}
+		emit(e)
+	}
+	r.run(t, "write")
+	i := slices.IndexFunc(during, func(j session.Job) bool { return strings.HasSuffix(j.Task, "b") })
+	if i < 0 || during[i].PatchPath == "" {
+		t.Fatalf("saved jobs during integration = %+v\n%s", during, r.log())
+	}
+}
+
+func TestReopenBeforeTheNextSaveResumesTheReplacedNativeID(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{NativeID: "missing"}, nil, nil)
+	a.modes.current = harness.ModeAsk
+	agent := &harnesstest.Agent{NativeID: "missing", ModelName: "m"}
+	agent.OnTurn = func(context.Context, string) (string, error) {
+		agent.NativeID = "replacement"
+		return "done", nil
+	}
+	a.conversation.agent = agent
+	var resumed []string
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		resumed = append(resumed, resume)
+		return &harnesstest.Agent{NativeID: resume, ModelName: model}, nil
+	}
+	if _, err := a.conversation.turn(t.Context(), agent, "go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.modes.set(t.Context(), harness.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(resumed, []string{"replacement"}) {
+		t.Fatalf("resumed = %q", resumed)
 	}
 }

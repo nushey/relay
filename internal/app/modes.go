@@ -129,9 +129,6 @@ func stricter(a, b harness.Mode) harness.Mode {
 
 func (m *modes) beginTurn(ctx context.Context) (context.Context, context.CancelFunc) {
 	defer m.hold()()
-	if err := m.applyPendingLocked(ctx); err != nil {
-		m.fail(err.Error())
-	}
 	turn, cancel := context.WithCancel(ctx)
 	m.setTurn(turn)
 	return turn, cancel
@@ -332,8 +329,8 @@ func (m *modes) startWorker(ctx context.Context, jobID, label string) harness.Mo
 	}
 	m.workers[jobID] = &workerSlot{label: label, mode: mode}
 	m.stateMu.Unlock()
-	release()
 	m.publishWorkers()
+	release()
 	return mode
 }
 
@@ -365,8 +362,8 @@ func (m *modes) finishWorker(jobID string) {
 	delete(m.workers, jobID)
 	m.stateMu.Unlock()
 	m.settleLocked()
-	release()
 	m.publishWorkers()
+	release()
 }
 
 func (m *modes) settleLocked() {

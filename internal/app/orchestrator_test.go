@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"errors"
+	"github.com/nushey/relay/internal/tui"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
@@ -104,5 +106,67 @@ func TestPrincipalModelEvidence(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "Orchestrator · alt · requested x · observed reported-x") || a.conversation.history.Observed != "reported-x" || a.conversation.history.Model != "x" {
 		t.Fatal(output.String(), a.conversation.history)
+	}
+}
+
+func TestEscStopsAModeReopenDuringATurn(t *testing.T) {
+	delegate := delegateOnce(&harnesstest.Agent{NativeID: "w1", ModelName: "x"})
+	r := relaunchApp(t, harness.ModeAsk, func(a *app, input string) (string, error) {
+		a.modes.setState(harness.ModeAsk, harness.ModeAuto)
+		return delegate(a, input)
+	})
+	var cancel func()
+	r.ui.Work = func(w tui.Work) {
+		if w.Cancel != nil {
+			cancel = w.Cancel
+		}
+	}
+	r.activity.ui = r.ui
+	var reached bool
+	r.principal = func(ctx context.Context, _, _, _ string) (harness.Agent, error) {
+		cancel()
+		select {
+		case <-ctx.Done():
+			reached = true
+		case <-time.After(10 * time.Second):
+		}
+		return nil, context.Canceled
+	}
+	if err := r.chat(t.Context(), "delegate"); err != nil {
+		t.Fatal(err)
+	}
+	if !reached || !strings.Contains(r.output.String(), turnCancelled) {
+		t.Fatalf("Esc reached the reopen: %v\n%s", reached, r.output.String())
+	}
+	r.expectMode(t, harness.ModeAsk)
+}
+
+func TestOrchestratorReleasesItsOpeningContextWhenReplacedOrClosed(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	var opened []context.Context
+	a.principal = func(ctx context.Context, _, model, _ string) (harness.Agent, error) {
+		opened = append(opened, ctx)
+		return &harnesstest.Agent{NativeID: "p", ModelName: model}, nil
+	}
+	turn, cancel := context.WithCancel(t.Context())
+	a.modes.turn = turn
+	if err := a.reopen(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	a.modes.turn = nil
+	if err := opened[0].Err(); err != nil {
+		t.Fatal("the agent lost the session lifetime with its turn:", err)
+	}
+	a.modes.turn = t.Context()
+	if err := a.reopen(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if opened[0].Err() == nil || opened[1].Err() != nil {
+		t.Fatal("after replacement:", opened[0].Err(), opened[1].Err())
+	}
+	a.conversation.close()
+	if opened[1].Err() == nil {
+		t.Fatal("context retained after close")
 	}
 }

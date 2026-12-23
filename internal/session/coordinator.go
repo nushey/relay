@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 )
@@ -12,7 +13,7 @@ type Snapshot struct {
 	Principal  *Pause
 	Handoff    string
 	Batch      []string
-	States     map[string]JobState
+	Jobs       map[string]Job
 }
 
 type Coordinator struct {
@@ -86,11 +87,15 @@ func (c *Coordinator) Snapshot() Snapshot {
 		copied.Batch = slices.Clone(p.Batch)
 		return &copied
 	}
-	states := make(map[string]JobState, len(c.jobs))
-	for id, job := range c.jobs {
-		states[id] = job.State
+	return Snapshot{clone(c.Paused), slices.Clone(c.PausedJobs), clone(c.Principal), c.Handoff, slices.Clone(c.Batch), maps.Clone(c.jobs)}
+}
+
+func (c *Coordinator) Amend(job Job) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.jobs[job.ID]; ok {
+		c.jobs[job.ID] = job
 	}
-	return Snapshot{clone(c.Paused), slices.Clone(c.PausedJobs), clone(c.Principal), c.Handoff, slices.Clone(c.Batch), states}
 }
 
 func (c *Coordinator) Restore(h *History) {

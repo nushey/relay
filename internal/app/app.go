@@ -21,6 +21,7 @@ type app struct {
 	coord         *session.Coordinator
 	skills        map[string][]harness.Skill
 	statusMu      sync.Mutex
+	publishMu     sync.Mutex
 	options       harness.Options
 	defaultTarget string
 	principal     func(context.Context, string, string, string) (harness.Agent, error)

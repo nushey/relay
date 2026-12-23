@@ -174,3 +174,32 @@ func TestProgressWithSeveralWorkers(t *testing.T) {
 		t.Fatalf("published work = %+v", seen)
 	}
 }
+
+func TestWorkPublicationsArriveInOrder(t *testing.T) {
+	cancel := func() {}
+	for name, older := range map[string]func(*activity){
+		"set":      func(v *activity) { v.setWork(tui.Work{Agent: "old", Cancel: cancel}) },
+		"working":  func(v *activity) { v.working("old") },
+		"progress": func(v *activity) { v.progress("", "old") },
+		"workers":  func(v *activity) { v.setWorkers(2, "old") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := &activity{work: tui.Work{Cancel: cancel}}
+			var tools []string
+			var newer <-chan struct{}
+			started := false
+			v.ui = tui.UI{Work: func(w tui.Work) {
+				if !started {
+					started = true
+					newer = overtake(&v.workOrderMu, func() { v.progress("", "new") })
+				}
+				tools = append(tools, w.Tool)
+			}}
+			older(v)
+			<-newer
+			if len(tools) != 2 || tools[1] != "new" {
+				t.Fatalf("published tools = %q", tools)
+			}
+		})
+	}
+}

@@ -28,6 +28,8 @@ func (a *app) refreshBranch(ctx context.Context) {
 }
 
 func (a *app) updateStatus() {
+	a.publishMu.Lock()
+	defer a.publishMu.Unlock()
 	state := ""
 	if a.coord != nil && a.coord.IsPaused() {
 		state = "Paused: quota"

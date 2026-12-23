@@ -34,11 +34,10 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 	title := a.jobTitle(job)
 	mode := a.modes.startWorker(ctx, job.ID, title)
 	var worker harness.Agent
+	var release context.CancelFunc
 	defer func() {
 		a.modes.finishWorker(job.ID)
-		if worker != nil {
-			worker.Close()
-		}
+		closeAgent(worker, release)
 	}()
 	open := a.subagent
 	if open == nil {
@@ -46,7 +45,7 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 	}
 	host := jobHost{a: a, jobID: job.ID, title: title, root: root, workDir: workDir, readOnly: readOnly}
 	options := harness.Options{Mode: mode, WorkDir: workDir, GrantRoot: root, ReadOnly: readOnly, Host: host}
-	err := a.opening(ctx, func(ctx context.Context) error {
+	release, err := a.opening(ctx, func(ctx context.Context) error {
 		agent, err := open(ctx, options, job.Harness, job.Model, job.Native)
 		if err == nil {
 			worker = agent

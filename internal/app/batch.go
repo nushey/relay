@@ -149,7 +149,7 @@ func (h batchHooks) Integrate(ctx context.Context, plan session.BatchPlan, jobs 
 			warnings = append(warnings, "Warning: could not remove worktree: "+err.Error())
 		}
 		if r.job.State == r.before.State {
-			h.a.conversation.record(r.job)
+			h.a.conversation.amend(h.a.coord, r.job)
 		}
 		updated = append(updated, r.job)
 	}

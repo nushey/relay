@@ -16,6 +16,7 @@ type conversation struct {
 	stateMu   sync.Mutex
 	history   session.History
 	agent     harness.Agent
+	release   context.CancelFunc
 	agentMode harness.Mode
 	fresh     bool
 	unproven  bool
@@ -48,11 +49,9 @@ func (c *conversation) snapshotLocked() session.History {
 func (c *conversation) save(store *session.Store, coord *session.Coordinator) error {
 	c.saveMu.Lock()
 	defer c.saveMu.Unlock()
-	state := coord.Snapshot()
 	c.stateMu.Lock()
-	if c.agent != nil {
-		c.history.NativeID = c.agent.ID()
-	}
+	c.refreshNativeIDLocked()
+	state := coord.Snapshot()
 	if c.history.ID == "" {
 		c.history.ID = rand.Text()
 	}
@@ -61,8 +60,8 @@ func (c *conversation) save(store *session.Store, coord *session.Coordinator) er
 	saved := c.snapshotLocked()
 	c.stateMu.Unlock()
 	for i, job := range saved.Jobs {
-		if current, ok := state.States[job.ID]; ok {
-			saved.Jobs[i].State = current
+		if current, ok := state.Jobs[job.ID]; ok {
+			saved.Jobs[i] = current
 		}
 	}
 	return store.Save(&saved)
@@ -101,6 +100,7 @@ func (c *conversation) launched() (harness.Agent, harness.Mode) {
 func (c *conversation) thread() (name, model, resume string, unproven bool) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
+	c.refreshNativeIDLocked()
 	resume = c.history.NativeID
 	if c.fresh {
 		resume = ""
@@ -108,14 +108,27 @@ func (c *conversation) thread() (name, model, resume string, unproven bool) {
 	return c.history.Harness, c.history.Model, resume, c.unproven
 }
 
-func (c *conversation) swap(agent harness.Agent, name, model string, mode harness.Mode, fresh bool) {
+func (c *conversation) refreshNativeIDLocked() {
+	if c.agent != nil {
+		c.history.NativeID = c.agent.ID()
+	}
+}
+
+func (c *conversation) swap(agent harness.Agent, release context.CancelFunc, name, model string, mode harness.Mode, fresh bool) {
 	c.stateMu.Lock()
-	prev := c.agent
-	c.agent, c.agentMode, c.fresh, c.unproven = agent, mode, fresh, fresh
+	prev, prevRelease := c.agent, c.release
+	c.agent, c.release, c.agentMode, c.fresh, c.unproven = agent, release, mode, fresh, fresh
 	c.history.Harness, c.history.Model, c.history.NativeID, c.history.Observed = name, model, agent.ID(), agent.Model()
 	c.stateMu.Unlock()
-	if prev != nil {
-		prev.Close()
+	closeAgent(prev, prevRelease)
+}
+
+func closeAgent(agent harness.Agent, release context.CancelFunc) {
+	if agent != nil {
+		agent.Close()
+	}
+	if release != nil {
+		release()
 	}
 }
 
@@ -142,12 +155,10 @@ func (c *conversation) stop() (reopen bool) {
 
 func (c *conversation) close() {
 	c.stateMu.Lock()
-	prev := c.agent
-	c.agent, c.agentMode, c.fresh, c.unproven = nil, "", false, false
+	prev, release := c.agent, c.release
+	c.agent, c.release, c.agentMode, c.fresh, c.unproven = nil, nil, "", false, false
 	c.stateMu.Unlock()
-	if prev != nil {
-		prev.Close()
-	}
+	closeAgent(prev, release)
 }
 
 func (c *conversation) turn(ctx context.Context, agent harness.Agent, input string) (string, error) {
@@ -230,6 +241,13 @@ func (c *conversation) recordLocked(job session.Job) {
 		}
 	}
 	c.history.Jobs = append(c.history.Jobs, job)
+}
+
+func (c *conversation) amend(coord *session.Coordinator, job session.Job) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	coord.Amend(job)
+	c.recordLocked(job)
 }
 
 func (c *conversation) dropWorktree(coord *session.Coordinator, dir string) {

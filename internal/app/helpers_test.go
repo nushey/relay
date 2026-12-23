@@ -301,3 +301,18 @@ func (r *parallelRun) expectPatch(t *testing.T, job session.Job, contains string
 		t.Fatalf("patch of %+v = %q, %v", job, data, err)
 	}
 }
+
+func overtake(mu *sync.Mutex, compete func()) <-chan struct{} {
+	done := make(chan struct{})
+	run := func() {
+		compete()
+		close(done)
+	}
+	if mu.TryLock() {
+		mu.Unlock()
+		run()
+	} else {
+		go run()
+	}
+	return done
+}

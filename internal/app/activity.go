@@ -13,6 +13,7 @@ type activity struct {
 	ui          tui.UI
 	jobs        func() []session.Job
 	workMu      sync.Mutex
+	workOrderMu sync.Mutex
 	work        tui.Work
 	toolJob     string
 	jobMu       sync.Mutex
@@ -21,44 +22,52 @@ type activity struct {
 }
 
 func (v *activity) setWork(w tui.Work) {
-	v.workMu.Lock()
-	v.work = w
-	v.workMu.Unlock()
-	v.ui.SetWork(w)
+	v.publishWork(func() bool {
+		v.work = w
+		return true
+	})
 }
 
 func (v *activity) working(agent string) {
-	v.workMu.Lock()
-	v.work.Agent, v.work.Tool, v.work.Workers = agent, "", 0
-	w := v.work
-	v.workMu.Unlock()
-	v.ui.SetWork(w)
+	v.publishWork(func() bool {
+		v.work.Agent, v.work.Tool, v.work.Workers = agent, "", 0
+		return true
+	})
 }
 
 func (v *activity) progress(jobID, tool string) {
-	v.workMu.Lock()
-	if v.work.Cancel == nil || tool == "" && v.work.Workers > 1 && v.toolJob != jobID {
-		v.workMu.Unlock()
-		return
-	}
-	v.work.Tool, v.toolJob = tool, jobID
-	w := v.work
-	v.workMu.Unlock()
-	v.ui.SetWork(w)
+	v.publishWork(func() bool {
+		if v.work.Cancel == nil || tool == "" && v.work.Workers > 1 && v.toolJob != jobID {
+			return false
+		}
+		v.work.Tool, v.toolJob = tool, jobID
+		return true
+	})
 }
 
 func (v *activity) setWorkers(count int, label string) {
+	v.publishWork(func() bool {
+		if count == 1 && v.work.Workers == 0 {
+			v.work.Tool = ""
+		}
+		if count > 0 {
+			v.work.Agent = label
+		}
+		v.work.Workers = count
+		return true
+	})
+}
+
+func (v *activity) publishWork(change func() (publish bool)) {
+	v.workOrderMu.Lock()
+	defer v.workOrderMu.Unlock()
 	v.workMu.Lock()
-	if count == 1 && v.work.Workers == 0 {
-		v.work.Tool = ""
-	}
-	if count > 0 {
-		v.work.Agent = label
-	}
-	v.work.Workers = count
+	publish := change()
 	w := v.work
 	v.workMu.Unlock()
-	v.ui.SetWork(w)
+	if publish {
+		v.ui.SetWork(w)
+	}
 }
 
 func (v *activity) agent() string {

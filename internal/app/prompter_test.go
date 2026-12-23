@@ -282,3 +282,27 @@ func TestQueuedQuestionsCancelledByTurn(t *testing.T) {
 		t.Fatalf("queued question was not refused: asked = %d", asked)
 	}
 }
+
+func TestQuestionAnsweredAfterItsTurnWasCancelledIsRefused(t *testing.T) {
+	for name, replaced := range map[string]bool{"cancelled": false, "replaced by a new turn": true} {
+		t.Run(name, func(t *testing.T) {
+			turn, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			current := turn
+			p := prompter{
+				turn:      func() context.Context { return current },
+				cancelled: func() bool { return current.Err() != nil },
+			}
+			p.ask = func(tui.Prompt) string {
+				cancel()
+				if replaced {
+					current = t.Context()
+				}
+				return "yes"
+			}
+			if answers, ok := p.questions("", "", []harness.Question{{ID: "q", Secret: true}}); ok || answers != nil {
+				t.Fatalf("answered after cancellation: %v", answers)
+			}
+		})
+	}
+}
