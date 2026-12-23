@@ -35,8 +35,13 @@ func TestAgentConformance(t *testing.T) {
 			}
 			return agent, nil
 		},
-		Cancel: func(t *testing.T) (harness.Agent, error) {
-			return openTest(t, "cancel", harness.Options{})
+		Cancel: func(t *testing.T, options harness.Options) (harness.Agent, func(*testing.T, string), error) {
+			agent, err := openTest(t, "cancel", options)
+			return agent, func(t *testing.T, reply string) {
+				if reply != "partial" {
+					t.Fatalf("interrupt did not reach the CLI: reply = %q", reply)
+				}
+			}, err
 		},
 	}.Run(t)
 }

@@ -272,6 +272,7 @@ func TestCodexProcess(t *testing.T) {
 			if mode == "cancel-child" {
 				testkit.StartChild()
 			}
+			notify("item/started", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "commandExecution", "id": "c1", "command": "wait"}})
 			interrupt := read("turn/interrupt")
 			if string(interrupt.Params) != `{"threadId":"thread-1","turnId":"turn-0"}` {
 				os.Exit(2)

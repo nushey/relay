@@ -2,6 +2,7 @@ package claude
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
@@ -36,9 +37,12 @@ func TestAgentConformance(t *testing.T) {
 			}
 			return agent, nil
 		},
-		Cancel: func(t *testing.T) (harness.Agent, error) {
-			testkit.ListenForChild(t)
-			return open(t.Context(), fakeClaude(t, "hang"), harness.Options{}, "", "")
+		Cancel: func(t *testing.T, options harness.Options) (harness.Agent, func(*testing.T, string), error) {
+			listener := testkit.ListenForChild(t)
+			agent, err := open(t.Context(), fakeClaude(t, "hang"), options, "", "")
+			return agent, func(t *testing.T, _ string) {
+				testkit.ExpectChildKilled(t, listener.Accept(t), 5*time.Second)
+			}, err
 		},
 	}.Run(t)
 }

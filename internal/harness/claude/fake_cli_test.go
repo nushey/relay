@@ -128,7 +128,9 @@ func TestClaudeProcess(t *testing.T) {
 	switch scenario {
 	case "hang":
 		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q}`+"\n", session)
-		testkit.HangWithChild()
+		child := testkit.StartChild()
+		fmt.Println(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"h1","name":"Bash","input":{"command":"wait"}}]}}`)
+		_ = child.Wait()
 	case "different-session":
 		fmt.Println(`{"type":"system","subtype":"init","session_id":"other-thread"}`)
 		fmt.Println(`{"type":"control_request","request_id":"unexpected","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{}}}`)
@@ -247,6 +249,9 @@ func TestClaudeProcess(t *testing.T) {
 	}
 	fmt.Println(`{"type":"system","subtype":"init","model":"configured-only"}`)
 	fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model"}}`)
+	if scenario == "deny" {
+		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model","content":[{"type":"tool_use","id":"d1","name":"Bash","input":{"command":"echo test-secret"}}]}}`)
+	}
 	fmt.Println(`{"type":"assistant","parent_tool_use_id":"child-use","message":{"model":"child-model"}}`)
 	fmt.Println(`{"type":"result","subtype":"success","result":"finished"}`)
 	_, _ = io.Copy(io.Discard, os.Stdin)

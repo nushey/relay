@@ -15,13 +15,14 @@ type Conformance struct {
 	Approve                          bool
 	RedactsApproval, RedactsProgress bool
 
-	Open, Quota, FailWithSecret        func(*testing.T, harness.Options) (harness.Agent, error)
-	MissingSession, RejectMode, Cancel func(*testing.T) (harness.Agent, error)
+	Open, Quota, FailWithSecret func(*testing.T, harness.Options) (harness.Agent, error)
+	MissingSession, RejectMode  func(*testing.T) (harness.Agent, error)
+	Cancel                      func(*testing.T, harness.Options) (harness.Agent, func(*testing.T, string), error)
 }
 
 func (c Conformance) Run(t *testing.T) {
 	t.Run("lifecycle model and permission", func(t *testing.T) {
-		var approved, leaked, sawRedacted bool
+		var approved, leaked, approvalRedacted, progressRedacted bool
 		opts := harness.Options{
 			Secret: c.Secret,
 			Host: Host{
@@ -31,7 +32,7 @@ func (c Conformance) Run(t *testing.T) {
 						leaked = true
 					}
 					if strings.Contains(p.Action, "[redacted]") || strings.Contains(p.Detail, "[redacted]") {
-						sawRedacted = true
+						approvalRedacted = true
 					}
 					return c.Approve
 				},
@@ -40,7 +41,7 @@ func (c Conformance) Run(t *testing.T) {
 						leaked = true
 					}
 					if strings.Contains(msg, "[redacted]") {
-						sawRedacted = true
+						progressRedacted = true
 					}
 				},
 			},
@@ -67,9 +68,9 @@ func (c Conformance) Run(t *testing.T) {
 			agent.Close()
 			t.Fatal("permission callback was not invoked")
 		}
-		if leaked || (c.RedactsApproval && !sawRedacted) {
+		if leaked || (c.RedactsApproval && !approvalRedacted) || (c.RedactsProgress && !progressRedacted) {
 			agent.Close()
-			t.Fatalf("redaction check failed: leaked=%v sawRedacted=%v", leaked, sawRedacted)
+			t.Fatalf("redaction check failed: leaked=%v approvalRedacted=%v progressRedacted=%v", leaked, approvalRedacted, progressRedacted)
 		}
 		agent.Close()
 		if agent.Alive() {
@@ -112,16 +113,29 @@ func (c Conformance) Run(t *testing.T) {
 	})
 
 	t.Run("mid-turn cancel", func(t *testing.T) {
-		agent, err := c.Cancel(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		agent, reached, err := c.Cancel(t, harness.Options{Host: Host{OnProgress: func(string) { cancel() }}})
 		if err != nil {
 			t.Fatal(err)
 		}
+		var reply string
+		result := make(chan error, 1)
+		go func() {
+			var err error
+			reply, err = agent.Turn(ctx, c.Prompt)
+			result <- err
+		}()
+		select {
+		case err = <-result:
+		case <-time.After(15 * time.Second):
+			t.Fatal("cancelled turn did not stop")
+		}
 		defer agent.Close()
-		ctx, cancel := context.WithCancel(t.Context())
-		time.AfterFunc(100*time.Millisecond, cancel)
-		if _, err := agent.Turn(ctx, c.Prompt); !errors.Is(err, context.Canceled) {
+		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelled turn error = %v", err)
 		}
+		reached(t, reply)
 	})
 
 	t.Run("secret redaction in error", func(t *testing.T) {

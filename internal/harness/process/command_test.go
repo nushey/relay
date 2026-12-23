@@ -80,9 +80,16 @@ func TestRunCommandKillsChildren(t *testing.T) {
 	})
 	t.Run("timed out", func(t *testing.T) {
 		t.Setenv("RELAY_TEST_PARENT", "1")
-		t.Setenv("RELAY_TEST_DIAL", "127.0.0.1:1")
-		if _, err := RunCommand(t.Context(), "", testCommand("TestHangingParent"), time.Nanosecond); !errors.Is(err, context.DeadlineExceeded) {
+		listener := testkit.ListenForChild(t)
+		result := make(chan error, 1)
+		go func() {
+			_, err := RunCommand(t.Context(), "", testCommand("TestHangingParent"), 5*time.Second)
+			result <- err
+		}()
+		conn := listener.Accept(t)
+		if err := <-result; !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("timeout = %v", err)
 		}
+		testkit.ExpectChildKilled(t, conn, time.Second)
 	})
 }

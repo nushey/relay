@@ -199,24 +199,47 @@ func TestClaudeCancel(t *testing.T) {
 }
 
 func TestClaudeCloseWaitsForTurn(t *testing.T) {
-	claude, err := open(t.Context(), fakeClaude(t, "hang"), harness.Options{}, "", "")
+	entered, release := make(chan struct{}), make(chan struct{})
+	var config string
+	fake := fakeClaude(t, "hang")
+	command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if i := slices.Index(args, "--mcp-config"); i >= 0 {
+			config = args[i+1]
+		}
+		return fake(ctx, name, args...)
+	}
+	claude, err := open(t.Context(), command, harness.Options{Executable: "relay-executable", Host: harnesstest.Host{OnProgress: func(string) {
+		close(entered)
+		<-release
+	}}}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	testkit.CancelWithChild(t, func(ctx context.Context) error {
-		finished := make(chan struct{})
-		stop := context.AfterFunc(ctx, func() {
+		result := make(chan error, 1)
+		go func() {
+			_, err := claude.Turn(context.WithoutCancel(ctx), "first")
+			result <- err
+		}()
+		<-entered
+		<-ctx.Done()
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
 			claude.Close()
-			select {
-			case <-finished:
-			case <-time.After(time.Second):
-				t.Error("Close returned before the turn ended")
+			if _, err := os.Stat(config); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("Close returned before the turn finished: %v", err)
 			}
-		})
-		defer stop()
-		_, err := claude.Turn(context.WithoutCancel(ctx), "first")
-		close(finished)
-		return err
+		}()
+		<-claude.lifetime.Done()
+		select {
+		case <-closed:
+			t.Error("Close returned while the turn was running")
+		case <-time.After(100 * time.Millisecond):
+		}
+		close(release)
+		<-closed
+		return <-result
 	})
 }
 

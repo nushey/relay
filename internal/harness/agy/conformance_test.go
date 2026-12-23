@@ -45,8 +45,13 @@ func TestAgentConformance(t *testing.T) {
 			}
 			return agent, nil
 		},
-		Cancel: func(t *testing.T) (harness.Agent, error) {
-			return open(t.Context(), command("cancel"), harness.Options{}, "chosen", "")
+		Cancel: func(t *testing.T, options harness.Options) (harness.Agent, func(*testing.T, string), error) {
+			agent, err := open(t.Context(), command("cancel"), options, "chosen", "")
+			return agent, func(t *testing.T, _ string) {
+				if !agent.Alive() {
+					t.Fatal("cancellation did not reach the CLI: process killed")
+				}
+			}, err
 		},
 	}.Run(t)
 }
