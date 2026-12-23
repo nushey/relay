@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,9 +41,23 @@ func TestAgentConformance(t *testing.T) {
 		},
 		Cancel: func(t *testing.T, options harness.Options) (harness.Agent, func(*testing.T, string), error) {
 			listener := testkit.ListenForChild(t)
+			var accept sync.Once
+			var conn net.Conn
+			var acceptErr error
+			host := options.Host.(harnesstest.Host)
+			forward := host.OnProgress
+			host.OnProgress = func(tool string) {
+				accept.Do(func() { conn, acceptErr = listener.TryAccept() })
+				forward(tool)
+			}
+			options.Host = host
 			agent, err := open(t.Context(), fakeClaude(t, "hang"), options, "", "")
 			return agent, func(t *testing.T, _ string) {
-				testkit.ExpectChildKilled(t, listener.Accept(t), 5*time.Second)
+				if acceptErr != nil || conn == nil {
+					t.Fatalf("child command did not connect: %v", acceptErr)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				testkit.ExpectChildKilled(t, conn, 5*time.Second)
 			}, err
 		},
 	}.Run(t)

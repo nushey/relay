@@ -67,13 +67,17 @@ func ListenForChild(t testing.TB) ChildListener {
 
 func (l ChildListener) Accept(t testing.TB) net.Conn {
 	t.Helper()
-	_ = l.listener.SetDeadline(time.Now().Add(10 * time.Second))
-	conn, err := l.listener.Accept()
+	conn, err := l.TryAccept()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
+}
+
+func (l ChildListener) TryAccept() (net.Conn, error) {
+	_ = l.listener.SetDeadline(time.Now().Add(10 * time.Second))
+	return l.listener.Accept()
 }
 
 func ExpectChildKilled(t testing.TB, conn net.Conn, within time.Duration) {
