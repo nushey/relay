@@ -90,16 +90,32 @@ func (p *Process[Frame]) Receive(ctx context.Context) (Frame, error) {
 
 func (p *Process[Frame]) Grace(ctx context.Context, limit time.Duration) (context.Context, func()) {
 	wait, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	var mu sync.Mutex
+	var timer *time.Timer
+	finished := false
 	stop := context.AfterFunc(ctx, func() {
-		select {
-		case <-time.After(limit):
-			p.cancel()
-			cancel()
-		case <-wait.Done():
+		mu.Lock()
+		defer mu.Unlock()
+		if finished {
+			return
 		}
+		timer = time.AfterFunc(limit, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if !finished {
+				p.cancel()
+				cancel()
+			}
+		})
 	})
 	return wait, func() {
 		stop()
+		mu.Lock()
+		defer mu.Unlock()
+		finished = true
+		if timer != nil {
+			timer.Stop()
+		}
 		cancel()
 	}
 }

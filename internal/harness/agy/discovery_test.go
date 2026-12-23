@@ -28,8 +28,16 @@ func TestAgySkillsDiscovery(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(models.IDs, []string{"default", "chosen"}) || !reflect.DeepEqual(models.Skills, wantSkills) {
 		t.Fatalf("models = %+v, err = %v", models, err)
 	}
-	if len(models.Skills) > 0 {
-		models.Skills[0].Name = "mutated"
+
+	agy, err := open(t.Context(), command("commands"), harness.Options{}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agy.Close()
+	<-agy.commandsReady
+	agy.Skills()[0].Name = "mutated"
+	if got := agy.Skills(); !reflect.DeepEqual(got, wantSkills) {
+		t.Fatalf("skills after mutating a returned copy = %+v", got)
 	}
 
 	start := time.Now()

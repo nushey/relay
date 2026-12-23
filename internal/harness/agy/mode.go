@@ -55,8 +55,9 @@ func (a *agent) SetMode(ctx context.Context, mode harness.Mode) error {
 		return mode.Rejected("agy", "Antigravity", "available: "+strings.Join(offered, ", "))
 	}
 	wait, done := a.Grace(ctx, a.grace)
-	defer done()
-	if err := a.call(wait, "session/set_mode", map[string]string{"sessionId": sessionID, "modeId": target}, nil); err != nil {
+	err := a.call(wait, "session/set_mode", map[string]string{"sessionId": sessionID, "modeId": target}, nil)
+	done()
+	if err != nil {
 		if ctx.Err() != nil && !a.Alive() {
 			return ctx.Err()
 		}

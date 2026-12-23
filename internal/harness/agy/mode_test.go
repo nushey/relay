@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -236,5 +237,93 @@ func TestAgyModeChangeCancellation(t *testing.T) {
 		if answer, err := agy.Turn(t.Context(), "hello"); err != nil || answer != "hello world" {
 			t.Fatalf("turn = %q, %v", answer, err)
 		}
+	})
+}
+
+type slowContext struct {
+	context.Context
+	exited <-chan struct{}
+	skip   *atomic.Int32
+}
+
+func (c slowContext) Err() error {
+	err := c.Context.Err()
+	if err != nil && c.skip.Add(-1) < 0 {
+		select {
+		case <-c.exited:
+		case <-time.After(time.Second):
+		}
+	}
+	return err
+}
+
+func TestAgyGraceEndsWithTheReply(t *testing.T) {
+	start := func(t *testing.T, scenario string) (*agent, chan struct{}) {
+		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
+			return cmd
+		}
+		read := make(chan struct{}, 2)
+		agy, err := open(t.Context(), command, harness.Options{
+			Mode: harness.ModeAsk,
+			Host: harnesstest.Host{OnActivity: func(e harness.ActivityEvent) {
+				if !e.Done {
+					read <- struct{}{}
+				}
+			}},
+		}, "chosen", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(agy.Close)
+		agy.grace = 500 * time.Millisecond
+		return agy, read
+	}
+	slow := func(ctx context.Context, agy *agent, skip int32) slowContext {
+		c := slowContext{ctx, agy.done, &atomic.Int32{}}
+		c.skip.Store(skip)
+		return c
+	}
+
+	t.Run("turn", func(t *testing.T) {
+		agy, read := start(t, "live-mode-late-ack")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		turn, set := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := agy.Turn(slow(ctx, agy, 1), "hello")
+			turn <- err
+		}()
+		<-read
+		go func() { set <- agy.SetMode(t.Context(), harness.ModeAuto) }()
+		<-read
+		cancel()
+		if err := <-turn; !errors.Is(err, context.Canceled) || !agy.Alive() {
+			t.Fatalf("turn = %v, alive = %t", err, agy.Alive())
+		}
+		<-set
+	})
+
+	t.Run("rejected mode change", func(t *testing.T) {
+		agy, read := start(t, "live-mode-late-reject")
+		turnCtx, cancelTurn := context.WithCancel(t.Context())
+		defer cancelTurn()
+		setCtx, cancelSet := context.WithCancel(t.Context())
+		defer cancelSet()
+		turn, set := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := agy.Turn(turnCtx, "hello")
+			turn <- err
+		}()
+		<-read
+		go func() { set <- agy.SetMode(slow(setCtx, agy, 0), harness.ModeAuto) }()
+		<-read
+		cancelSet()
+		cancelTurn()
+		if err := <-set; !errors.Is(err, harness.ErrModeRejected) || !agy.Alive() {
+			t.Fatalf("SetMode = %v, alive = %t", err, agy.Alive())
+		}
+		<-turn
 	})
 }

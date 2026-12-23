@@ -19,7 +19,6 @@ func (a *agent) Turn(ctx context.Context, input string) (string, error) {
 		return "", err
 	}
 	wait, done := a.Grace(ctx, a.grace)
-	defer done()
 	sessionID := a.ID()
 	if a.options.ReadOnly {
 		input = readOnlyGuard + input
@@ -48,10 +47,20 @@ func (a *agent) Turn(ctx context.Context, input string) (string, error) {
 	a.answer, a.prompt = nil, nil
 	text := answer.String()
 	a.answerMu.Unlock()
-	handlers.Wait()
+	answered := make(chan struct{})
+	go func() {
+		handlers.Wait()
+		close(answered)
+	}()
+	select {
+	case <-answered:
+	case <-a.done:
+	}
+	done()
 	if ctx.Err() != nil {
 		if !a.Alive() {
-			a.Close()
+			a.Process.Close()
+			<-a.done
 		}
 		return a.options.Redact(text), ctx.Err()
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"reflect"
@@ -286,6 +287,7 @@ func TestAgyProcess(t *testing.T) {
 		os.Exit(0)
 	}
 	if mode == "cancel" {
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"wait","status":"in_progress"}}`)})
 		if cancel := read("session/cancel"); len(cancel.ID) != 0 || string(cancel.Params) != `{"sessionId":"native-session"}` {
 			t.Fatalf("unexpected cancellation: %+v", cancel)
 		}
@@ -304,6 +306,13 @@ func TestAgyProcess(t *testing.T) {
 		}
 		send(map[string]any{"id": prompt.ID, "error": map[string]any{"code": -32602, "message": permReply.Error.Message}})
 		os.Exit(0)
+	}
+	if mode == "permission-exit" || mode == "permission-stuck" {
+		send(map[string]any{"id": "perm", "method": "session/request_permission", "params": json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"Wait test"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)})
+		if mode == "permission-stuck" {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+		}
+		os.Exit(3)
 	}
 	if mode == "close-waits-permission" {
 		send(map[string]any{"id": "perm", "method": "session/request_permission", "params": json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"Wait test"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)})

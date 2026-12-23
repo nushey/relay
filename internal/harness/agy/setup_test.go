@@ -43,13 +43,16 @@ func TestAgyACP(t *testing.T) {
 				prompt := request.Action + request.Detail
 				requested = true
 				if !strings.Contains(prompt, "[redacted]") || strings.Contains(prompt, "sensitive") {
-					t.Fatalf("permission prompt did not redact secret: %q", prompt)
+					t.Errorf("permission prompt did not redact secret: %q", prompt)
+					return false
 				}
 				if strings.Contains(prompt, "allow_always") != (mode == "always") {
-					t.Fatalf("permission prompt scope: %q", prompt)
+					t.Errorf("permission prompt scope: %q", prompt)
+					return false
 				}
 				if agy.ID() != "native-session" {
-					t.Fatalf("ID during turn = %q", agy.ID())
+					t.Errorf("ID during turn = %q", agy.ID())
+					return false
 				}
 				return mode == "orchestrator" || mode == "always"
 			}

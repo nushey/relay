@@ -185,6 +185,61 @@ func TestAgyPermissionStaysInItsTurn(t *testing.T) {
 	})
 }
 
+func TestAgyDeadProcessDoesNotWaitForPermission(t *testing.T) {
+	for _, test := range []struct {
+		name, scenario string
+		cancel         bool
+	}{
+		{name: "CLI exits", scenario: "permission-exit"},
+		{name: "CLI exits on cancellation", scenario: "close-waits-permission", cancel: true},
+		{name: "grace ends a stuck CLI", scenario: "permission-stuck", cancel: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+				cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+test.scenario)
+				return cmd
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			agy, err := open(t.Context(), command, harness.Options{Host: harnesstest.Host{OnApprove: func(harness.Permission) bool {
+				close(entered)
+				<-release
+				return false
+			}}}, "chosen", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(agy.Close)
+			t.Cleanup(func() { close(release) })
+			if test.scenario == "permission-stuck" {
+				agy.grace = 200 * time.Millisecond
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			turn := make(chan error, 1)
+			go func() {
+				_, err := agy.Turn(ctx, "hello")
+				turn <- err
+			}()
+			<-entered
+			if test.cancel {
+				cancel()
+			}
+			select {
+			case err := <-turn:
+				if test.cancel && !errors.Is(err, context.Canceled) {
+					t.Fatalf("turn = %v, want cancellation", err)
+				}
+				if !test.cancel && (err == nil || !strings.Contains(err.Error(), "closed its output")) {
+					t.Fatalf("turn = %v, want the process failure", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("turn waited for a permission of a dead process")
+			}
+		})
+	}
+}
+
 func TestAgyReadOnly(t *testing.T) {
 	var args []string
 	command := func(ctx context.Context, _ string, given ...string) *exec.Cmd {
@@ -237,7 +292,7 @@ func TestAgyReadOnly(t *testing.T) {
 
 func TestAgyPermanentApprovalNeedsConsent(t *testing.T) {
 	asked := false
-	a := &agent{id: "s", options: harness.Options{Mode: harness.ModeYolo, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { asked = true; return false }}}}
+	a := &agent{id: "s", launchedYolo: true, options: harness.Options{Mode: harness.ModeYolo, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { asked = true; return false }}}}
 	if reply := sent(t, a, `{"id":1,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{},"options":[{"optionId":"forever","kind":"allow_always"},{"optionId":"no","kind":"reject_once"}]}}`); !asked || reply != `{"id":1,"jsonrpc":"2.0","result":{"outcome":{"optionId":"no","outcome":"selected"}}}`+"\n" {
 		t.Fatalf("permanent approval = %q, asked = %t", reply, asked)
 	}
