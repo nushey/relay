@@ -1,0 +1,533 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
+	"github.com/nushey/relay/internal/session"
+	"github.com/nushey/relay/internal/tui"
+)
+
+func TestLoadModeCorruptWarnsAndFallsBackToAsk(t *testing.T) {
+	store := tempStore(t, false)
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "relay", "mode.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	a := &app{store: store, ui: captureUI(&output)}
+	if got := a.loadMode(); got != harness.ModeAsk {
+		t.Fatalf("loadMode() = %q, want ask", got)
+	}
+	if !strings.Contains(output.String(), "Warning: could not read saved mode") {
+		t.Fatalf("expected warning, got %q", output.String())
+	}
+}
+
+func TestModeReopensThreadAndPersists(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.options.Mode = harness.ModeAsk
+	var opened []string
+	reject := harness.Mode("")
+	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
+		opened = append(opened, string(a.options.Mode)+" "+resume)
+		if a.options.Mode == reject {
+			return nil, errors.New("mode unavailable")
+		}
+		id := resume
+		if id == "" {
+			id = fmt.Sprintf("thread-%d", len(opened))
+		}
+		return &harnesstest.Agent{NativeID: id, ModelName: "m", OnTurn: func(context.Context, string) (string, error) { return "reply", nil }}, nil
+	}
+	var status tui.Status
+	a.setUI(tui.UI{Status: func(s tui.Status) { status = s }})
+	run := func(text string) error {
+		t.Helper()
+		handled, err := a.command(t.Context(), text)
+		if !handled {
+			t.Fatal(text, "not handled")
+		}
+		return err
+	}
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("/mode yolo"); err != nil || status.Mode != "yolo" {
+		t.Fatal(err, status)
+	}
+	if mode, err := store.Mode(); err != nil || mode != "yolo" {
+		t.Fatal(mode, err)
+	}
+	if err := a.chat(t.Context(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("/mode ask"); err != nil || status.Mode != "ask" {
+		t.Fatal(err, status)
+	}
+	if mode, err := store.Mode(); err != nil || mode != "ask" {
+		t.Fatal(mode, err)
+	}
+	reject = harness.ModeAuto
+	if err := run("/mode auto"); err == nil || !strings.Contains(err.Error(), "mode is still ask") || a.options.Mode != harness.ModeAsk {
+		t.Fatal(err, a.options.Mode)
+	}
+	if mode, err := store.Mode(); err != nil || mode != "ask" {
+		t.Fatal(mode, err)
+	}
+	if err := a.chat(t.Context(), "again"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ask ", "yolo ", "ask thread-2", "auto thread-2", "ask thread-2"}; !slices.Equal(opened, want) || count(a.conversation.history.Entries, "reply") != 2 {
+		t.Fatalf("opened = %q, entries = %+v", opened, a.conversation.history.Entries)
+	}
+	if err := run("/mode fast"); err == nil || !strings.Contains(err.Error(), "usage: /mode") {
+		t.Fatal(err)
+	}
+}
+
+func TestModeAfterCancelledFirstTurnStartsNewThread(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	a.options.Mode = harness.ModeAsk
+	var resumed []string
+	var work tui.Work
+	a.setUI(tui.UI{Work: func(w tui.Work) { work = w }})
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		resumed = append(resumed, resume)
+		if resume != "" {
+			return nil, harness.ErrSessionNotFound
+		}
+		return &harnesstest.Agent{NativeID: "native", ModelName: model, OnTurn: func(context.Context, string) (string, error) {
+			work.Cancel()
+			return "", context.Canceled
+		}}, nil
+	}
+	if err := a.open(context.Background(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.chat(context.Background(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.command(context.Background(), "/mode yolo"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(resumed, []string{"", "native", ""}) || a.options.Mode != harness.ModeYolo {
+		t.Fatalf("resumed = %q, mode = %s", resumed, a.options.Mode)
+	}
+}
+
+func TestCycleModeIdleAndPersists(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.options.Mode = harness.ModeAsk
+	var opened []harness.Mode
+	var reject harness.Mode
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		opened = append(opened, a.options.Mode)
+		if a.options.Mode == reject {
+			return nil, harness.ErrModeRejected
+		}
+		return &harnesstest.Agent{NativeID: "t1", ModelName: model}, nil
+	}
+	var output strings.Builder
+	var status tui.Status
+	a.setUI(tui.UI{
+		Emit:   captureUI(&output).Emit,
+		Status: func(s tui.Status) { status = s },
+	})
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []harness.Mode{harness.ModeAuto, harness.ModeYolo, harness.ModeAsk} {
+		a.cycleMode(t.Context())
+		if a.options.Mode != want || status.Mode != string(want) || status.PendingMode != "" {
+			t.Fatalf("after cycle want %s, got mode=%s status=%+v", want, a.options.Mode, status)
+		}
+		if saved, err := store.Mode(); err != nil || saved != string(want) {
+			t.Fatalf("persisted mode = %q, err=%v, want %q", saved, err, want)
+		}
+	}
+	reject = harness.ModeAuto
+	a.cycleMode(t.Context())
+	if a.options.Mode != harness.ModeAsk || status.Mode != "ask" || status.PendingMode != "" {
+		t.Fatalf("rejection altered mode: mode=%s status=%+v", a.options.Mode, status)
+	}
+	if saved, err := store.Mode(); err != nil || saved != "ask" {
+		t.Fatalf("persisted mode after rejection = %q, err=%v", saved, err)
+	}
+	if !strings.Contains(output.String(), "mode rejected") {
+		t.Fatalf("rejection not reported: %q", output.String())
+	}
+	if len(opened) != 5 {
+		t.Fatalf("opened = %v", opened)
+	}
+}
+
+func TestCycleModeLiveAndRejectionMidTurn(t *testing.T) {
+	store := tempStore(t, false)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.options.Mode = harness.ModeAsk
+	if err := store.SaveMode("ask"); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	var status tui.Status
+	a.setUI(tui.UI{
+		Emit:   captureUI(&output).Emit,
+		Status: func(s tui.Status) { status = s },
+	})
+	var setErr error
+	a.conversation.agent = &harnesstest.Agent{
+		NativeID: "p1", ModelName: "m",
+		OnSetMode: func(context.Context, harness.Mode) error { return setErr },
+	}
+	a.conversation.agentMode = harness.ModeAsk
+	a.inTurn = true
+	a.turn = t.Context()
+
+	a.cycleMode(t.Context())
+	if a.options.Mode != harness.ModeAuto || status.Mode != "auto" || status.PendingMode != "" {
+		t.Fatalf("live switch failed: mode=%s status=%+v", a.options.Mode, status)
+	}
+	if saved, err := store.Mode(); err != nil || saved != "auto" {
+		t.Fatalf("persisted mode = %q, err=%v", saved, err)
+	}
+	if !strings.Contains(output.String(), "(applied live)") {
+		t.Fatalf("missing applied live message: %q", output.String())
+	}
+
+	setErr = harness.ErrModeRejected
+	a.cycleMode(t.Context())
+	if a.options.Mode != harness.ModeAuto || status.Mode != "auto" || status.PendingMode != "" {
+		t.Fatalf("rejected mid-turn switch altered mode: mode=%s status=%+v", a.options.Mode, status)
+	}
+	if saved, err := store.Mode(); err != nil || saved != "auto" {
+		t.Fatalf("persisted mode after rejection = %q, err=%v", saved, err)
+	}
+	if !strings.Contains(output.String(), "mode rejected") {
+		t.Fatalf("missing rejection message: %q", output.String())
+	}
+}
+
+func TestCycleModePendingAndAutoApply(t *testing.T) {
+	store := tempStore(t, false)
+	var workerModes []harness.Mode
+	var openedPrincipal []harness.Mode
+	var a *app
+	a = fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
+		a.cycleMode(t.Context())
+		return "done", nil
+	}, nil)
+	a.options.Mode = harness.ModeAsk
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		openedPrincipal = append(openedPrincipal, a.options.Mode)
+		return &harnesstest.Agent{NativeID: "p1", ModelName: model, OnTurn: func(context.Context, string) (string, error) {
+			a.cycleMode(t.Context())
+			return "ok", nil
+		}}, nil
+	}
+	var output strings.Builder
+	var statuses []tui.Status
+	a.setUI(tui.UI{
+		Emit:   captureUI(&output).Emit,
+		Status: func(s tui.Status) { statuses = append(statuses, s) },
+	})
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	a.inTurn = true
+	a.turn = t.Context()
+	a.cycleMode(t.Context())
+	if a.options.Mode != harness.ModeAsk || a.pendingMode != harness.ModeAuto {
+		t.Fatalf("want effective=ask pending=auto, got %s/%s", a.options.Mode, a.pendingMode)
+	}
+	a.cycleMode(t.Context())
+	if a.pendingMode != harness.ModeYolo {
+		t.Fatalf("want pending=yolo, got %s", a.pendingMode)
+	}
+	a.cycleMode(t.Context())
+	if a.pendingMode != "" {
+		t.Fatalf("cycling back to effective mode should clear pending, got %s", a.pendingMode)
+	}
+	a.inTurn = false
+
+	if err := a.chat(t.Context(), "turn applying pending"); err != nil {
+		t.Fatal(err)
+	}
+	if a.options.Mode != harness.ModeAuto || a.pendingMode != "" {
+		t.Fatalf("pending mode not applied after turn: mode=%s pending=%s", a.options.Mode, a.pendingMode)
+	}
+	if !strings.Contains(output.String(), "(pending for next turn)") {
+		t.Fatalf("missing pending message: %q", output.String())
+	}
+	sawPending := slices.ContainsFunc(statuses, func(s tui.Status) bool { return s.Mode == "ask" && s.PendingMode == "auto" })
+	if !sawPending {
+		t.Fatalf("status never reported pending mode: %+v", statuses)
+	}
+	if saved, err := store.Mode(); err != nil || saved != "auto" {
+		t.Fatalf("persisted mode = %q, err=%v", saved, err)
+	}
+
+	a.options.Mode = harness.ModeAsk
+	a.pendingMode = harness.ModeYolo
+	a.inTurn = false
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		openedPrincipal = append(openedPrincipal, a.options.Mode)
+		return &harnesstest.Agent{NativeID: "p2", ModelName: model, OnTurn: func(_ context.Context, input string) (string, error) {
+			if strings.HasPrefix(input, "Relay delegation ") {
+				return "reported", nil
+			}
+			_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "task"})
+			return "queued", err
+		}}, nil
+	}
+	a.subagent = func(_ context.Context, _ harness.Options, _, _, _ string) (harness.Agent, error) {
+		workerModes = append(workerModes, a.options.Mode)
+		return &harnesstest.Agent{NativeID: "w1", ModelName: "m", OnTurn: func(context.Context, string) (string, error) { return "worked", nil }}, nil
+	}
+	a.conversation.history.Jobs = nil
+	a.coord.Restore(&session.History{Jobs: []session.Job{{ID: "j1", Harness: "fake", Model: "m", State: session.StateRunning}}})
+	a.turn = t.Context()
+	if _, _, err := a.worker(t.Context(), session.Job{ID: "j1", Harness: "fake", Model: "m", State: session.StateRunning}, "task", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(workerModes, []harness.Mode{harness.ModeYolo}) || a.pendingMode != "" {
+		t.Fatalf("pending mode not applied before worker: workerModes=%v pending=%s", workerModes, a.pendingMode)
+	}
+	if len(openedPrincipal) < 3 {
+		t.Fatalf("expected principal reopen for pending modes, got %v", openedPrincipal)
+	}
+}
+
+func TestCycleModeConcurrentWithTurnAndModel(t *testing.T) {
+	uninit := &app{store: tempStore(t, false), ui: tui.UI{}}
+	uninit.cycleMode(t.Context())
+
+	store := tempStore(t, false)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.options.Mode = harness.ModeAsk
+	a.setUI(tui.UI{
+		Emit:   func(tui.Entry) {},
+		Status: func(tui.Status) {},
+		Models: func([]string) {},
+		Skills: func([]tui.Skill) {},
+		Work:   func(tui.Work) {},
+		Jobs:   func([]tui.JobView) {},
+	})
+	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
+		return &harnesstest.Agent{
+			NativeID:  "p-" + name + "-" + model,
+			ModelName: model,
+			OnTurn: func(context.Context, string) (string, error) {
+				select {
+				case <-started:
+				default:
+					close(started)
+				}
+				<-release
+				a.observe()
+				return "ok", nil
+			},
+			OnSetMode: func(context.Context, harness.Mode) error { return nil },
+		}, nil
+	}
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	chatErr := make(chan error, 1)
+	go func() {
+		defer wg.Done()
+		chatErr <- a.chat(t.Context(), "concurrent turn")
+	}()
+	<-started
+	for range 5 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.cycleMode(t.Context())
+			_ = a.cancelled()
+			a.updateStatus()
+		}()
+	}
+	close(release)
+	wg.Wait()
+	if err := <-chatErr; err != nil {
+		t.Fatal(err)
+	}
+
+	var modelWG sync.WaitGroup
+	modelWG.Add(2)
+	go func() {
+		defer modelWG.Done()
+		_, _ = a.command(t.Context(), "/model fake/n")
+	}()
+	go func() {
+		defer modelWG.Done()
+		a.cycleMode(t.Context())
+	}()
+	modelWG.Wait()
+}
+
+func TestCrossProviderSubagentModeRollback(t *testing.T) {
+	store := tempStore(t, false)
+	if err := store.SaveMode("ask"); err != nil {
+		t.Fatal(err)
+	}
+	var a *app
+	var openedModes []harness.Mode
+	var output strings.Builder
+	var status tui.Status
+	a = fakeApp(t, store, session.History{}, nil, nil)
+	a.options.Mode = harness.ModeAsk
+	a.setUI(tui.UI{
+		Emit:   captureUI(&output).Emit,
+		Status: func(s tui.Status) { status = s },
+	})
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		mode := a.options.Mode
+		openedModes = append(openedModes, mode)
+		if mode == harness.ModeAuto {
+			return nil, harness.ErrModeRejected
+		}
+		return &harnesstest.Agent{
+			NativeID:  "p1",
+			ModelName: model,
+			OnTurn: func(_ context.Context, input string) (string, error) {
+				if strings.HasPrefix(input, "Relay delegation ") {
+					return "resumed ok", nil
+				}
+				_, err := a.coord.Delegate(session.Request{Harness: "alt", Model: "x", Task: "work"})
+				return "queued", err
+			},
+		}, nil
+	}
+	a.subagent = func(_ context.Context, _ harness.Options, _, model, _ string) (harness.Agent, error) {
+		return &harnesstest.Agent{
+			NativeID:  "w1",
+			ModelName: model,
+			OnTurn: func(context.Context, string) (string, error) {
+				a.cycleMode(t.Context())
+				return "sub done", nil
+			},
+			OnSetMode: func(context.Context, harness.Mode) error { return nil },
+		}, nil
+	}
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.chat(t.Context(), "run delegated task"); err != nil {
+		t.Fatal(err)
+	}
+	if a.options.Mode != harness.ModeAsk || status.Mode != "ask" {
+		t.Fatalf("expected rollback to ask, got mode=%s status=%+v", a.options.Mode, status)
+	}
+	if saved, err := store.Mode(); err != nil || saved != "ask" {
+		t.Fatalf("expected mode.json rolled back to ask, got %q err=%v", saved, err)
+	}
+	if !strings.Contains(output.String(), "mode is still ask:") {
+		t.Fatalf("missing rollback error message: %q", output.String())
+	}
+	if count(a.conversation.history.Entries, "resumed ok") != 1 {
+		t.Fatalf("orchestrator did not resume cleanly after rollback: %+v", a.conversation.history.Entries)
+	}
+	if !slices.Equal(openedModes, []harness.Mode{harness.ModeAsk, harness.ModeAuto, harness.ModeAsk}) {
+		t.Fatalf("openedModes = %v, want [ask auto ask]", openedModes)
+	}
+}
+
+func TestParallelModeCycleReconcilesStartingWorker(t *testing.T) {
+	running, release, opening, open := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	modes := map[string][]harness.Mode{}
+	a := parallelApp(t, false, session.AccessRead, []string{"a", "b"}, nil)
+	a.options.Mode = harness.ModeAsk
+	first := true
+	a.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
+		mu.Lock()
+		name, slow := "fast", !first
+		first = false
+		mu.Unlock()
+		if slow {
+			name = "slow"
+			close(opening)
+			<-open
+		}
+		return &harnesstest.Agent{
+			NativeID: name, ModelName: model,
+			OnTurn: func(context.Context, string) (string, error) {
+				if !slow {
+					close(running)
+				}
+				<-release
+				return "done", nil
+			},
+			OnSetMode: func(_ context.Context, mode harness.Mode) error {
+				mu.Lock()
+				modes[name] = append(modes[name], mode)
+				mu.Unlock()
+				return nil
+			},
+		}, nil
+	}
+	settled := make(chan struct{})
+	var once sync.Once
+	capture := a.ui.Status
+	a.ui.Status = func(s tui.Status) {
+		capture(s)
+		if s.Mode == "auto" {
+			once.Do(func() { close(settled) })
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- a.chat(t.Context(), "review") }()
+	<-running
+	<-opening
+	a.cycleMode(t.Context())
+	a.mu.Lock()
+	status := a.status
+	a.mu.Unlock()
+	if status.Mode != "ask" || status.PendingMode != "auto" {
+		t.Fatalf("pending mode hidden while a worker starts: %+v", status)
+	}
+	close(open)
+	select {
+	case <-settled:
+	case <-time.After(10 * time.Second):
+	}
+	a.mu.Lock()
+	status = a.status
+	a.mu.Unlock()
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if status.Mode != "auto" || status.PendingMode != "" {
+		t.Fatalf("mode not settled: %+v", status)
+	}
+	for _, name := range []string{"fast", "slow"} {
+		if !slices.Equal(modes[name], []harness.Mode{harness.ModeAuto}) {
+			t.Fatalf("modes = %v", modes)
+		}
+	}
+}

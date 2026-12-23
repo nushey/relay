@@ -233,51 +233,6 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 	return true, nil
 }
 
-func (a *app) setMode(ctx context.Context, mode harness.Mode) error {
-	a.liveModeMu.Lock()
-	defer a.liveModeMu.Unlock()
-	return a.setModeLocked(ctx, mode)
-}
-
-func (a *app) setModeLocked(ctx context.Context, mode harness.Mode) error {
-	a.stateMu.Lock()
-	previous := a.options.Mode
-	a.stateMu.Unlock()
-	return a.switchModeLocked(ctx, mode, previous)
-}
-
-func (a *app) switchModeLocked(ctx context.Context, mode, fallback harness.Mode) error {
-	if !mode.Valid() {
-		return errors.New("usage: /mode [ask|auto|yolo]")
-	}
-	if a.coord == nil {
-		return errors.New("session not initialized")
-	}
-	a.stateMu.Lock()
-	a.options.Mode = mode
-	a.pendingMode = ""
-	a.stateMu.Unlock()
-	if a.conversation.stop() {
-		if err := a.openThread(ctx); err != nil {
-			a.stateMu.Lock()
-			a.options.Mode = fallback
-			a.stateMu.Unlock()
-			a.updateStatus()
-			return fmt.Errorf("mode is still %s: %w", fallback, err)
-		}
-	}
-	a.updateStatus()
-	a.system("Mode · " + string(mode) + " · " + map[harness.Mode]string{
-		harness.ModeAsk:  "commands and file edits need your approval",
-		harness.ModeAuto: "each CLI decides what needs your approval",
-		harness.ModeYolo: "commands and file edits run without approval",
-	}[mode])
-	if err := a.saveStarted(); err != nil {
-		return err
-	}
-	return a.store.SaveMode(string(mode))
-}
-
 func closest(name string) string {
 	best, bestDiff, found := 3, 0, ""
 	for _, cmd := range commandHints {

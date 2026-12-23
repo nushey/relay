@@ -102,12 +102,6 @@ func (h batchHooks) isolate(ctx context.Context, data *batchData, jobs []session
 	return session.BatchPlan{Isolated: true, Data: data}, nil
 }
 
-func (a *app) yolo() bool {
-	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-	return a.options.Mode == harness.ModeYolo && (a.pendingMode == "" || a.pendingMode == harness.ModeYolo)
-}
-
 func worktreeName(jobID string) string {
 	return jobID[:min(len(jobID), 12)]
 }
