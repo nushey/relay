@@ -48,7 +48,7 @@ func (a *app) resetSessionState() {
 
 func (a *app) resetSession(ctx context.Context) error {
 	defer a.modes.hold()()
-	if err := a.coord.Reset(); err != nil {
+	if err := a.coord.Idle(); err != nil {
 		return err
 	}
 	cleaned := a.removeWorktrees(ctx, a.sessionWorktrees())
@@ -57,6 +57,9 @@ func (a *app) resetSession(ctx context.Context) error {
 		if err := a.store.Save(&h); err != nil {
 			return err
 		}
+	}
+	if err := a.coord.Reset(); err != nil {
+		return err
 	}
 	a.conversation.close()
 	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model})

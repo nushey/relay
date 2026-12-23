@@ -2,12 +2,15 @@ package app
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/session"
+	"github.com/nushey/relay/internal/tui"
 )
 
 type identifyingAgent struct {
@@ -93,5 +96,105 @@ func TestLiveModeIgnoresReplacedAgent(t *testing.T) {
 	a.modes.cycle(t.Context())
 	if a.conversation.agentMode != harness.ModeAsk || a.modes.current != harness.ModeAsk || a.modes.pending != harness.ModeAuto {
 		t.Fatalf("agent=%s mode=%s pending=%s", a.conversation.agentMode, a.modes.current, a.modes.pending)
+	}
+}
+
+func restart(t *testing.T, store *session.Store, saved session.History) (*app, *strings.Builder) {
+	t.Helper()
+	if err := store.Save(&saved); err != nil {
+		t.Fatal(err)
+	}
+	a := fakeApp(t, store, session.History{}, func(*app, string) (string, error) { return "reported", nil }, func(string, string) (string, error) { return "step done", nil })
+	var output strings.Builder
+	a.setUI(captureUI(&output))
+	a.prompter.ask = func(tui.Prompt) string { return saved.ID }
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: resume, ModelName: model, OnTurn: func(context.Context, string) (string, error) { return "reported", nil }}, nil
+	}
+	if err := a.resumeSession(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return a, &output
+}
+
+func delegatingApp(t *testing.T, store *session.Store) *app {
+	t.Helper()
+	return fakeApp(t, store, session.History{}, func(a *app, _ string) (string, error) {
+		_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "step"})
+		return "queued", err
+	}, nil)
+}
+
+func onlySaved(t *testing.T, store *session.Store) session.History {
+	t.Helper()
+	saved, _, err := store.List()
+	if err != nil || len(saved) != 1 {
+		t.Fatalf("saved = %+v, err = %v", saved, err)
+	}
+	return saved[0]
+}
+
+func TestSaveBetweenQuotaPauseAndItsRecordCanBeRetriedAfterRestart(t *testing.T) {
+	store := tempStore(t, false)
+	a := delegatingApp(t, store)
+	run := &turnRun{app: a, ctx: t.Context(), turnCtx: t.Context()}
+	var saved session.History
+	_, err := a.coord.Chat(t.Context(), "go", run.orchestrate, func(context.Context, session.Job, string) (string, string, error) {
+		return "", "", session.ErrQuota
+	}, func(j session.Job) {
+		if j.State == session.StatePaused {
+			if err := a.save(); err != nil {
+				t.Fatal(err)
+			}
+			saved = onlySaved(t, store)
+		}
+		run.show(j)
+	})
+	if !errors.Is(err, session.ErrQuota) || len(saved.PausedJobs) != 1 {
+		t.Fatalf("err = %v, saved = %+v", err, saved)
+	}
+
+	b, output := restart(t, store, saved)
+	if err := b.chat(t.Context(), "/retry fake/n"); err != nil {
+		t.Fatal(err)
+	}
+	if jobs := b.conversation.jobs(); len(jobs) != 1 || jobs[0].State != session.StateCompleted || b.coord.IsPaused() {
+		t.Fatalf("jobs = %+v, out = %q", jobs, output.String())
+	}
+}
+
+func TestSaveBetweenRetryAndItsFirstRecordIsInterruptedAfterRestart(t *testing.T) {
+	store := tempStore(t, false)
+	a := delegatingApp(t, store)
+	a.subagent = func(context.Context, harness.Options, string, string, string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: "w", ModelName: "m", OnTurn: func(context.Context, string) (string, error) { return "", harness.ErrQuota }}, nil
+	}
+	if err := a.chat(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	run := &turnRun{app: a, ctx: t.Context(), turnCtx: t.Context()}
+	var saved session.History
+	a.coord.Hooks = nil
+	_, err := a.coord.RetryJob(t.Context(), "", "fake/n", "", run.orchestrate, func(context.Context, session.Job, string) (string, string, error) {
+		return "", "", session.ErrQuota
+	}, func(j session.Job) {
+		if j.State == session.StateRunning {
+			if err := a.save(); err != nil {
+				t.Fatal(err)
+			}
+			saved = onlySaved(t, store)
+		}
+		run.show(j)
+	})
+	if !errors.Is(err, session.ErrQuota) || saved.ID == "" || len(saved.PausedJobs) != 0 {
+		t.Fatalf("err = %v, saved = %+v", err, saved)
+	}
+
+	b, output := restart(t, store, saved)
+	if jobs := b.conversation.jobs(); len(jobs) != 1 || jobs[0].State != session.StateInterrupted || b.coord.IsPaused() {
+		t.Fatalf("jobs = %+v, out = %q", jobs, output.String())
+	}
+	if !strings.Contains(output.String(), "marked 1 running job(s) as interrupted") {
+		t.Fatalf("out = %q", output.String())
 	}
 }

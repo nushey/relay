@@ -311,3 +311,71 @@ func TestMarkInterruptedParallelStates(t *testing.T) {
 		t.Fatalf("jobs = %+v", h.Jobs)
 	}
 }
+
+func TestResetKeepsPausedDelegationWhenSaveFails(t *testing.T) {
+	for _, cmd := range []string{"/new", "/clear"} {
+		t.Run(cmd, func(t *testing.T) {
+			r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+				if taskName(task) == "quota" {
+					return "", harness.ErrQuota
+				}
+				return "done", put(options.WorkDir, "base.txt", taskName(task)+"\n")
+			}, []string{"a", "b", "quota"})
+			r.run(t, "go")
+			paused := r.job(t, "quota")
+			r.expectWorktrees(t, 1)
+			path := filepath.Join(filepath.Dir(r.store.WorktreesDir()), r.conversation.id()+".json")
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(path, "blocked"), 0700); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := r.command(t.Context(), cmd); err == nil {
+				t.Fatalf("%s succeeded although the save failed", cmd)
+			}
+			r.expectWorktrees(t, 0)
+			if !r.coord.IsPaused() || r.job(t, "quota").ID != paused.ID {
+				t.Fatalf("paused delegation lost: %+v", r.coord.Snapshot())
+			}
+
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.save(); err != nil {
+				t.Fatal(err)
+			}
+			if saved := onlySaved(t, r.store); len(saved.PausedJobs) != 1 || saved.PausedJobs[0].Job != paused.ID {
+				t.Fatalf("saved pauses = %+v", saved.PausedJobs)
+			}
+			r.subagent = func(context.Context, harness.Options, string, string, string) (harness.Agent, error) {
+				return &harnesstest.Agent{NativeID: "retried", ModelName: "n", OnTurn: func(context.Context, string) (string, error) { return "done", nil }}, nil
+			}
+			r.run(t, "/retry fake/n")
+			if job := r.job(t, "quota"); job.Result != "done" || r.coord.IsPaused() {
+				t.Fatalf("job = %+v\n%s", job, r.log())
+			}
+		})
+	}
+}
+
+func TestResetOfBusySessionKeepsWorktrees(t *testing.T) {
+	var r *parallelRun
+	var resetErr error
+	r = writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		return "done", put(options.WorkDir, "base.txt", taskName(task)+"\n")
+	}, []string{"a", "b"}, nil)
+	r.run(t, "go")
+	r.expectWorktrees(t, 1)
+	principal := r.conversation.agent.(*harnesstest.Agent)
+	principal.OnTurn = func(ctx context.Context, _ string) (string, error) {
+		resetErr = r.resetSession(ctx)
+		return "answer", nil
+	}
+	r.run(t, "next")
+	if resetErr == nil || resetErr.Error() != "session busy" {
+		t.Fatalf("reset = %v", resetErr)
+	}
+	r.expectWorktrees(t, 1)
+}

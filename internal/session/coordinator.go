@@ -12,6 +12,7 @@ type Snapshot struct {
 	Principal  *Pause
 	Handoff    string
 	Batch      []string
+	States     map[string]JobState
 }
 
 type Coordinator struct {
@@ -40,8 +41,8 @@ func New(models map[string][]string) *Coordinator {
 func (c *Coordinator) Reset() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.busy {
-		return errors.New("session busy")
+	if err := c.idle(); err != nil {
+		return err
 	}
 	clear(c.jobs)
 	c.Paused, c.PausedJobs = nil, nil
@@ -50,6 +51,19 @@ func (c *Coordinator) Reset() error {
 	c.Batch, c.queue = nil, nil
 	c.warnings, c.blocked = nil, false
 	c.accepting = false
+	return nil
+}
+
+func (c *Coordinator) Idle() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.idle()
+}
+
+func (c *Coordinator) idle() error {
+	if c.busy {
+		return errors.New("session busy")
+	}
 	return nil
 }
 
@@ -72,7 +86,11 @@ func (c *Coordinator) Snapshot() Snapshot {
 		copied.Batch = slices.Clone(p.Batch)
 		return &copied
 	}
-	return Snapshot{clone(c.Paused), slices.Clone(c.PausedJobs), clone(c.Principal), c.Handoff, slices.Clone(c.Batch)}
+	states := make(map[string]JobState, len(c.jobs))
+	for id, job := range c.jobs {
+		states[id] = job.State
+	}
+	return Snapshot{clone(c.Paused), slices.Clone(c.PausedJobs), clone(c.Principal), c.Handoff, slices.Clone(c.Batch), states}
 }
 
 func (c *Coordinator) Restore(h *History) {

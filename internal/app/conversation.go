@@ -60,6 +60,11 @@ func (c *conversation) save(store *session.Store, coord *session.Coordinator) er
 	c.history.Principal, c.history.Handoff = state.Principal, state.Handoff
 	saved := c.snapshotLocked()
 	c.stateMu.Unlock()
+	for i, job := range saved.Jobs {
+		if current, ok := state.States[job.ID]; ok {
+			saved.Jobs[i].State = current
+		}
+	}
 	return store.Save(&saved)
 }
 
