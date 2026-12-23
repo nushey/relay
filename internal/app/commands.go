@@ -142,7 +142,7 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 			return true, nil
 		}
 		a.system(fmt.Sprintf("Removed %d preserved worktree(s).", removed))
-		a.publishJobs()
+		a.activity.publish()
 		if a.history.ID != "" {
 			return true, a.save()
 		}
@@ -343,8 +343,8 @@ func (a *app) showUsage(ctx context.Context) error {
 	}
 	queryCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	a.setWork(tui.Work{Agent: "Usage", Tool: "Checking provider limits…", Cancel: cancel})
-	defer a.setWork(tui.Work{})
+	a.activity.setWork(tui.Work{Agent: "Usage", Tool: "Checking provider limits…", Cancel: cancel})
+	defer a.activity.setWork(tui.Work{})
 	results := usageFn(queryCtx, names)
 	if queryCtx.Err() != nil && ctx.Err() == nil {
 		a.system("Usage check cancelled.")

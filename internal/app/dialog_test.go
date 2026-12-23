@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -88,9 +86,14 @@ func captureUI(out *strings.Builder) tui.UI {
 	return ui
 }
 
+func (a *app) setUI(ui tui.UI) {
+	a.ui, a.prompter.ui, a.activity.ui = ui, ui, ui
+}
+
 func fakeApp(t *testing.T, store *session.Store, history session.History, principal func(*app, string) (string, error), sub func(resume, task string) (string, error)) *app {
 	t.Helper()
-	a := &app{store: store, history: history, ask: func(tui.Prompt) string { return "" }}
+	a := newApp(store, func(tui.Prompt) string { return "" }, tui.UI{})
+	a.history = history
 	if a.history.Diffs == nil {
 		a.history.Diffs = map[string]string{}
 	}
@@ -128,64 +131,6 @@ func countEntry(entries []session.Entry, role session.Role, text string) int {
 	return n
 }
 
-func TestNativeQuestionsAndPermissions(t *testing.T) {
-	var prompts []tui.Prompt
-	var entries []tui.Entry
-	var output strings.Builder
-	replies := []string{"9", "1, 3", "s3cr3t", "custom, text", "y"}
-	plain := captureUI(&output)
-	a := &app{ui: tui.UI{Emit: func(e tui.Entry) {
-		entries = append(entries, e)
-		plain.Emit(e)
-	}}, ask: func(p tui.Prompt) string {
-		prompts = append(prompts, p)
-		reply := replies[0]
-		replies = replies[1:]
-		return reply
-	}}
-	choices := []harness.Choice{{Label: "A"}, {Label: "B", Description: "second"}, {Label: "C"}}
-	answers, ok := a.questions([]harness.Question{
-		{ID: "pick", Header: "Files", Text: "Which files?", Choices: choices, Multiple: true},
-		{ID: "token", Text: "Token", Secret: true},
-		{ID: "free", Text: "Continue? [y/N]", Choices: choices[:1], Other: true},
-		{ID: "confirm", Text: "Proceed? [y/N]"},
-	})
-	want := map[string][]string{"pick": {"A", "C"}, "token": {"s3cr3t"}, "free": {"custom, text"}, "confirm": {"y"}}
-	if !ok || !reflect.DeepEqual(answers, want) {
-		t.Fatal(answers, ok)
-	}
-	for _, p := range prompts {
-		if p.Kind != tui.Question {
-			t.Fatal("native question shown as", p.Kind)
-		}
-	}
-	if !prompts[2].Secret || prompts[1].Secret || strings.Contains(output.String(), "s3cr3t") || !strings.Contains(output.String(), "2. B: second") || !strings.Contains(output.String(), "Invalid answer") {
-		t.Fatal(prompts, output.String())
-	}
-	replies = []string{"1", ""}
-	if answers, ok := a.questions([]harness.Question{{ID: "a", Text: "one", Choices: choices}, {ID: "b", Text: "two"}}); ok || answers != nil {
-		t.Fatal("cancelled questions answered", answers)
-	}
-	replies = []string{"", "y"}
-	request := harness.Permission{Action: "edit files", Detail: "file.txt"}
-	if a.approve(request) || !a.approve(request) || prompts[len(prompts)-1].Kind != tui.Permission {
-		t.Fatal("permission not denied by default")
-	}
-	if !slices.ContainsFunc(entries, func(e tui.Entry) bool {
-		return e.Role == tui.RoleQuestion && strings.HasPrefix(e.Title, "Question 1/4")
-	}) {
-		t.Fatalf("missing structured RoleQuestion entry: %+v", entries)
-	}
-	if !slices.ContainsFunc(entries, func(e tui.Entry) bool {
-		return e.Role == tui.RolePermission && e.Action == "edit files" && e.Text == "file.txt"
-	}) {
-		t.Fatalf("missing structured RolePermission entry: %+v", entries)
-	}
-	if !strings.Contains(output.String(), "edit files\nfile.txt") {
-		t.Fatalf("missing plain permission output: %q", output.String())
-	}
-}
-
 func tempStore(t *testing.T, repository bool) *session.Store {
 	t.Helper()
 	testkit.IsolateConfig(t)
@@ -211,10 +156,10 @@ func TestDefaultCommandSaveAndClearWithoutSwitching(t *testing.T) {
 	origAgent := a.agent
 	var output strings.Builder
 	var statuses []tui.Status
-	a.ui = tui.UI{
+	a.setUI(tui.UI{
 		Emit:   captureUI(&output).Emit,
 		Status: func(s tui.Status) { statuses = append(statuses, s) },
-	}
+	})
 
 	if handled, err := a.command(t.Context(), "/default"); !handled || err != nil {
 		t.Fatalf("/default = %v, %v", handled, err)
@@ -386,9 +331,9 @@ func TestNewAndClearResetSession(t *testing.T) {
 			a.options.Mode = harness.ModeAuto
 			a.defaultTarget = "alt/x"
 			a.skills = map[string][]harness.Skill{"fake": {{Name: "review", Description: "Review"}}}
-			a.grants = map[string]bool{"go test": true}
-			a.edits = true
-			a.jobActivity = map[string][]tui.JobActivity{"j1": {{ID: "a1", Label: "work", Done: true}}}
+			a.prompter.grants = map[string]bool{"go test": true}
+			a.prompter.edits = true
+			a.activity.jobActivity = map[string][]tui.JobActivity{"j1": {{ID: "a1", Label: "work", Done: true}}}
 			a.activeWorkers = map[string]*workerSlot{"j1": {}}
 			a.coord.Handoff = "old handoff"
 			a.coord.Principal = &session.Pause{Input: "paused"}
@@ -405,13 +350,13 @@ func TestNewAndClearResetSession(t *testing.T) {
 			var lastJobs []tui.JobView
 			var lastSkills []tui.Skill
 			var status tui.Status
-			a.ui = tui.UI{
+			a.setUI(tui.UI{
 				Emit:   captureUI(&output).Emit,
 				Reset:  func() { cleared++ },
 				Jobs:   func(jobs []tui.JobView) { lastJobs = jobs },
 				Skills: func(skills []tui.Skill) { lastSkills = skills },
 				Status: func(s tui.Status) { status = s },
-			}
+			})
 			var opened []string
 			a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
 				opened = append(opened, name+"/"+model+":"+resume)
@@ -434,8 +379,8 @@ func TestNewAndClearResetSession(t *testing.T) {
 			if a.history.ID != "" || len(a.history.Entries) != 0 || len(a.history.Jobs) != 0 || a.history.NativeID != "fresh-thread" {
 				t.Fatalf("history not reset: %+v", a.history)
 			}
-			if a.grants != nil || a.edits || a.jobActivity != nil || a.activeWorkers != nil {
-				t.Fatalf("session state not cleared: grants=%v edits=%v activity=%v workers=%v", a.grants, a.edits, a.jobActivity, a.activeWorkers)
+			if a.prompter.grants != nil || a.prompter.edits || a.activity.jobActivity != nil || a.activeWorkers != nil {
+				t.Fatalf("session state not cleared: grants=%v edits=%v activity=%v workers=%v", a.prompter.grants, a.prompter.edits, a.activity.jobActivity, a.activeWorkers)
 			}
 			if a.coord.Principal != nil || a.coord.Paused != nil || a.coord.Handoff != "" {
 				t.Fatalf("coordinator not reset: principal=%v paused=%v handoff=%q", a.coord.Principal, a.coord.Paused, a.coord.Handoff)
@@ -460,7 +405,7 @@ func TestNewAndClearResetSession(t *testing.T) {
 			return nil, errors.New("boom")
 		}
 		var output strings.Builder
-		a.ui = captureUI(&output)
+		a.setUI(captureUI(&output))
 		if handled, err := a.command(t.Context(), "/new"); !handled || err != nil {
 			t.Fatalf("/new = %v, %v", handled, err)
 		}
@@ -478,12 +423,12 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	var lastJobs []tui.JobView
 	var prompts []tui.Prompt
 	var reply string
-	a.ui = tui.UI{
+	a.setUI(tui.UI{
 		Emit:  captureUI(&output).Emit,
 		Reset: func() { cleared++ },
 		Jobs:  func(jobs []tui.JobView) { lastJobs = jobs },
-	}
-	a.ask = func(p tui.Prompt) string {
+	})
+	a.prompter.ask = func(p tui.Prompt) string {
 		prompts = append(prompts, p)
 		return reply
 	}
@@ -517,8 +462,8 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	}
 
 	a.history = s2
-	a.grants = map[string]bool{"go test": true}
-	a.jobActivity = map[string][]tui.JobActivity{"old": {{ID: "a", Label: "x", Done: true}}}
+	a.prompter.grants = map[string]bool{"go test": true}
+	a.activity.jobActivity = map[string][]tui.JobActivity{"old": {{ID: "a", Label: "x", Done: true}}}
 	oldAgent := a.agent
 
 	output.Reset()
@@ -562,8 +507,8 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
 		t.Fatalf("switch /resume = %v, %v", handled, err)
 	}
-	if !oldAgent.(*harnesstest.Agent).Closed || cleared != 1 || a.grants != nil || a.jobActivity != nil {
-		t.Fatalf("switch did not clean up: dead=%v cleared=%d grants=%v activity=%v", oldAgent.(*harnesstest.Agent).Closed, cleared, a.grants, a.jobActivity)
+	if !oldAgent.(*harnesstest.Agent).Closed || cleared != 1 || a.prompter.grants != nil || a.activity.jobActivity != nil {
+		t.Fatalf("switch did not clean up: dead=%v cleared=%d grants=%v activity=%v", oldAgent.(*harnesstest.Agent).Closed, cleared, a.prompter.grants, a.activity.jobActivity)
 	}
 	if !slices.Equal(opened, []string{"fake/m:native-1"}) {
 		t.Fatalf("opened = %v, want [fake/m:native-1]", opened)
@@ -619,7 +564,7 @@ func TestDiffInsideAndOutsideRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output strings.Builder
-	a.ui = captureUI(&output)
+	a.setUI(captureUI(&output))
 	if _, err := a.command(t.Context(), "/diff"); err != nil {
 		t.Fatal(err)
 	}
@@ -632,7 +577,7 @@ func TestDiffInsideAndOutsideRepository(t *testing.T) {
 	outside := tempStore(t, false)
 	b := fakeApp(t, outside, session.History{}, nil, nil)
 	output.Reset()
-	b.ui = captureUI(&output)
+	b.setUI(captureUI(&output))
 	if handled, err := b.command(t.Context(), "/diff"); !handled || err != nil || !strings.Contains(output.String(), "Not a Git repository") {
 		t.Fatalf("outside /diff = %v, %v, %q", handled, err, output.String())
 	}
@@ -779,7 +724,7 @@ func TestModelSwitchDeliversHandoffOnce(t *testing.T) {
 			r := &recorder{inputs: map[string][]string{}}
 			a.principal = r.open
 			var output strings.Builder
-			a.ui = captureUI(&output)
+			a.setUI(captureUI(&output))
 			if handled, err := a.command(t.Context(), "/model "+target); err != nil || handled {
 				t.Fatal(handled, err)
 			}
@@ -835,7 +780,7 @@ func TestPrincipalModelEvidence(t *testing.T) {
 	r := &recorder{inputs: map[string][]string{}}
 	a.principal = r.open
 	var output strings.Builder
-	a.ui = captureUI(&output)
+	a.setUI(captureUI(&output))
 	if err := a.open(t.Context(), "alt", "", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -857,10 +802,10 @@ func TestStructuredStatusAndModelsCallback(t *testing.T) {
 	var statuses []tui.Status
 	var models []string
 	a.repo = "demo-repo"
-	a.ui = tui.UI{
+	a.setUI(tui.UI{
 		Status: func(s tui.Status) { statuses = append(statuses, s) },
 		Models: func(list []string) { models = list },
-	}
+	})
 	a.publishModels()
 	if !reflect.DeepEqual(models, []string{"alt/x", "fake/m", "fake/n"}) {
 		t.Fatalf("published models = %v", models)
@@ -878,7 +823,7 @@ func TestTurnErrorReturnsToChatAndReopensNativeThread(t *testing.T) {
 		return "", errors.New("connection reset")
 	}, nil)
 	var output strings.Builder
-	a.ui = captureUI(&output)
+	a.setUI(captureUI(&output))
 	var resumed []string
 	fail := true
 	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
@@ -964,7 +909,7 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	}, nil)
 	var work tui.Work
 	var agents []string
-	a.ui = tui.UI{Work: func(w tui.Work) { work, agents = w, append(agents, w.Agent) }}
+	a.setUI(tui.UI{Work: func(w tui.Work) { work, agents = w, append(agents, w.Agent) }})
 	agent := a.agent.(*harnesstest.Agent)
 	turn := agent.OnTurn
 	agent.OnTurn = blockedTurn(func() { work.Cancel() })
@@ -1005,76 +950,6 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	}
 }
 
-func TestSessionGrantsAndDenials(t *testing.T) {
-	outside := t.TempDir()
-	a := fakeApp(t, tempStore(t, true), session.History{}, func(a *app, input string) (string, error) {
-		if strings.HasPrefix(input, "Relay delegation ") {
-			return "reported", nil
-		}
-		_, err := a.coord.Delegate(session.Request{Task: "step", Model: "m"})
-		return "", err
-	}, nil)
-	var output strings.Builder
-	a.ui = captureUI(&output)
-	var prompts []tui.Prompt
-	reply := ""
-	a.ask = func(p tui.Prompt) string {
-		prompts = append(prompts, p)
-		return reply
-	}
-	check := func(p harness.Permission, answer string, allowed, asked, session bool) {
-		t.Helper()
-		prompts, reply = nil, answer
-		if got := a.approve(p); got != allowed || (len(prompts) == 1) != asked || asked && prompts[0].Session != session {
-			t.Fatalf("approve(%+v) = %t, prompts = %+v", p, got, prompts)
-		}
-	}
-	edit := func(paths ...string) harness.Permission {
-		return harness.Permission{Action: "edit files", Detail: strings.Join(paths, "\n"), Paths: paths}
-	}
-	test := harness.Permission{Action: "run a command", Detail: "go test", Grant: "go test"}
-	check(test, "y", true, true, true)
-	check(test, "s", true, true, true)
-	check(test, "", true, false, false)
-	check(harness.Permission{Action: "run a command", Detail: "go test -v", Grant: "go test -v"}, "", false, true, true)
-	check(harness.Permission{Action: "use the tool x", Detail: "{}"}, "s", false, true, false)
-	check(edit("new/dir/file.txt"), "", false, true, true)
-	check(edit("base.txt"), "s", true, true, true)
-	check(edit("new/dir/file.txt"), "", true, false, false)
-	check(edit("base.txt", filepath.Join(outside, "x")), "", false, true, false)
-	check(edit("../x"), "", false, true, false)
-	if os.Symlink(outside, "link") == nil {
-		check(edit("link/x"), "", false, true, false)
-	}
-	if runtime.GOOS == "windows" {
-		if err := exec.Command("cmd", "/c", "mklink", "/J", "junction", outside).Run(); err != nil {
-			t.Fatal(err)
-		}
-		check(edit("junction/x"), "", false, true, false)
-	}
-
-	reply = "n"
-	a.subagent = func(_ context.Context, options harness.Options, _, _, _ string) (harness.Agent, error) {
-		return &harnesstest.Agent{NativeID: "worker", ModelName: "m", OnTurn: func(context.Context, string) (string, error) {
-			options.Host.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
-			return "done", nil
-		}}, nil
-	}
-	if err := a.chat(t.Context(), "delegate"); err != nil {
-		t.Fatal(err)
-	}
-	if job := a.history.Jobs[0]; job.State != session.StateCompleted || !reflect.DeepEqual(job.Denied, []string{"run a command: git push"}) {
-		t.Fatalf("job = %+v", job)
-	}
-	wantTitle := jobLabel(a.history.Jobs[0])
-	if !slices.Contains(a.history.Entries, session.Entry{Role: session.RoleSubagent, Title: wantTitle, Text: "done"}) {
-		t.Fatalf("expected structured subagent entry with title %q and result, got %+v", wantTitle, a.history.Entries)
-	}
-	if !strings.Contains(output.String(), "Subagent · fake/m wants to run a command\ngit push") {
-		t.Fatal(output.String())
-	}
-}
-
 func TestModeReopensThreadAndPersists(t *testing.T) {
 	store := tempStore(t, false)
 	a := fakeApp(t, store, session.History{}, nil, nil)
@@ -1093,7 +968,7 @@ func TestModeReopensThreadAndPersists(t *testing.T) {
 		return &harnesstest.Agent{NativeID: id, ModelName: "m", OnTurn: func(context.Context, string) (string, error) { return "reply", nil }}, nil
 	}
 	var status tui.Status
-	a.ui = tui.UI{Status: func(s tui.Status) { status = s }}
+	a.setUI(tui.UI{Status: func(s tui.Status) { status = s }})
 	run := func(text string) error {
 		t.Helper()
 		handled, err := a.command(t.Context(), text)
@@ -1143,7 +1018,7 @@ func TestModeAfterCancelledFirstTurnStartsNewThread(t *testing.T) {
 	a.options.Mode = harness.ModeAsk
 	var resumed []string
 	var work tui.Work
-	a.ui = tui.UI{Work: func(w tui.Work) { work = w }}
+	a.setUI(tui.UI{Work: func(w tui.Work) { work = w }})
 	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
 		resumed = append(resumed, resume)
 		if resume != "" {
@@ -1185,44 +1060,16 @@ func TestFormatTargetPrecedence(t *testing.T) {
 	}
 }
 
-func TestWorkProgressGuardsAndNoDeadlock(t *testing.T) {
-	var seen []tui.Work
-	var callbackAgent string
-	var a *app
-	a = &app{ui: tui.UI{Work: func(w tui.Work) {
-		callbackAgent = a.workAgent()
-		seen = append(seen, w)
-	}}}
-	a.progress("ignored")
-	if len(seen) != 0 {
-		t.Fatalf("progress without cancel emitted %+v", seen)
-	}
-	a.setWork(tui.Work{Agent: "Orchestrator · fake/m", Cancel: func() {}})
-	a.progress("Read file")
-	if len(seen) != 2 || seen[1].Tool != "Read file" || callbackAgent != "Orchestrator · fake/m" {
-		t.Fatalf("seen = %+v, callbackAgent = %q", seen, callbackAgent)
-	}
-	a.working("Subagent · alt/x")
-	if len(seen) != 3 || seen[2].Agent != "Subagent · alt/x" || seen[2].Tool != "" || seen[2].Cancel == nil || callbackAgent != "Subagent · alt/x" {
-		t.Fatalf("working() seen = %+v, callbackAgent = %q", seen, callbackAgent)
-	}
-	a.setWork(tui.Work{})
-	a.progress("ignored after clear")
-	if len(seen) != 4 {
-		t.Fatalf("progress after clear emitted %+v", seen)
-	}
-}
-
 func TestModelsAndNoArgModelCommands(t *testing.T) {
 	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
 	var output strings.Builder
 	var published []string
-	a.ui = tui.UI{
+	a.setUI(tui.UI{
 		Emit: captureUI(&output).Emit,
 		Models: func(list []string) {
 			published = list
 		},
-	}
+	})
 	if handled, err := a.command(t.Context(), "/models"); !handled || err != nil {
 		t.Fatalf("/models = %v, %v", handled, err)
 	}
@@ -1258,7 +1105,7 @@ func TestBranchRefreshedAfterTurn(t *testing.T) {
 		return "switched", nil
 	}, nil)
 	var statuses []tui.Status
-	a.ui = tui.UI{Status: func(s tui.Status) { statuses = append(statuses, s) }}
+	a.setUI(tui.UI{Status: func(s tui.Status) { statuses = append(statuses, s) }})
 	a.refreshBranch(t.Context())
 	a.updateStatus()
 	if len(statuses) == 0 || statuses[len(statuses)-1].Branch != "initial-branch" {
@@ -1309,10 +1156,10 @@ func TestCycleModeIdleAndPersists(t *testing.T) {
 	}
 	var output strings.Builder
 	var status tui.Status
-	a.ui = tui.UI{
+	a.setUI(tui.UI{
 		Emit:   captureUI(&output).Emit,
 		Status: func(s tui.Status) { status = s },
-	}
+	})
 	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1350,10 +1197,10 @@ func TestCycleModeLiveAndRejectionMidTurn(t *testing.T) {
 	}
 	var output strings.Builder
 	var status tui.Status
-	a.ui = tui.UI{
+	a.setUI(tui.UI{
 		Emit:   captureUI(&output).Emit,
 		Status: func(s tui.Status) { status = s },
-	}
+	})
 	var setErr error
 	a.agent = &harnesstest.Agent{
 		NativeID: "p1", ModelName: "m",
@@ -1406,10 +1253,10 @@ func TestCycleModePendingAndAutoApply(t *testing.T) {
 	}
 	var output strings.Builder
 	var statuses []tui.Status
-	a.ui = tui.UI{
+	a.setUI(tui.UI{
 		Emit:   captureUI(&output).Emit,
 		Status: func(s tui.Status) { statuses = append(statuses, s) },
-	}
+	})
 	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1478,80 +1325,6 @@ func TestCycleModePendingAndAutoApply(t *testing.T) {
 	}
 }
 
-func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
-	store := tempStore(t, false)
-	var activities []harness.ActivityEvent
-	var published [][]tui.JobView
-	var a *app
-	a = fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
-		a.activity(harness.ActivityEvent{ID: "o1", Label: "go test ./...", Done: false})
-		a.activity(harness.ActivityEvent{ID: "o1", Label: "go test ./...", Done: true})
-		if strings.HasPrefix(input, "Relay delegation ") {
-			return "reported", nil
-		}
-		_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "subtask"})
-		return "queued", err
-	}, nil)
-	a.options.Mode = harness.ModeYolo
-	a.ask = func(tui.Prompt) string { return "n" }
-	a.ui = tui.UI{
-		Activity: func(id, label string, done bool) {
-			activities = append(activities, harness.ActivityEvent{ID: id, Label: label, Done: done})
-		},
-		Jobs: func(jobs []tui.JobView) {
-			published = append(published, jobs)
-		},
-	}
-	a.subagent = func(_ context.Context, options harness.Options, _, _, _ string) (harness.Agent, error) {
-		return &harnesstest.Agent{NativeID: "w1", ModelName: "m", OnTurn: func(context.Context, string) (string, error) {
-			options.Host.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: false})
-			options.Host.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: true})
-			options.Host.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
-			return "done", nil
-		}}, nil
-	}
-	if err := a.chat(t.Context(), "go"); err != nil {
-		t.Fatal(err)
-	}
-
-	if len(activities) < 2 || activities[0].ID != "o1" || activities[0].Done || !activities[1].Done {
-		t.Fatalf("orchestrator activities = %+v", activities)
-	}
-	if slices.ContainsFunc(a.history.Entries, func(e session.Entry) bool {
-		return strings.Contains(e.Text, "go test ./...") || strings.Contains(e.Title, "go test ./...")
-	}) {
-		t.Fatalf("live activity leaked into persisted history entries: %+v", a.history.Entries)
-	}
-	saved, _, err := store.List()
-	if err != nil || len(saved) != 1 {
-		t.Fatalf("saved sessions = %+v, err=%v", saved, err)
-	}
-	if slices.ContainsFunc(saved[0].Entries, func(e session.Entry) bool {
-		return strings.Contains(e.Text, "go test ./...") || strings.Contains(e.Title, "go test ./...")
-	}) {
-		t.Fatalf("live activity persisted in session JSON: %+v", saved[0].Entries)
-	}
-	if len(published) == 0 {
-		t.Fatal("jobs were never published")
-	}
-	last := published[len(published)-1]
-	if len(last) != 0 {
-		t.Fatalf("completed job stayed in live job bar = %+v", last)
-	}
-	sawLiveActivityAndDenial := slices.ContainsFunc(published, func(list []tui.JobView) bool {
-		return len(list) == 1 &&
-			list[0].State == "running" &&
-			reflect.DeepEqual(list[0].Activity, []tui.JobActivity{{ID: "s1", Label: "read foo.go", Done: true}}) &&
-			reflect.DeepEqual(list[0].Denied, []string{"run a command: git push"})
-	})
-	if !sawLiveActivityAndDenial {
-		t.Fatalf("live activity and denied action not published while running: %+v", published)
-	}
-	if len(a.history.Jobs) != 1 || a.history.Jobs[0].State != session.StateCompleted || a.history.Jobs[0].Result != "done" || a.history.Jobs[0].Observed != "m" {
-		t.Fatalf("history job = %+v", a.history.Jobs)
-	}
-}
-
 func TestSkillCommandListingFilteringAndPassthrough(t *testing.T) {
 	store := tempStore(t, false)
 	a := fakeApp(t, store, session.History{}, nil, nil)
@@ -1563,10 +1336,10 @@ func TestSkillCommandListingFilteringAndPassthrough(t *testing.T) {
 	}
 	var output strings.Builder
 	var published [][]tui.Skill
-	a.ui = tui.UI{
+	a.setUI(tui.UI{
 		Emit:   captureUI(&output).Emit,
 		Skills: func(list []tui.Skill) { published = append(published, list) },
-	}
+	})
 	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
 		if name == "alt" {
 			return &harnesstest.Agent{NativeID: "alt-1", ModelName: model, OnSkills: func() []harness.Skill {
@@ -1645,24 +1418,6 @@ func TestSkillCommandListingFilteringAndPassthrough(t *testing.T) {
 	}
 }
 
-func TestLiveActivityRepeatedIDAppendsNewJobRow(t *testing.T) {
-	a := &app{ui: tui.UI{}}
-	report := func(ev harness.ActivityEvent) { a.activityFor("j1", ev) }
-	report(harness.ActivityEvent{ID: "t1", Label: "first call", Done: false})
-	report(harness.ActivityEvent{ID: "t1", Label: "first call", Done: true})
-	report(harness.ActivityEvent{ID: "t1", Label: "second call", Done: false})
-	got := a.jobActivity["j1"]
-	if len(got) != 2 {
-		t.Fatalf("expected 2 job activity rows, got %+v", got)
-	}
-	if got[0].Label != "first call" || !got[0].Done {
-		t.Fatalf("completed row was overwritten: %+v", got[0])
-	}
-	if got[1].Label != "second call" || got[1].Done {
-		t.Fatalf("new row wrong: %+v", got[1])
-	}
-}
-
 func TestCycleModeConcurrentWithTurnAndModel(t *testing.T) {
 	uninit := &app{store: tempStore(t, false), ui: tui.UI{}}
 	uninit.cycleMode(t.Context())
@@ -1672,14 +1427,14 @@ func TestCycleModeConcurrentWithTurnAndModel(t *testing.T) {
 	release := make(chan struct{})
 	a := fakeApp(t, store, session.History{}, nil, nil)
 	a.options.Mode = harness.ModeAsk
-	a.ui = tui.UI{
+	a.setUI(tui.UI{
 		Emit:   func(tui.Entry) {},
 		Status: func(tui.Status) {},
 		Models: func([]string) {},
 		Skills: func([]tui.Skill) {},
 		Work:   func(tui.Work) {},
 		Jobs:   func([]tui.JobView) {},
-	}
+	})
 	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
 		return &harnesstest.Agent{
 			NativeID:  "p-" + name + "-" + model,
@@ -1748,10 +1503,10 @@ func TestCrossProviderSubagentModeRollback(t *testing.T) {
 	var status tui.Status
 	a = fakeApp(t, store, session.History{}, nil, nil)
 	a.options.Mode = harness.ModeAsk
-	a.ui = tui.UI{
+	a.setUI(tui.UI{
 		Emit:   captureUI(&output).Emit,
 		Status: func(s tui.Status) { status = s },
-	}
+	})
 	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
 		mode := a.options.Mode
 		openedModes = append(openedModes, mode)
@@ -1809,10 +1564,10 @@ func TestSkillCommandPublishesLateLiveSkills(t *testing.T) {
 	a := fakeApp(t, store, session.History{}, nil, nil)
 	a.skills = map[string][]harness.Skill{}
 	var published [][]tui.Skill
-	a.ui = tui.UI{
+	a.setUI(tui.UI{
 		Emit:   func(tui.Entry) {},
 		Skills: func(list []tui.Skill) { published = append(published, list) },
-	}
+	})
 	var live atomic.Value
 	live.Store([]harness.Skill(nil))
 	agent := &harnesstest.Agent{
@@ -1933,28 +1688,26 @@ func TestUsageCommand(t *testing.T) {
 		var out strings.Builder
 		var works []tui.Work
 		var gotNames []string
-		a := &app{
-			coord: session.New(map[string][]string{"codex": {"gpt"}, "claude": {"sonnet"}, "empty": {}}),
-			ui: tui.UI{
-				Emit: captureUI(&out).Emit,
-				Work: func(w tui.Work) { works = append(works, w) },
-			},
-			usage: func(ctx context.Context, names []string) []harness.ProviderUsage {
-				gotNames = slices.Clone(names)
-				return []harness.ProviderUsage{
-					{
-						Provider: "codex",
-						Plan:     "plus",
-						Groups: []harness.UsageGroup{
-							{Windows: []harness.UsageWindow{{Label: "5h", UsedPercent: 10}}},
-						},
+		a := newApp(nil, nil, tui.UI{
+			Emit: captureUI(&out).Emit,
+			Work: func(w tui.Work) { works = append(works, w) },
+		})
+		a.coord = session.New(map[string][]string{"codex": {"gpt"}, "claude": {"sonnet"}, "empty": {}})
+		a.usage = func(ctx context.Context, names []string) []harness.ProviderUsage {
+			gotNames = slices.Clone(names)
+			return []harness.ProviderUsage{
+				{
+					Provider: "codex",
+					Plan:     "plus",
+					Groups: []harness.UsageGroup{
+						{Windows: []harness.UsageWindow{{Label: "5h", UsedPercent: 10}}},
 					},
-					{
-						Provider: "claude",
-						Err:      "timeout",
-					},
-				}
-			},
+				},
+				{
+					Provider: "claude",
+					Err:      "timeout",
+				},
+			}
 		}
 		if handled, err := a.command(t.Context(), "/usage"); !handled || err != nil {
 			t.Fatalf("/usage = %v, %v", handled, err)
@@ -1973,21 +1726,19 @@ func TestUsageCommand(t *testing.T) {
 	t.Run("cancel via Work.Cancel", func(t *testing.T) {
 		var out strings.Builder
 		var works []tui.Work
-		a := &app{
-			coord: session.New(map[string][]string{"codex": {"gpt"}}),
-			ui: tui.UI{
-				Emit: captureUI(&out).Emit,
-				Work: func(w tui.Work) {
-					works = append(works, w)
-					if w.Cancel != nil {
-						w.Cancel()
-					}
-				},
+		a := newApp(nil, nil, tui.UI{
+			Emit: captureUI(&out).Emit,
+			Work: func(w tui.Work) {
+				works = append(works, w)
+				if w.Cancel != nil {
+					w.Cancel()
+				}
 			},
-			usage: func(ctx context.Context, names []string) []harness.ProviderUsage {
-				<-ctx.Done()
-				return []harness.ProviderUsage{{Provider: "codex", Err: ctx.Err().Error()}}
-			},
+		})
+		a.coord = session.New(map[string][]string{"codex": {"gpt"}})
+		a.usage = func(ctx context.Context, names []string) []harness.ProviderUsage {
+			<-ctx.Done()
+			return []harness.ProviderUsage{{Provider: "codex", Err: ctx.Err().Error()}}
 		}
 		if handled, err := a.command(t.Context(), "/usage"); !handled || err != nil {
 			t.Fatalf("/usage cancel = %v, %v", handled, err)

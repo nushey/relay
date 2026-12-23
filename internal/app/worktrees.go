@@ -77,7 +77,7 @@ func (h batchHooks) isolate(ctx context.Context, data *batchData, jobs []session
 	if err != nil {
 		return session.BatchPlan{}, err
 	}
-	approved := cfg.Setup == "" || a.yolo() || a.approveFor("", "Worktree setup", data.root, false, harness.Permission{
+	approved := cfg.Setup == "" || a.yolo() || a.prompter.approve("", "Worktree setup", data.root, false, harness.Permission{
 		Action: "run worktree setup",
 		Detail: cfg.Setup,
 		Grant:  "setup:" + digest,
@@ -124,8 +124,8 @@ func (a *app) newWorktreeDir(jobID string) string {
 }
 
 func (a *app) provision(ctx context.Context, data *batchData, cfg changes.WorktreeConfig, job session.Job, tree *writerTree) error {
-	a.progress("Preparing worktrees…")
-	defer a.progress("")
+	a.activity.progress("", "Preparing worktrees…")
+	defer a.activity.progress("", "")
 	if err := os.MkdirAll(a.store.WorktreesDir(), 0700); err != nil {
 		return err
 	}
@@ -140,7 +140,7 @@ func (a *app) provision(ctx context.Context, data *batchData, cfg changes.Worktr
 	if cfg.Setup == "" {
 		return nil
 	}
-	a.progress("Running worktree setup…")
+	a.activity.progress("", "Running worktree setup…")
 	if output, err := process.RunCommand(ctx, wt.Dir, cfg.Setup, setupTimeout); err != nil {
 		return fmt.Errorf("worktree setup failed: %w\n%s", err, strings.TrimSpace(output))
 	}
@@ -236,7 +236,7 @@ func (h batchHooks) Integrate(ctx context.Context, plan session.BatchPlan, jobs 
 		}
 		updated = append(updated, r.job)
 	}
-	h.a.publishJobs()
+	h.a.activity.publish()
 	return h.a.batchOutcome(updated, warnings...), nil
 }
 

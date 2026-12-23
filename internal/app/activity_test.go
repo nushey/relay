@@ -1,0 +1,186 @@
+package app
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
+	"github.com/nushey/relay/internal/session"
+	"github.com/nushey/relay/internal/tui"
+)
+
+func TestWorkProgressGuardsAndNoDeadlock(t *testing.T) {
+	var seen []tui.Work
+	var callbackAgent string
+	var a activity
+	a.ui = tui.UI{Work: func(w tui.Work) {
+		callbackAgent = a.agent()
+		seen = append(seen, w)
+	}}
+	a.progress("", "ignored")
+	if len(seen) != 0 {
+		t.Fatalf("progress without cancel emitted %+v", seen)
+	}
+	a.setWork(tui.Work{Agent: "Orchestrator · fake/m", Cancel: func() {}})
+	a.progress("", "Read file")
+	if len(seen) != 2 || seen[1].Tool != "Read file" || callbackAgent != "Orchestrator · fake/m" {
+		t.Fatalf("seen = %+v, callbackAgent = %q", seen, callbackAgent)
+	}
+	a.working("Subagent · alt/x")
+	if len(seen) != 3 || seen[2].Agent != "Subagent · alt/x" || seen[2].Tool != "" || seen[2].Cancel == nil || callbackAgent != "Subagent · alt/x" {
+		t.Fatalf("working() seen = %+v, callbackAgent = %q", seen, callbackAgent)
+	}
+	a.setWork(tui.Work{})
+	a.progress("", "ignored after clear")
+	if len(seen) != 4 {
+		t.Fatalf("progress after clear emitted %+v", seen)
+	}
+}
+
+func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
+	store := tempStore(t, false)
+	var activities []harness.ActivityEvent
+	var published [][]tui.JobView
+	var a *app
+	a = fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
+		a.activity.report("", harness.ActivityEvent{ID: "o1", Label: "go test ./...", Done: false})
+		a.activity.report("", harness.ActivityEvent{ID: "o1", Label: "go test ./...", Done: true})
+		if strings.HasPrefix(input, "Relay delegation ") {
+			return "reported", nil
+		}
+		_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "subtask"})
+		return "queued", err
+	}, nil)
+	a.options.Mode = harness.ModeYolo
+	a.prompter.ask = func(tui.Prompt) string { return "n" }
+	a.setUI(tui.UI{
+		Activity: func(id, label string, done bool) {
+			activities = append(activities, harness.ActivityEvent{ID: id, Label: label, Done: done})
+		},
+		Jobs: func(jobs []tui.JobView) {
+			published = append(published, jobs)
+		},
+	})
+	a.subagent = func(_ context.Context, options harness.Options, _, _, _ string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: "w1", ModelName: "m", OnTurn: func(context.Context, string) (string, error) {
+			options.Host.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: false})
+			options.Host.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: true})
+			options.Host.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
+			return "done", nil
+		}}, nil
+	}
+	if err := a.chat(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(activities) < 2 || activities[0].ID != "o1" || activities[0].Done || !activities[1].Done {
+		t.Fatalf("orchestrator activities = %+v", activities)
+	}
+	if slices.ContainsFunc(a.history.Entries, func(e session.Entry) bool {
+		return strings.Contains(e.Text, "go test ./...") || strings.Contains(e.Title, "go test ./...")
+	}) {
+		t.Fatalf("live activity leaked into persisted history entries: %+v", a.history.Entries)
+	}
+	saved, _, err := store.List()
+	if err != nil || len(saved) != 1 {
+		t.Fatalf("saved sessions = %+v, err=%v", saved, err)
+	}
+	if slices.ContainsFunc(saved[0].Entries, func(e session.Entry) bool {
+		return strings.Contains(e.Text, "go test ./...") || strings.Contains(e.Title, "go test ./...")
+	}) {
+		t.Fatalf("live activity persisted in session JSON: %+v", saved[0].Entries)
+	}
+	if len(published) == 0 {
+		t.Fatal("jobs were never published")
+	}
+	last := published[len(published)-1]
+	if len(last) != 0 {
+		t.Fatalf("completed job stayed in live job bar = %+v", last)
+	}
+	sawLiveActivityAndDenial := slices.ContainsFunc(published, func(list []tui.JobView) bool {
+		return len(list) == 1 &&
+			list[0].State == "running" &&
+			reflect.DeepEqual(list[0].Activity, []tui.JobActivity{{ID: "s1", Label: "read foo.go", Done: true}}) &&
+			reflect.DeepEqual(list[0].Denied, []string{"run a command: git push"})
+	})
+	if !sawLiveActivityAndDenial {
+		t.Fatalf("live activity and denied action not published while running: %+v", published)
+	}
+	if len(a.history.Jobs) != 1 || a.history.Jobs[0].State != session.StateCompleted || a.history.Jobs[0].Result != "done" || a.history.Jobs[0].Observed != "m" {
+		t.Fatalf("history job = %+v", a.history.Jobs)
+	}
+}
+
+func TestLiveActivityRepeatedIDAppendsNewJobRow(t *testing.T) {
+	a := newApp(nil, nil, tui.UI{})
+	report := func(ev harness.ActivityEvent) { a.activity.report("j1", ev) }
+	report(harness.ActivityEvent{ID: "t1", Label: "first call", Done: false})
+	report(harness.ActivityEvent{ID: "t1", Label: "first call", Done: true})
+	report(harness.ActivityEvent{ID: "t1", Label: "second call", Done: false})
+	got := a.activity.jobActivity["j1"]
+	if len(got) != 2 {
+		t.Fatalf("expected 2 job activity rows, got %+v", got)
+	}
+	if got[0].Label != "first call" || !got[0].Done {
+		t.Fatalf("completed row was overwritten: %+v", got[0])
+	}
+	if got[1].Label != "second call" || got[1].Done {
+		t.Fatalf("new row wrong: %+v", got[1])
+	}
+}
+
+func TestPublishJobsShowsOnlyActiveSubsessions(t *testing.T) {
+	store := tempStore(t, false)
+	var output strings.Builder
+	var lastJobs []tui.JobView
+	a := fakeApp(t, store, session.History{
+		Jobs: []session.Job{
+			{ID: "done", Harness: "fake", Model: "m", State: session.StateCompleted, Result: "ok", ConflictFiles: []string{"a.go"}, WorktreePath: "/wt/done", PatchPath: "/p/done.patch"},
+			{ID: "fail", Harness: "fake", Model: "m", State: session.StateFailed, Error: "boom"},
+			{ID: "cancel", Harness: "fake", Model: "m", State: session.StateCancelled},
+			{ID: "pause", Harness: "fake", Model: "m", State: session.StatePaused},
+			{ID: "q", Harness: "fake", Model: "m", State: session.StateQueued},
+			{ID: "run", Harness: "fake", Model: "m", State: session.StateRunning},
+			{ID: "int", Harness: "fake", Model: "m", State: session.StateIntegrating},
+		},
+	}, nil, nil)
+	a.setUI(tui.UI{
+		Emit: captureUI(&output).Emit,
+		Jobs: func(jobs []tui.JobView) { lastJobs = jobs },
+	})
+	a.activity.publish()
+	var got []string
+	for _, j := range lastJobs {
+		got = append(got, j.ID+":"+j.State)
+	}
+	if !slices.Equal(got, []string{"q:queued", "run:running", "int:integrating"}) {
+		t.Fatalf("published live jobs = %v, want [q:queued run:running int:integrating]", got)
+	}
+	if handled, err := a.command(t.Context(), "/jobs"); !handled || err != nil {
+		t.Fatalf("/jobs = %v, %v", handled, err)
+	}
+	for _, want := range []string{"[done]", "Conflicts: a.go", "Preserved worktree: /wt/done", "Saved patch: /p/done.patch", "[fail]", "[run]"} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("/jobs output missing %q:\n%s", want, output.String())
+		}
+	}
+}
+
+func TestProgressWithSeveralWorkers(t *testing.T) {
+	var a activity
+	a.setWork(tui.Work{Agent: "Orchestrator", Cancel: func() {}})
+	a.setWorkers(2, "Subagent [2]")
+	a.progress("j1", "read a")
+	a.progress("j2", "")
+	if a.work.Tool != "read a" {
+		t.Fatalf("another worker cleared the tool: %+v", a.work)
+	}
+	a.progress("j1", "")
+	if a.work.Tool != "" || a.work.Workers != 2 || a.agent() != "Subagent [2]" {
+		t.Fatalf("work = %+v", a.work)
+	}
+}

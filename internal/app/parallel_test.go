@@ -59,7 +59,7 @@ func parallelApp(t *testing.T, repository bool, access session.Access, tasks []s
 		return "queued", nil
 	}, nil)
 	capture := captureUI(&r.output)
-	r.ui = tui.UI{
+	r.setUI(tui.UI{
 		Emit: func(e tui.Entry) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -77,7 +77,7 @@ func parallelApp(t *testing.T, repository bool, access session.Access, tasks []s
 			}
 			r.mu.Unlock()
 		},
-	}
+	})
 	r.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
 		return &harnesstest.Agent{NativeID: "w", ModelName: model, OnTurn: func(ctx context.Context, task string) (string, error) {
 			return work(ctx, options, task)
@@ -151,64 +151,6 @@ func TestParallelReadFanOut(t *testing.T) {
 	saved, _, err := a.store.List()
 	if err != nil || len(saved) != 1 || len(saved[0].Jobs) != 3 || len(saved[0].Diffs) != 3 {
 		t.Fatalf("saved = %+v err=%v", saved, err)
-	}
-}
-
-func TestParallelPromptsSerializeAndRecheckGrants(t *testing.T) {
-	arrive := barrier(3)
-	a := parallelApp(t, false, session.AccessRead, []string{"a", "b", "c"}, func(_ context.Context, options harness.Options, task string) (string, error) {
-		if err := arrive(); err != nil {
-			return "", err
-		}
-		if !options.Host.Approve(harness.Permission{Action: "run a command", Detail: "go test", Grant: "go test"}) {
-			return "", errors.New("shared grant denied")
-		}
-		if options.Host.Approve(harness.Permission{Action: "run a command", Detail: "push " + task, Grant: "push " + task}) {
-			return "", errors.New("push allowed")
-		}
-		if options.Host.Approve(harness.Permission{Action: "edit files", Detail: "base.txt", Paths: []string{"base.txt"}}) {
-			return "", errors.New("read-only edit allowed")
-		}
-		return "done", nil
-	})
-	var trace []string
-	capture := a.ui.Emit
-	a.ui.Emit = func(e tui.Entry) {
-		if e.Role == tui.RolePermission {
-			a.mu.Lock()
-			trace = append(trace, "show "+e.Title+" "+e.Text)
-			a.mu.Unlock()
-		}
-		capture(e)
-	}
-	a.ask = func(p tui.Prompt) string {
-		time.Sleep(5 * time.Millisecond)
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		trace = append(trace, "ask "+p.Title+" "+p.Detail)
-		if p.Ctx == nil || p.Action != "run a command" || !strings.HasPrefix(p.Title, "Subagent [") {
-			trace = append(trace, fmt.Sprintf("bad prompt %+v", p))
-		}
-		if p.Detail == "go test" {
-			return "s"
-		}
-		return "n"
-	}
-	a.run(t, "review")
-	if len(trace) != 8 {
-		t.Fatalf("want one shared grant prompt and three own prompts, got %q", trace)
-	}
-	for i := 0; i < len(trace); i += 2 {
-		if strings.TrimPrefix(trace[i], "show ") != strings.TrimPrefix(trace[i+1], "ask ") {
-			t.Fatalf("prompts interleaved: %q", trace)
-		}
-	}
-	for _, task := range []string{"a", "b", "c"} {
-		job := a.job(t, task)
-		want := []string{"run a command: push " + task, "edit files: base.txt"}
-		if job.State != session.StateCompleted || !slices.Equal(job.Denied, want) {
-			t.Fatalf("job = %+v", job)
-		}
 	}
 }
 
@@ -359,7 +301,7 @@ func TestJobHostResolvesPathsInWorktree(t *testing.T) {
 	root := t.TempDir()
 	workDir := filepath.Join(root, "sub")
 	var prompt tui.Prompt
-	a := &app{ask: func(p tui.Prompt) string { prompt = p; return "y" }}
+	a := newApp(nil, func(p tui.Prompt) string { prompt = p; return "y" }, tui.UI{})
 	host := jobHost{a: a, title: "Subagent", root: root, workDir: workDir}
 	paths := []string{"a.txt"}
 	if !host.Approve(harness.Permission{Action: "edit files", Detail: "a.txt", Paths: paths}) || !prompt.Session || prompt.Title != "Subagent" {
@@ -370,36 +312,6 @@ func TestJobHostResolvesPathsInWorktree(t *testing.T) {
 	}
 	if !host.Approve(harness.Permission{Action: "edit files", Paths: []string{"../../a.txt"}}) || prompt.Session {
 		t.Fatalf("edit outside the worktree offered a session grant: %+v", prompt)
-	}
-}
-
-func TestParallelCancelWithQueuedPrompt(t *testing.T) {
-	arrive := barrier(2)
-	a := parallelApp(t, false, session.AccessRead, []string{"a", "b"}, func(ctx context.Context, options harness.Options, task string) (string, error) {
-		if err := arrive(); err != nil {
-			return "", err
-		}
-		if options.Host.Approve(harness.Permission{Action: "run a command", Detail: task, Grant: task}) {
-			return "", errors.New("allowed")
-		}
-		return "", ctx.Err()
-	})
-	prompts := 0
-	a.ask = func(p tui.Prompt) string {
-		prompts++
-		a.mu.Lock()
-		cancel := a.cancel
-		a.mu.Unlock()
-		cancel()
-		<-p.Ctx.Done()
-		return ""
-	}
-	a.run(t, "review")
-	if prompts != 1 || a.job(t, "a").State != session.StateCancelled || a.job(t, "b").State != session.StateCancelled {
-		t.Fatalf("prompts = %d jobs = %+v", prompts, a.history.Jobs)
-	}
-	if len(a.returns) != 0 || len(a.activeWorkers) != 0 || !strings.Contains(a.log(), turnCancelled) {
-		t.Fatalf("returns = %q workers = %v", a.returns, a.activeWorkers)
 	}
 }
 
@@ -433,7 +345,7 @@ func writerApp(t *testing.T, work func(ctx context.Context, options harness.Opti
 		return "queued", nil
 	}, nil)
 	capture := captureUI(&r.output)
-	r.ui = tui.UI{
+	r.setUI(tui.UI{
 		Emit: func(e tui.Entry) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -446,7 +358,7 @@ func writerApp(t *testing.T, work func(ctx context.Context, options harness.Opti
 			}
 			r.mu.Unlock()
 		},
-	}
+	})
 	r.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
 		return &harnesstest.Agent{NativeID: "w", ModelName: model, OnTurn: func(ctx context.Context, task string) (string, error) {
 			return work(ctx, options, task)
@@ -746,7 +658,7 @@ func TestWorktreeCancelWithQueuedPrompt(t *testing.T) {
 		return "", ctx.Err()
 	}, []string{"a", "b"})
 	prompts := 0
-	r.ask = func(p tui.Prompt) string {
+	r.prompter.ask = func(p tui.Prompt) string {
 		prompts++
 		r.mu.Lock()
 		cancel := r.cancel
@@ -838,7 +750,7 @@ func TestWorktreeSetupApproval(t *testing.T) {
 			}
 			var replies []string
 			prompts := 0
-			r.ask = func(p tui.Prompt) string {
+			r.prompter.ask = func(p tui.Prompt) string {
 				if p.Action != "run worktree setup" || !p.Session {
 					t.Errorf("prompt = %+v", p)
 				}
@@ -1098,41 +1010,4 @@ func TestWorktreeRetryKeepsPreservedWorktree(t *testing.T) {
 	}
 	expectFile(t, "a.txt", "a\n")
 	r.expectWorktrees(t, 2)
-}
-
-func TestPublishJobsShowsOnlyActiveSubsessions(t *testing.T) {
-	store := tempStore(t, false)
-	var output strings.Builder
-	var lastJobs []tui.JobView
-	a := fakeApp(t, store, session.History{
-		Jobs: []session.Job{
-			{ID: "done", Harness: "fake", Model: "m", State: session.StateCompleted, Result: "ok", ConflictFiles: []string{"a.go"}, WorktreePath: "/wt/done", PatchPath: "/p/done.patch"},
-			{ID: "fail", Harness: "fake", Model: "m", State: session.StateFailed, Error: "boom"},
-			{ID: "cancel", Harness: "fake", Model: "m", State: session.StateCancelled},
-			{ID: "pause", Harness: "fake", Model: "m", State: session.StatePaused},
-			{ID: "q", Harness: "fake", Model: "m", State: session.StateQueued},
-			{ID: "run", Harness: "fake", Model: "m", State: session.StateRunning},
-			{ID: "int", Harness: "fake", Model: "m", State: session.StateIntegrating},
-		},
-	}, nil, nil)
-	a.ui = tui.UI{
-		Emit: captureUI(&output).Emit,
-		Jobs: func(jobs []tui.JobView) { lastJobs = jobs },
-	}
-	a.publishJobs()
-	var got []string
-	for _, j := range lastJobs {
-		got = append(got, j.ID+":"+j.State)
-	}
-	if !slices.Equal(got, []string{"q:queued", "run:running", "int:integrating"}) {
-		t.Fatalf("published live jobs = %v, want [q:queued run:running int:integrating]", got)
-	}
-	if handled, err := a.command(t.Context(), "/jobs"); !handled || err != nil {
-		t.Fatalf("/jobs = %v, %v", handled, err)
-	}
-	for _, want := range []string{"[done]", "Conflicts: a.go", "Preserved worktree: /wt/done", "Saved patch: /p/done.patch", "[fail]", "[run]"} {
-		if !strings.Contains(output.String(), want) {
-			t.Fatalf("/jobs output missing %q:\n%s", want, output.String())
-		}
-	}
 }

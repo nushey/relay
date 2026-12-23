@@ -28,7 +28,8 @@ const turnCancelled = "Turn cancelled."
 const delegatePaused = "Delegation paused on quota. Choose a target with /retry CLI/model, or retry one job with /retry <job-id> CLI/model."
 
 type app struct {
-	ask           func(tui.Prompt) string
+	prompter      prompter
+	activity      activity
 	ui            tui.UI
 	repo          string
 	branch        string
@@ -44,17 +45,9 @@ type app struct {
 	turn          context.Context
 	liveModeMu    sync.Mutex
 	stateMu       sync.Mutex
-	promptMu      sync.Mutex
 	saveMu        sync.Mutex
-	publishMu     sync.Mutex
 	inTurn        bool
 	pendingMode   harness.Mode
-	workMu        sync.Mutex
-	work          tui.Work
-	toolJob       string
-	jobActivity   map[string][]tui.JobActivity
-	grants        map[string]bool
-	edits         bool
 	options       harness.Options
 	defaultTarget string
 	principal     func(context.Context, string, string, string) (harness.Agent, error)
@@ -68,6 +61,13 @@ type workerSlot struct {
 	agent harness.Agent
 }
 
+func newApp(store *session.Store, ask func(tui.Prompt) string, ui tui.UI) *app {
+	a := &app{store: store, ui: ui}
+	a.prompter = prompter{ask: ask, ui: ui, turn: a.turnCtx, cancelled: a.cancelled, agent: a.activity.agent, deny: a.denyJob}
+	a.activity = activity{ui: ui, jobs: a.jobs}
+	return a
+}
+
 func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui.UI) error {
 	store, err := session.OpenStore(ctx)
 	if err != nil {
@@ -78,7 +78,8 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 		return err
 	}
 	defer release()
-	a := app{ask: ask, ui: ui, repo: repoName(ctx), branch: changes.Branch(ctx), store: store}
+	a := newApp(store, ask, ui)
+	a.repo, a.branch = repoName(ctx), changes.Branch(ctx)
 	a.options.Mode = a.loadMode()
 	a.updateStatus()
 	if len(args) > 1 {
@@ -117,7 +118,7 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 		}
 		a.history = selected
 		a.replayHistory(interrupted)
-		a.publishJobs()
+		a.activity.publish()
 	} else if len(args) == 1 {
 		requestedTarget = args[0]
 	}
@@ -153,7 +154,7 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 		return err
 	}
 	defer stop()
-	a.options = harness.Options{Mode: a.options.Mode, Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, GrantRoot: projectRoot(ctx), Host: orchestratorHost{&a}}
+	a.options = harness.Options{Mode: a.options.Mode, Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, GrantRoot: projectRoot(ctx), Host: orchestratorHost{a}}
 	a.openSession(ctx)
 	defer func() {
 		if a.agent != nil {
@@ -342,10 +343,9 @@ func (a *app) closeAgent() {
 }
 
 func (a *app) resetSessionState() {
+	a.prompter.reset()
+	a.activity.reset()
 	a.stateMu.Lock()
-	a.grants = nil
-	a.edits = false
-	a.jobActivity = nil
 	a.activeWorkers = nil
 	a.stateMu.Unlock()
 }
@@ -374,7 +374,7 @@ func (a *app) resetSession(ctx context.Context) error {
 	a.stateMu.Unlock()
 	a.resetSessionState()
 	a.ui.Clear()
-	a.publishJobs()
+	a.activity.publish()
 	a.prepareWorktrees(ctx)
 	if cleaned > 0 {
 		a.system(fmt.Sprintf("Removed %d preserved worktree(s).", cleaned))
@@ -404,7 +404,7 @@ func (a *app) resumeSession(ctx context.Context) error {
 	a.stateMu.Lock()
 	activeID := a.history.ID
 	a.stateMu.Unlock()
-	id := a.ask(tui.Prompt{Kind: tui.Select, Text: "Resume session", Options: sessionOptions(sessions, activeID)})
+	id := a.prompter.ask(tui.Prompt{Kind: tui.Select, Text: "Resume session", Options: sessionOptions(sessions, activeID)})
 	if id == "" {
 		return nil
 	}
@@ -443,7 +443,7 @@ func (a *app) resumeSession(ctx context.Context) error {
 		a.coord.Restore(&a.history)
 	}
 	a.prepareWorktrees(ctx)
-	a.publishJobs()
+	a.activity.publish()
 	a.openSession(ctx)
 	a.refreshBranch(ctx)
 	a.updateStatus()
@@ -603,35 +603,6 @@ func (a *app) open(ctx context.Context, name, model, resume string) error {
 	return nil
 }
 
-func (a *app) setWork(w tui.Work) {
-	a.workMu.Lock()
-	a.work = w
-	a.workMu.Unlock()
-	a.ui.SetWork(w)
-}
-
-func (a *app) working(agent string) {
-	a.workMu.Lock()
-	a.work.Agent, a.work.Tool, a.work.Workers = agent, "", 0
-	w := a.work
-	a.workMu.Unlock()
-	a.ui.SetWork(w)
-}
-
-func (a *app) progress(tool string) { a.progressFor("", tool) }
-
-func (a *app) progressFor(jobID, tool string) {
-	a.workMu.Lock()
-	if a.work.Cancel == nil || tool == "" && a.work.Workers > 1 && a.toolJob != jobID {
-		a.workMu.Unlock()
-		return
-	}
-	a.work.Tool, a.toolJob = tool, jobID
-	w := a.work
-	a.workMu.Unlock()
-	a.ui.SetWork(w)
-}
-
 func (a *app) showWorkers() {
 	a.stateMu.Lock()
 	count, label := len(a.activeWorkers), ""
@@ -639,92 +610,7 @@ func (a *app) showWorkers() {
 		label = slot.label
 	}
 	a.stateMu.Unlock()
-	a.workMu.Lock()
-	if count == 1 && a.work.Workers == 0 {
-		a.work.Tool = ""
-	}
-	if count > 0 {
-		a.work.Agent = label
-	}
-	a.work.Workers = count
-	w := a.work
-	a.workMu.Unlock()
-	a.ui.SetWork(w)
-}
-
-func (a *app) workAgent() string {
-	a.workMu.Lock()
-	agent := a.work.Agent
-	a.workMu.Unlock()
-	return agent
-}
-
-func (a *app) activity(ev harness.ActivityEvent) {
-	if ev.ID != "" || ev.Label != "" {
-		a.ui.SetActivity(ev.ID, ev.Label, ev.Done)
-	}
-}
-
-func (a *app) activityFor(jobID string, ev harness.ActivityEvent) {
-	if ev.ID == "" && ev.Label == "" {
-		return
-	}
-	a.stateMu.Lock()
-	if a.jobActivity == nil {
-		a.jobActivity = map[string][]tui.JobActivity{}
-	}
-	list := a.jobActivity[jobID]
-	updated := false
-	if ev.ID != "" {
-		for i := range list {
-			if !list[i].Done && list[i].ID == ev.ID {
-				list[i].Done = ev.Done
-				if ev.Label != "" {
-					list[i].Label = ev.Label
-				}
-				a.jobActivity[jobID] = list
-				updated = true
-				break
-			}
-		}
-	}
-	if !updated && ev.Label != "" {
-		a.jobActivity[jobID] = append(list, tui.JobActivity{ID: ev.ID, Label: ev.Label, Done: ev.Done})
-	}
-	a.stateMu.Unlock()
-	a.publishJobs()
-}
-
-func isActiveJob(state session.JobState) bool {
-	return state == session.StateQueued || state == session.StateRunning || state == session.StateIntegrating
-}
-
-func (a *app) publishJobs() {
-	a.publishMu.Lock()
-	defer a.publishMu.Unlock()
-	a.stateMu.Lock()
-	var views []tui.JobView
-	for _, j := range a.history.Jobs {
-		if !isActiveJob(j.State) {
-			continue
-		}
-		views = append(views, tui.JobView{
-			ID:            j.ID,
-			Target:        formatTarget(j.Harness, j.Model, ""),
-			State:         string(j.State),
-			Observed:      j.Observed,
-			Result:        j.Result,
-			Error:         j.Error,
-			Denied:        slices.Clone(j.Denied),
-			Activity:      slices.Clone(a.jobActivity[j.ID]),
-			Access:        string(j.Access),
-			ConflictFiles: slices.Clone(j.ConflictFiles),
-			WorktreePath:  j.WorktreePath,
-			PatchPath:     j.PatchPath,
-		})
-	}
-	a.stateMu.Unlock()
-	a.ui.SetJobs(views)
+	a.activity.setWorkers(count, label)
 }
 
 func nextMode(mode harness.Mode) harness.Mode {
@@ -1162,8 +1048,8 @@ func (a *app) chat(ctx context.Context, text string) error {
 		a.liveModeMu.Unlock()
 	}()
 	defer cancel()
-	a.setWork(tui.Work{Agent: "Orchestrator · " + a.activeTarget(), Cancel: cancel})
-	defer func() { a.setWork(tui.Work{}) }()
+	a.activity.setWork(tui.Work{Agent: "Orchestrator · " + a.activeTarget(), Cancel: cancel})
+	defer func() { a.activity.setWork(tui.Work{}) }()
 	c.Hooks = batchHooks{a, ctx}
 	var persistErr error
 	show := func(j session.Job) {
@@ -1171,7 +1057,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 			return
 		}
 		a.record(j)
-		a.publishJobs()
+		a.activity.publish()
 		if j.State != session.StateRunning {
 			if err := a.save(); err != nil {
 				persistErr = err
@@ -1210,7 +1096,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 			}
 		}
 		a.fresh = false
-		a.working("Orchestrator · " + a.activeTarget())
+		a.activity.working("Orchestrator · " + a.activeTarget())
 		text, err := a.agent.Turn(turnCtx, input)
 		a.unproven = a.unproven && err != nil
 		a.observe()
@@ -1380,4 +1266,16 @@ func (a *app) recordLocked(j session.Job) {
 		}
 	}
 	a.history.Jobs = append(a.history.Jobs, j)
+}
+
+func (a *app) jobs() []session.Job {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	return slices.Clone(a.history.Jobs)
+}
+
+func (a *app) denyJob(id, summary string) {
+	a.coord.Deny(id, summary)
+	a.refreshJob(id)
+	a.activity.publish()
 }
