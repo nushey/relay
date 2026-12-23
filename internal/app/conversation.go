@@ -144,12 +144,11 @@ func (c *conversation) setAgentMode(agent harness.Agent, mode harness.Mode) bool
 
 func (c *conversation) stop() (reopen bool) {
 	c.stateMu.Lock()
-	agent := c.agent
+	agent, release := c.agent, c.release
+	c.release = nil
 	reopen = agent != nil || c.history.NativeID != "" || c.history.ID == ""
 	c.stateMu.Unlock()
-	if agent != nil {
-		agent.Close()
-	}
+	closeAgent(agent, release)
 	return reopen
 }
 

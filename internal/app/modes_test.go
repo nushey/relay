@@ -800,6 +800,8 @@ func TestWorkerCountsPublishInMembershipOrder(t *testing.T) {
 func TestCycleOverlappingShutdownLeavesNoAgentOpen(t *testing.T) {
 	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
 	a.modes.current = harness.ModeAsk
+	var output strings.Builder
+	a.setUI(captureUI(&output))
 	opening, release, cycled := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	agent := &harnesstest.Agent{NativeID: "late", ModelName: "m"}
 	opens := 0
@@ -824,6 +826,12 @@ func TestCycleOverlappingShutdownLeavesNoAgentOpen(t *testing.T) {
 	<-cycled
 	if installed, _ := a.conversation.launched(); installed != nil || !agent.Closed {
 		t.Fatalf("after shutdown: installed=%v closed=%v", installed != nil, agent.Closed)
+	}
+	if strings.Contains(output.String(), "mode is") {
+		t.Fatalf("shutdown reported as a mode failure:\n%s", output.String())
+	}
+	if saved, err := a.store.Mode(); saved != "ask" || err != nil {
+		t.Fatalf("saved mode = %q, %v", saved, err)
 	}
 	a.modes.cycle(t.Context())
 	if installed, _ := a.conversation.launched(); installed != nil || opens != 1 {
@@ -930,5 +938,32 @@ func TestStartingWorkerRelaunchesInWantedModeBeforeItsPrompt(t *testing.T) {
 				t.Fatal("worker agent left open")
 			}
 		})
+	}
+}
+
+func TestFailedRelaunchReleasesTheStoppedAgentsContext(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	a.modes.current = harness.ModeAuto
+	agent := &harnesstest.Agent{NativeID: "p1", ModelName: "m"}
+	var opened context.Context
+	a.principal = func(ctx context.Context, _, _, _ string) (harness.Agent, error) {
+		opened = ctx
+		return agent, nil
+	}
+	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
+		t.Fatal(err)
+	}
+	running := opened
+	a.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+		return nil, harness.ErrModeRejected
+	}
+	if err := a.modes.set(t.Context(), harness.ModeAsk); !errors.Is(err, harness.ErrModeRejected) {
+		t.Fatal(err)
+	}
+	if !agent.Closed || running.Err() == nil {
+		t.Fatalf("closed = %v, context err = %v", agent.Closed, running.Err())
+	}
+	if kept, launched := a.conversation.launched(); kept != harness.Agent(agent) || launched != harness.ModeAuto {
+		t.Fatalf("recorded agent kept = %v, mode = %s", kept == harness.Agent(agent), launched)
 	}
 }

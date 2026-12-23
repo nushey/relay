@@ -116,7 +116,11 @@ func (m *modes) switchLocked(ctx context.Context, mode, fallback harness.Mode) e
 			if kept != fallback {
 				verb = "now"
 			}
-			return errors.Join(fmt.Errorf("mode is %s %s: %w", verb, kept, err), m.store.SaveMode(string(kept)))
+			saveErr := m.store.SaveMode(string(kept))
+			if m.closing.Err() != nil {
+				return saveErr
+			}
+			return errors.Join(fmt.Errorf("mode is %s %s: %w", verb, kept, err), saveErr)
 		}
 	}
 	m.status()

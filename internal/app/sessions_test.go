@@ -383,3 +383,30 @@ func TestResetOfBusySessionKeepsWorktrees(t *testing.T) {
 	}
 	r.expectWorktrees(t, 1)
 }
+
+func TestResetSavesTheCurrentNativeIDBeforeRemovingWorktrees(t *testing.T) {
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		return "done", put(options.WorkDir, "base.txt", taskName(task)+"\n")
+	}, []string{"a", "b"})
+	r.run(t, "go")
+	r.expectWorktrees(t, 1)
+	dir := r.sessionWorktrees()[0]
+	if err := os.Remove(filepath.Join(dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r.conversation.agent.(*harnesstest.Agent).NativeID = "replacement"
+	r.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: "fresh", ModelName: "m"}, nil
+	}
+
+	if _, err := r.command(t.Context(), "/new"); err != nil {
+		t.Fatal(err)
+	}
+	r.expectWorktrees(t, 1)
+	if saved := onlySaved(t, r.store); saved.NativeID != "replacement" {
+		t.Fatalf("saved native ID = %q, want replacement", saved.NativeID)
+	}
+}

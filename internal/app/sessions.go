@@ -51,20 +51,19 @@ func (a *app) resetSession(ctx context.Context) error {
 	if err := a.coord.Idle(); err != nil {
 		return err
 	}
-	h := a.conversation.snapshot()
 	dirs := a.sessionWorktrees()
-	if len(dirs) > 0 && h.ID != "" {
-		if err := a.store.Save(&h); err != nil {
+	if len(dirs) > 0 {
+		if err := a.saveStarted(); err != nil {
 			return err
 		}
 	}
 	cleaned := a.removeWorktrees(ctx, dirs)
-	h = a.conversation.snapshot()
-	if cleaned > 0 && h.ID != "" {
-		if err := a.store.Save(&h); err != nil {
+	if cleaned > 0 {
+		if err := a.saveStarted(); err != nil {
 			return err
 		}
 	}
+	h := a.conversation.snapshot()
 	if err := a.coord.Reset(); err != nil {
 		return err
 	}

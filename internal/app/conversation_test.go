@@ -221,7 +221,7 @@ func TestSaveBetweenJobCompletionAndItsRecordKeepsTheResult(t *testing.T) {
 	}
 }
 
-func TestSaveReadsTheCoordinatorUnderTheStateLock(t *testing.T) {
+func TestSaveReadsTheCoordinatorAfterTheNativeID(t *testing.T) {
 	store := tempStore(t, false)
 	a := fakeApp(t, store, session.History{Jobs: []session.Job{{ID: "j1", State: session.StateRunning}}}, nil, nil)
 	a.conversation.agent = identifyingAgent{&harnesstest.Agent{NativeID: "thread"}, func() { a.coord.Deny("j1", "late") }}
