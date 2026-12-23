@@ -16,6 +16,7 @@ type conversation struct {
 	stateMu   sync.Mutex
 	history   session.History
 	agent     harness.Agent
+	prompts   context.Context
 	release   context.CancelFunc
 	agentMode harness.Mode
 	fresh     bool
@@ -161,14 +162,22 @@ func (c *conversation) close() {
 }
 
 func (c *conversation) turn(ctx context.Context, agent harness.Agent, input string) (string, error) {
+	prompts, endPrompts := context.WithCancel(ctx)
+	defer endPrompts()
 	c.stateMu.Lock()
-	c.fresh = false
+	c.fresh, c.prompts = false, prompts
 	c.stateMu.Unlock()
 	text, err := agent.Turn(ctx, input)
 	c.stateMu.Lock()
 	c.unproven = c.unproven && err != nil
 	c.stateMu.Unlock()
 	return text, err
+}
+
+func (c *conversation) promptCtx() context.Context {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.prompts
 }
 
 func (c *conversation) observe() (name, model string, changed bool) {

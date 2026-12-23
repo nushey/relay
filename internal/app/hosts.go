@@ -17,12 +17,16 @@ func (a *app) promptCtx() context.Context {
 
 type orchestratorHost struct{ a *app }
 
+func (h orchestratorHost) promptCtx() context.Context {
+	return cmp.Or(h.a.conversation.promptCtx(), h.a.promptCtx())
+}
+
 func (h orchestratorHost) Approve(p harness.Permission) bool {
-	return h.a.prompter.approve(h.a.promptCtx(), "", "", projectRoot(context.Background()), false, p)
+	return h.a.prompter.approve(h.promptCtx(), "", "", projectRoot(context.Background()), false, p)
 }
 
 func (h orchestratorHost) Ask(questions []harness.Question) (map[string][]string, bool) {
-	return h.a.prompter.questions(h.a.promptCtx(), "", "", questions)
+	return h.a.prompter.questions(h.promptCtx(), "", "", questions)
 }
 
 func (h orchestratorHost) Notify(message string) { h.a.system(message) }
