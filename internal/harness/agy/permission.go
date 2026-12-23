@@ -1,0 +1,103 @@
+package agy
+
+import (
+	"cmp"
+	"encoding/json"
+	"slices"
+
+	"github.com/nushey/relay/internal/harness"
+)
+
+func (a *agent) reply(frame acpFrame) map[string]any {
+	reply := map[string]any{"jsonrpc": "2.0", "id": frame.ID}
+	if frame.Method != "session/request_permission" {
+		reply["error"] = map[string]any{"code": -32601, "message": "Unsupported Antigravity client method"}
+		return reply
+	}
+	var request struct {
+		SessionID string          `json:"sessionId"`
+		ToolCall  json.RawMessage `json:"toolCall"`
+		Options   []struct {
+			ID   string `json:"optionId"`
+			Kind string `json:"kind"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(frame.Params, &request); err != nil {
+		reply["error"] = map[string]any{"code": -32602, "message": "Invalid Antigravity permission request"}
+		return reply
+	}
+	kinds := map[string]string{}
+	for _, option := range request.Options {
+		if kinds[option.Kind] == "" {
+			kinds[option.Kind] = option.ID
+		}
+	}
+	allow, reject := cmp.Or(kinds["allow_once"], kinds["allow_always"]), cmp.Or(kinds["reject_once"], kinds["reject_always"])
+	var tool struct {
+		Kind string `json:"kind"`
+	}
+	_ = json.Unmarshal(request.ToolCall, &tool)
+	writes := a.options.ReadOnly && slices.Contains([]string{"edit", "delete", "move"}, tool.Kind)
+	permission := toolRequest(request.ToolCall, a.options.GrantRoot)
+	if kinds["allow_once"] == "" {
+		permission.Detail += "\nApproving allows it permanently (allow_always)"
+		permission.Grant, permission.Paths = "", nil
+	}
+	selected := reject
+	if !writes && request.SessionID == a.ID() && allow != "" &&
+		(a.launchedYolo && kinds["allow_once"] != "" || a.options.Approve(permission)) {
+		selected = allow
+	}
+	outcome := map[string]string{"outcome": "cancelled"}
+	if selected != "" {
+		outcome = map[string]string{"outcome": "selected", "optionId": selected}
+	}
+	reply["result"] = map[string]any{"outcome": outcome}
+	return reply
+}
+
+func toolRequest(data json.RawMessage, grantRoot string) harness.Permission {
+	var call struct {
+		Kind      string                     `json:"kind"`
+		Name      string                     `json:"name"`
+		Title     string                     `json:"title"`
+		Input     map[string]json.RawMessage `json:"rawInput"`
+		Locations []struct {
+			Path string `json:"path"`
+		} `json:"locations"`
+	}
+	_ = json.Unmarshal(data, &call)
+	text := func(name string) (value string) {
+		_ = json.Unmarshal(call.Input[name], &value)
+		return value
+	}
+	switch call.Kind {
+	case "execute":
+		command := text("CommandLine")
+		if !harness.AllowedCommandFields(call.Input, "CommandLine", "Cwd", "NotificationTimeoutSeconds", "WaitMsBeforeAsync", "toolAction", "toolSummary") {
+			command = ""
+		}
+		if command != "" {
+			return harness.CommandPermission(command, "Antigravity", harness.GrantDir(grantRoot, localPath(text("Cwd"))))
+		}
+	case "edit":
+		var paths []string
+		for _, location := range call.Locations {
+			paths = append(paths, localPath(location.Path))
+		}
+		if path := localPath(text("Path")); path != "" && !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+		if len(paths) != 0 && !slices.Contains(paths, "") {
+			return harness.EditPermission(paths)
+		}
+	}
+	return harness.ToolPermission(cmp.Or(call.Name, call.Title, "without a name"), data)
+}
+
+func localPath(path string) string {
+	if len(path) > 2 && path[0] == '/' && path[2] == ':' {
+		return path[1:]
+	}
+	return path
+}

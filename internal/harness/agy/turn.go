@@ -1,0 +1,128 @@
+package agy
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/process"
+)
+
+const readOnlyGuard = "This task is strictly read-only. Do not create, edit, move, or delete files, and do not run commands that modify the workspace.\n\n"
+
+func (a *agent) Turn(ctx context.Context, input string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	wait, done := process.Grace(ctx, a.grace)
+	defer done()
+	sessionID := a.ID()
+	if a.options.ReadOnly {
+		input = readOnlyGuard + input
+	}
+	stop := context.AfterFunc(ctx, func() {
+		_ = a.Send(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": sessionID}})
+	})
+	defer stop()
+	answer := &strings.Builder{}
+	a.answerMu.Lock()
+	a.answer = answer
+	a.answerMu.Unlock()
+	var result struct {
+		StopReason string `json:"stopReason"`
+	}
+	err := a.call(wait, "session/prompt", map[string]any{
+		"sessionId": sessionID, "prompt": []map[string]string{{"type": "text", "text": input}},
+	}, &result)
+	a.answerMu.Lock()
+	a.answer = nil
+	text := answer.String()
+	a.answerMu.Unlock()
+	if wait.Err() != nil {
+		a.Close()
+	}
+	if ctx.Err() != nil {
+		return a.options.Redact(text), ctx.Err()
+	}
+	if err != nil {
+		return a.options.Redact(text), err
+	}
+	if result.StopReason != "end_turn" {
+		return a.options.Redact(text), harness.NewError("agy", harness.KindProtocol, "Antigravity session/prompt: turn ended with "+result.StopReason, nil)
+	}
+	return a.options.Redact(text), nil
+}
+
+func (a *agent) update(data json.RawMessage) error {
+	var event struct {
+		SessionID string `json:"sessionId"`
+		Update    struct {
+			acpModelState
+			Kind     string          `json:"sessionUpdate"`
+			Content  json.RawMessage `json:"content"`
+			CallID   string          `json:"toolCallId"`
+			Title    string          `json:"title"`
+			Status   string          `json:"status"`
+			Commands []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			} `json:"availableCommands"`
+		} `json:"update"`
+	}
+	if err := json.Unmarshal(data, &event); err != nil {
+		return fmt.Errorf("decode Antigravity session update: %w", err)
+	}
+	id := a.ID()
+	if id == "" || event.SessionID != id {
+		return nil
+	}
+	switch event.Update.Kind {
+	case "available_commands_update":
+		seen := make(map[string]bool)
+		var skills []harness.Skill
+		for _, cmd := range event.Update.Commands {
+			name := harness.CleanSkillText(cmd.Name)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			skills = append(skills, harness.Skill{Name: name, Description: harness.CleanSkillText(cmd.Description)})
+		}
+		slices.SortFunc(skills, func(x, y harness.Skill) int { return cmp.Compare(x.Name, y.Name) })
+		a.stateMu.Lock()
+		a.skills = skills
+		a.stateMu.Unlock()
+		a.commandsOnce.Do(func() { close(a.commandsReady) })
+	case "tool_call":
+		a.progress.Start(event.Update.CallID, event.Update.Title)
+	case "tool_call_update":
+		if event.Update.Status == "completed" || event.Update.Status == "failed" {
+			a.progress.Finish(event.Update.CallID)
+		}
+	case "agent_message_chunk":
+		var content struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(event.Update.Content, &content); err != nil {
+			return fmt.Errorf("decode Antigravity message: %w", err)
+		}
+		if content.Type == "text" {
+			a.answerMu.Lock()
+			if a.answer != nil {
+				a.answer.WriteString(content.Text)
+			}
+			a.answerMu.Unlock()
+		}
+	case "config_option_update":
+		_, current, _ := event.Update.modelOptions()
+		if current != "" {
+			a.model.Store(current)
+		}
+	}
+	return nil
+}
