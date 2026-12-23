@@ -29,6 +29,8 @@ type modes struct {
 	pending      harness.Mode
 	turn         context.Context
 	workers      map[string]*workerSlot
+	closing      context.Context
+	stopOpens    context.CancelFunc
 }
 
 type workerSlot struct {
@@ -40,6 +42,12 @@ type workerSlot struct {
 func (m *modes) hold() (release func()) {
 	m.transitionMu.Lock()
 	return m.transitionMu.Unlock
+}
+
+func (m *modes) close() {
+	m.stopOpens()
+	defer m.hold()()
+	m.conversation.close()
 }
 
 func (m *modes) state() (current, pending harness.Mode) {
@@ -200,6 +208,9 @@ func nextMode(mode harness.Mode) harness.Mode {
 
 func (m *modes) cycle(ctx context.Context) {
 	defer m.hold()()
+	if m.closing.Err() != nil {
+		return
+	}
 	m.stateMu.Lock()
 	current, pending, turn := m.current, m.pending, m.turn
 	workers := slices.Collect(maps.Values(m.workers))
@@ -334,11 +345,10 @@ func (m *modes) startWorker(ctx context.Context, jobID, label string) harness.Mo
 	return mode
 }
 
-func (m *modes) adoptWorker(ctx context.Context, jobID string, agent harness.Agent) {
+func (m *modes) adoptWorker(ctx context.Context, jobID string, agent harness.Agent) (relaunch harness.Mode, err error) {
 	defer m.hold()()
 	m.stateMu.Lock()
 	slot := m.workers[jobID]
-	slot.agent = agent
 	want := cmp.Or(m.pending, m.current)
 	turn := m.turn
 	m.stateMu.Unlock()
@@ -346,14 +356,18 @@ func (m *modes) adoptWorker(ctx context.Context, jobID string, agent harness.Age
 		if turn != nil {
 			ctx = turn
 		}
-		switch err := setAgentMode(ctx, agent, want); {
-		case err == nil:
-			slot.mode = want
-		case ctx.Err() == nil:
-			m.fail("Mode · " + string(want) + " not applied to " + slot.label + ", which runs in " + string(slot.mode) + ": " + err.Error())
+		err := setAgentMode(ctx, agent, want)
+		if err != nil && ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		slot.mode = want
+		if err != nil {
+			return want, nil
 		}
 	}
+	slot.agent = agent
 	m.settleLocked()
+	return "", nil
 }
 
 func (m *modes) finishWorker(jobID string) {

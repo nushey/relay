@@ -60,9 +60,13 @@ func (a *app) opening(ctx context.Context, open func(context.Context) error) (co
 	if turn != nil {
 		stop = context.AfterFunc(turn, release)
 	}
+	stopClosing := context.AfterFunc(a.modes.closing, release)
 	err := open(ctx)
 	if !stop() {
 		err = turn.Err()
+	}
+	if !stopClosing() {
+		err = a.modes.closing.Err()
 	}
 	if err != nil {
 		release()

@@ -296,8 +296,8 @@ func TestCycleModePendingAndAutoApply(t *testing.T) {
 			return "queued", err
 		}}, nil
 	}
-	a.subagent = func(_ context.Context, _ harness.Options, _, _, _ string) (harness.Agent, error) {
-		workerModes = append(workerModes, a.modes.current)
+	a.subagent = func(_ context.Context, options harness.Options, _, _, _ string) (harness.Agent, error) {
+		workerModes = append(workerModes, options.Mode)
 		return &harnesstest.Agent{NativeID: "w1", ModelName: "m", OnTurn: func(context.Context, string) (string, error) { return "worked", nil }}, nil
 	}
 	a.conversation.history.Jobs = nil
@@ -375,17 +375,33 @@ func TestCycleModeConcurrentWithTurnAndModel(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if current, pending := a.modes.state(); current != harness.ModeYolo || pending != "" {
+		t.Fatalf("after five cycles: mode=%s pending=%s", current, pending)
+	}
+
 	var modelWG sync.WaitGroup
+	var handled bool
+	var modelErr error
 	modelWG.Add(2)
 	go func() {
 		defer modelWG.Done()
-		_, _ = a.command(t.Context(), "/model fake/n")
+		handled, modelErr = a.command(t.Context(), "/model fake/n")
 	}()
 	go func() {
 		defer modelWG.Done()
 		a.modes.cycle(t.Context())
 	}()
 	modelWG.Wait()
+	if !handled || modelErr != nil {
+		t.Fatalf("/model = %v, %v", handled, modelErr)
+	}
+	if current, pending := a.modes.state(); current != harness.ModeAsk || pending != "" {
+		t.Fatalf("after model switch: mode=%s pending=%s", current, pending)
+	}
+	agent, launched := a.conversation.launched()
+	if h := a.conversation.snapshot(); h.Model != "n" || agent.ID() != "p-fake-n" || launched != harness.ModeAsk {
+		t.Fatalf("after model switch: model=%s agent=%s launched=%s", h.Model, agent.ID(), launched)
+	}
 }
 
 func TestCrossProviderSubagentModeRollback(t *testing.T) {
@@ -778,5 +794,141 @@ func TestWorkerCountsPublishInMembershipOrder(t *testing.T) {
 	<-newer
 	if !slices.Equal(counts, []int{1, 2, 1, 0}) {
 		t.Fatalf("published counts = %v", counts)
+	}
+}
+
+func TestCycleOverlappingShutdownLeavesNoAgentOpen(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	a.modes.current = harness.ModeAsk
+	opening, release, cycled := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	agent := &harnesstest.Agent{NativeID: "late", ModelName: "m"}
+	opens := 0
+	a.principal = func(ctx context.Context, _, _, _ string) (harness.Agent, error) {
+		opens++
+		if opens == 1 {
+			close(opening)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return agent, nil
+	}
+	go func() {
+		a.modes.cycle(t.Context())
+		close(cycled)
+	}()
+	<-opening
+	a.modes.close()
+	close(release)
+	<-cycled
+	if installed, _ := a.conversation.launched(); installed != nil || !agent.Closed {
+		t.Fatalf("after shutdown: installed=%v closed=%v", installed != nil, agent.Closed)
+	}
+	a.modes.cycle(t.Context())
+	if installed, _ := a.conversation.launched(); installed != nil || opens != 1 {
+		t.Fatalf("cycle after shutdown: installed=%v opens=%d", installed != nil, opens)
+	}
+}
+
+func TestStartingWorkerRelaunchesInWantedModeBeforeItsPrompt(t *testing.T) {
+	failed := errors.New("relaunch failed")
+	for _, tt := range []struct {
+		name     string
+		onOpen   func(a *app, launch int, cancel context.CancelFunc) error
+		launched []harness.Mode
+		prompted []harness.Mode
+		err      error
+		current  harness.Mode
+		pending  harness.Mode
+	}{
+		{
+			name:     "live change refused",
+			launched: []harness.Mode{harness.ModeYolo, harness.ModeAsk},
+			prompted: []harness.Mode{harness.ModeAsk},
+			current:  harness.ModeAsk,
+		},
+		{
+			name: "mode changes during the relaunch",
+			onOpen: func(a *app, launch int, _ context.CancelFunc) error {
+				if launch == 2 {
+					a.modes.cycle(t.Context())
+				}
+				return nil
+			},
+			launched: []harness.Mode{harness.ModeYolo, harness.ModeAsk, harness.ModeAuto},
+			prompted: []harness.Mode{harness.ModeAuto},
+			current:  harness.ModeAuto,
+		},
+		{
+			name: "relaunch fails",
+			onOpen: func(_ *app, launch int, _ context.CancelFunc) error {
+				if launch == 2 {
+					return failed
+				}
+				return nil
+			},
+			launched: []harness.Mode{harness.ModeYolo, harness.ModeAsk},
+			err:      failed,
+			current:  harness.ModeYolo,
+			pending:  harness.ModeAsk,
+		},
+		{
+			name: "cancelled during the relaunch",
+			onOpen: func(_ *app, launch int, cancel context.CancelFunc) error {
+				if launch == 2 {
+					cancel()
+				}
+				return nil
+			},
+			launched: []harness.Mode{harness.ModeYolo, harness.ModeAsk},
+			err:      context.Canceled,
+			current:  harness.ModeYolo,
+			pending:  harness.ModeAsk,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+			a.modes.current = harness.ModeYolo
+			turn, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			a.modes.turn = turn
+			var launched, prompted []harness.Mode
+			var agents []*harnesstest.Agent
+			a.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
+				launched = append(launched, options.Mode)
+				if len(launched) == 1 {
+					a.modes.cycle(t.Context())
+				}
+				if tt.onOpen != nil {
+					if err := tt.onOpen(a, len(launched), cancel); err != nil {
+						return nil, err
+					}
+				}
+				agent := &harnesstest.Agent{ModelName: model}
+				agent.OnTurn = func(context.Context, string) (string, error) {
+					if agent.Closed {
+						t.Error("prompt sent to a closed agent")
+					}
+					prompted = append(prompted, options.Mode)
+					return "done", nil
+				}
+				agents = append(agents, agent)
+				return agent, nil
+			}
+			_, _, err := a.worker(t.Context(), session.Job{ID: "j1", Harness: "fake", Model: "m", Access: session.AccessRead}, "task", nil)
+			if !errors.Is(err, tt.err) {
+				t.Fatalf("err = %v, want %v", err, tt.err)
+			}
+			if !slices.Equal(launched, tt.launched) || !slices.Equal(prompted, tt.prompted) {
+				t.Fatalf("launched = %v prompted = %v", launched, prompted)
+			}
+			if current, pending := a.modes.state(); current != tt.current || pending != tt.pending {
+				t.Fatalf("mode = %s pending = %s", current, pending)
+			}
+			if slices.ContainsFunc(agents, func(agent *harnesstest.Agent) bool { return !agent.Closed }) {
+				t.Fatal("worker agent left open")
+			}
+		})
 	}
 }

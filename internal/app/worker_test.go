@@ -29,7 +29,7 @@ func TestRetryPausedSubagentWithPlainHandoff(t *testing.T) {
 		tasks = append(tasks, task)
 		if len(tasks) == 1 {
 			if err := os.WriteFile("work.txt", []byte("half\n"), 0600); err != nil {
-				t.Fatal(err)
+				return "", err
 			}
 			return "partial", harness.ErrQuota
 		}

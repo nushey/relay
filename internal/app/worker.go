@@ -45,20 +45,30 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 	}
 	host := jobHost{a: a, jobID: job.ID, title: title, root: root, workDir: workDir, readOnly: readOnly}
 	options := harness.Options{Mode: mode, WorkDir: workDir, GrantRoot: root, ReadOnly: readOnly, Host: host}
-	release, err := a.opening(ctx, func(ctx context.Context) error {
-		agent, err := open(ctx, options, job.Harness, job.Model, job.Native)
-		if err == nil {
-			worker = agent
+	var err error
+	for {
+		release, err = a.opening(ctx, func(ctx context.Context) error {
+			agent, err := open(ctx, options, job.Harness, job.Model, job.Native)
+			if err == nil {
+				worker = agent
+			}
+			return err
+		})
+		if err != nil {
+			if harness.Quota(err) {
+				return "", "", session.ErrQuota
+			}
+			return "", "", err
 		}
-		return err
-	})
-	if err != nil {
-		if harness.Quota(err) {
-			return "", "", session.ErrQuota
+		if options.Mode, err = a.modes.adoptWorker(ctx, job.ID, worker); err != nil {
+			return "", "", err
 		}
-		return "", "", err
+		if options.Mode == "" {
+			break
+		}
+		closeAgent(worker, release)
+		worker, release = nil, nil
 	}
-	a.modes.adoptWorker(ctx, job.ID, worker)
 	if id := worker.ID(); id != job.Native {
 		if _, err = a.coord.Attach(job.ID, id); err == nil {
 			a.conversation.refresh(a.coord, job.ID)

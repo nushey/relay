@@ -34,7 +34,9 @@ func newApp(store *session.Store, ask func(tui.Prompt) string, ui tui.UI) *app {
 	a.prompter = prompter{ask: ask, ui: ui, turn: a.modes.turnCtx, cancelled: a.modes.cancelled, agent: a.activity.agent, deny: a.denyJob}
 	a.activity = activity{ui: ui, jobs: a.conversation.jobs}
 	a.conversation.load(session.History{})
+	closing, stopOpens := context.WithCancel(context.Background())
 	a.modes = modes{
+		closing: closing, stopOpens: stopOpens,
 		store: store, conversation: &a.conversation, openThread: a.openThread, reopen: a.reopen, saveSession: a.saveStarted,
 		status: a.updateStatus, system: a.system, fail: a.fail, showWorkers: a.activity.setWorkers,
 	}

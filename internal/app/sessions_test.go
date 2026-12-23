@@ -324,6 +324,7 @@ func TestResetKeepsPausedDelegationWhenSaveFails(t *testing.T) {
 			r.run(t, "go")
 			paused := r.job(t, "quota")
 			r.expectWorktrees(t, 1)
+			recorded := r.sessionWorktrees()
 			path := filepath.Join(filepath.Dir(r.store.WorktreesDir()), r.conversation.id()+".json")
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
@@ -335,7 +336,10 @@ func TestResetKeepsPausedDelegationWhenSaveFails(t *testing.T) {
 			if _, err := r.command(t.Context(), cmd); err == nil {
 				t.Fatalf("%s succeeded although the save failed", cmd)
 			}
-			r.expectWorktrees(t, 0)
+			r.expectWorktrees(t, 1)
+			if got := r.sessionWorktrees(); len(recorded) != 1 || !slices.Equal(got, recorded) {
+				t.Fatalf("recorded worktrees = %q, want %q", got, recorded)
+			}
 			if !r.coord.IsPaused() || r.job(t, "quota").ID != paused.ID {
 				t.Fatalf("paused delegation lost: %+v", r.coord.Snapshot())
 			}

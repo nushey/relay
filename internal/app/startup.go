@@ -57,7 +57,7 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 	defer stop()
 	a.options = harness.Options{Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, GrantRoot: projectRoot(ctx), Host: orchestratorHost{a}}
 	a.openSession(ctx)
-	defer a.conversation.close()
+	defer a.modes.close()
 	a.updateStatus()
 	a.publishSkills()
 	a.system(help)
