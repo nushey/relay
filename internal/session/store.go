@@ -227,22 +227,3 @@ func listDir(dir string) (list []History, skipped []string, err error) {
 	slices.SortFunc(list, func(a, b History) int { return b.Updated.Compare(a.Updated) })
 	return list, skipped, nil
 }
-
-func (c *Coordinator) Restore(h *History) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.Principal, c.Handoff = h.Principal, h.Handoff
-	c.PausedJobs, c.Batch = slices.Clone(h.PausedJobs), slices.Clone(h.Batch)
-	if len(c.PausedJobs) == 0 && h.Paused != nil {
-		c.PausedJobs = []Pause{*h.Paused}
-	}
-	if len(c.Batch) == 0 {
-		for _, pause := range c.PausedJobs {
-			c.Batch = append(c.Batch, pause.Job)
-		}
-	}
-	c.syncPaused()
-	for _, j := range h.Jobs {
-		c.jobs[j.ID] = j
-	}
-}

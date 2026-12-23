@@ -351,3 +351,10 @@ func section(b *strings.Builder, title, value string) {
 		fmt.Fprintln(b)
 	}
 }
+
+func splitNUL(out string) []string {
+	if out == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+}
