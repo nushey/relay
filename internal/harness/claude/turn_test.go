@@ -87,3 +87,20 @@ func TestClaudeCancelReleasesBlockedPrompt(t *testing.T) {
 		return err
 	})
 }
+
+func TestClaudeMalformedControlRequestEndsTheTurn(t *testing.T) {
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	for scenario, want := range map[string]string{
+		"bad-request":       "cannot unmarshal number",
+		"bad-request-eof":   "cannot unmarshal number",
+		"no-request-id":     "without an identifier",
+		"no-request-id-eof": "without an identifier",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			_, _, _, err := runTestTurn(t.Context(), fakeClaude(t, scenario), nil, "", "work", harness.Options{Host: harnesstest.Host{}}, "")
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("turn error = %v, want %q", err, want)
+			}
+		})
+	}
+}

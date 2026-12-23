@@ -159,6 +159,16 @@ func TestClaudeProcess(t *testing.T) {
 		fmt.Printf(`{"type":"result","subtype":"success","result":%q,"session_id":%q}`+"\n", strings.Join(seenModes, ","), session)
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
+	case "bad-request", "bad-request-eof", "no-request-id", "no-request-id-eof":
+		id, subtype := "bad-1", "1"
+		if strings.HasPrefix(scenario, "no-request-id") {
+			id, subtype = "", `"can_use_tool"`
+		}
+		fmt.Printf(`{"type":"control_request","request_id":%q,"request":{"subtype":%s,"tool_name":"Edit","input":{"content":%q}}}`+"\n", id, subtype, strings.Repeat("a", 8<<20))
+		if !strings.HasSuffix(scenario, "-eof") {
+			fmt.Println(`{"type":"result","subtype":"success","result":"finished"}`)
+		}
+		os.Exit(0)
 	case "exit-during-approval":
 		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":"default"}`+"\n", session)
 		fmt.Println(`{"type":"control_request","request_id":"stale-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}`)

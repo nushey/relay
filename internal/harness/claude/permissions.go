@@ -24,25 +24,35 @@ func readOnlyTools(server string) []string {
 	}
 }
 
-func answerRequest(in *json.Encoder, event frame, options harness.Options, server string) error {
-	return answerRequestWith(in.Encode, event, options, server)
+type controlRequest struct {
+	Subtype  string          `json:"subtype"`
+	ToolName string          `json:"tool_name"`
+	Input    json.RawMessage `json:"input"`
+	Server   string          `json:"mcp_server_name"`
+	Message  string          `json:"message"`
 }
 
-func answerRequestWith(encode func(any) error, event frame, options harness.Options, server string) error {
-	var request struct {
-		Subtype  string          `json:"subtype"`
-		ToolName string          `json:"tool_name"`
-		Input    json.RawMessage `json:"input"`
-		Server   string          `json:"mcp_server_name"`
-		Message  string          `json:"message"`
-	}
+func decodeRequest(event frame) (controlRequest, error) {
+	var request controlRequest
 	if err := json.Unmarshal(event.Request, &request); err != nil {
-		return err
+		return request, err
 	}
 	if event.RequestID == "" {
-		return errors.New("Claude Code sent a permission request without an identifier")
+		return request, errors.New("Claude Code sent a permission request without an identifier")
 	}
-	response := map[string]any{"request_id": event.RequestID, "subtype": "success"}
+	return request, nil
+}
+
+func answerRequest(in *json.Encoder, event frame, options harness.Options, server string) error {
+	request, err := decodeRequest(event)
+	if err != nil {
+		return err
+	}
+	return answerDecodedRequest(in.Encode, event.RequestID, request, options, server)
+}
+
+func answerDecodedRequest(encode func(any) error, id string, request controlRequest, options harness.Options, server string) error {
+	response := map[string]any{"request_id": id, "subtype": "success"}
 	switch {
 	case request.Subtype == "elicitation":
 		options.Notify(options.Redact(fmt.Sprintf("Claude Code MCP server %s requested input that Relay cannot collect: %s", request.Server, request.Message)))

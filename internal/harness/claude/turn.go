@@ -130,8 +130,12 @@ func runTurn(ctx context.Context, command launcher, args []string, expected, tas
 			}
 			switch event.Type {
 			case "control_request":
+				request, err := decodeRequest(event)
+				if err != nil {
+					return err
+				}
 				go func() {
-					if err := answerRequestWith(active.write, event, options, server); err != nil && !errors.Is(err, harness.ErrLiveModeUnsupported) {
+					if err := answerDecodedRequest(active.write, event.RequestID, request, options, server); err != nil && !errors.Is(err, harness.ErrLiveModeUnsupported) {
 						abort(err)
 					}
 				}()
