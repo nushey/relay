@@ -1,0 +1,301 @@
+package claude
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/testkit"
+)
+
+func TestSurvivingChild(t *testing.T) { testkit.SurvivingChild() }
+
+func fakeClaude(t *testing.T, scenario string) launcher {
+	for _, key := range []string{
+		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+	} {
+		t.Setenv(key, "")
+	}
+	return func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestClaudeProcess$", "--", scenario}, args...)...)
+	}
+}
+
+func TestClaudeProcess(t *testing.T) {
+	if len(os.Args) < 5 || os.Args[2] != "--" {
+		return
+	}
+	scenario := os.Args[3]
+	args := os.Args[4:]
+	if reflect.DeepEqual(args, []string{"auth", "status"}) {
+		if scenario == "api-key" {
+			fmt.Println(`{"loggedIn":true,"authMethod":"api_key"}`)
+		} else {
+			fmt.Println(`{"loggedIn":true,"authMethod":"claude.ai"}`)
+		}
+		os.Exit(0)
+	}
+	switch scenario {
+	case "models", "usage", "usage-unavailable", "usage-error":
+		if !strings.Contains(strings.Join(args, " "), "--no-session-persistence") {
+			os.Exit(11)
+		}
+	case "allow", "deny", "early-exit", "failed-exit", "quota", "quota-then-error":
+		want := []string{
+			"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
+			"--permission-prompt-tool=stdio", "--allow-dangerously-skip-permissions", "--model=detected-provider-model",
+		}
+		if len(args) != len(want)+1 || !reflect.DeepEqual(args[:len(want)], want) || !strings.HasPrefix(args[len(want)], "--session-id=") {
+			os.Exit(12)
+		}
+	}
+	decoder := json.NewDecoder(os.Stdin)
+	var request frame
+	if decoder.Decode(&request) != nil {
+		os.Exit(13)
+	}
+	if request.Type == "control_request" {
+		if request.RequestID != "relay-init" {
+			os.Exit(14)
+		}
+		if slices.Contains(args, "--resume=missing-id") {
+			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: missing-id"],"startup_failure_reason":"resume_target_not_found"}`)
+			os.Exit(1)
+		}
+		if scenario == "usage" || scenario == "usage-unavailable" || scenario == "usage-error" {
+			fmt.Println(`{"type":"system","subtype":"hook_started","hook_name":"pre"}`)
+			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[]}}}`)
+			var usageReq frame
+			if decoder.Decode(&usageReq) != nil || usageReq.Type != "control_request" || usageReq.RequestID != "relay-usage" || !strings.Contains(string(usageReq.Request), `"get_usage"`) {
+				os.Exit(16)
+			}
+			fmt.Println(`{"type":"system","subtype":"init","session_id":"ephemeral"}`)
+			switch scenario {
+			case "usage-unavailable":
+				fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-usage","response":{"subscription_type":"pro","rate_limits_available":false}}}`)
+			case "usage-error":
+				fmt.Println(`{"type":"control_response","response":{"subtype":"error","request_id":"relay-usage","error":"get_usage unsupported"}}`)
+			default:
+				fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-usage","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":20,"utilization_precise":21.5,"resets_at":"2026-12-22T20:00:00Z"},"seven_day":{"utilization":64,"resets_at":"2026-12-28T00:00:00Z"},"seven_day_opus":{"utilization":12.5,"resets_at":"2026-12-28T00:00:00Z"},"seven_day_sonnet":null}}}}`)
+			}
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(0)
+		}
+		if scenario == "models-skills" {
+			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model"},{"value":"detected-provider-model"}],"commands":[{"name":"builtin-cmd","description":"skip me","builtin":true},{"name":"deploy","description":"fallback desc","menuDescription":"Deploy\n  app","builtin":false},{"name":"review","description":"Code review","builtin":false},{"name":"deploy","description":"dup desc","builtin":false},{"name":"","description":"empty","builtin":false}]}}}`)
+		} else {
+			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model"},{"value":"detected-provider-model"}]}}}`)
+		}
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
+	if request.Type != "user" {
+		os.Exit(15)
+	}
+	var session string
+	for _, arg := range args {
+		if id, ok := strings.CutPrefix(arg, "--session-id="); ok {
+			session = id
+		}
+		if id, ok := strings.CutPrefix(arg, "--resume="); ok {
+			session = id
+		}
+	}
+	switch scenario {
+	case "hang":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q}`+"\n", session)
+		testkit.HangWithChild()
+	case "different-session":
+		fmt.Println(`{"type":"system","subtype":"init","session_id":"other-thread"}`)
+		fmt.Println(`{"type":"control_request","request_id":"unexpected","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{}}}`)
+		fmt.Println(`{"type":"result","subtype":"success","session_id":"original-thread","result":"finished"}`)
+		os.Exit(0)
+	case "live-mode":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":%q}`+"\n", session, os.Getenv("RELAY_TEST_MODE"))
+		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model","content":[{"type":"tool_use","id":"m1","name":"Bash","input":{"command":"echo test-secret"}}]}}`)
+		var seenModes []string
+		for range 3 {
+			var req struct {
+				Type      string `json:"type"`
+				RequestID string `json:"request_id"`
+				Request   struct {
+					Subtype string `json:"subtype"`
+					Mode    string `json:"mode"`
+				} `json:"request"`
+			}
+			if decoder.Decode(&req) != nil || req.Type != "control_request" || req.Request.Subtype != "set_permission_mode" {
+				os.Exit(30)
+			}
+			seenModes = append(seenModes, req.Request.Mode)
+			fmt.Printf(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"mode":%q}}}`+"\n", req.RequestID, req.Request.Mode)
+		}
+		fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"m1","content":"ok"}]}}`)
+		fmt.Printf(`{"type":"result","subtype":"success","result":%q,"session_id":%q}`+"\n", strings.Join(seenModes, ","), session)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	case "blocked-permission":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":"default"}`+"\n", session)
+		fmt.Println(`{"type":"control_request","request_id":"bash-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}`)
+		var req struct {
+			Type      string `json:"type"`
+			RequestID string `json:"request_id"`
+		}
+		if decoder.Decode(&req) != nil || req.Type != "control_request" {
+			os.Exit(32)
+		}
+		fmt.Printf(`{"type":"control_response","response":{"subtype":"success","request_id":%q}}`+"\n", req.RequestID)
+		if decoder.Decode(&req) != nil || req.Type != "control_response" {
+			os.Exit(33)
+		}
+		fmt.Printf(`{"type":"result","subtype":"success","result":"finished","session_id":%q}`+"\n", session)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	case "live-mode-reject":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":"default"}`+"\n", session)
+		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model","content":[{"type":"tool_use","id":"r1","name":"Bash","input":{"command":"ls"}}]}}`)
+		var req struct {
+			RequestID string `json:"request_id"`
+		}
+		if decoder.Decode(&req) != nil {
+			os.Exit(31)
+		}
+		fmt.Printf(`{"type":"control_response","response":{"subtype":"error","request_id":%q,"error":"permission mode forbidden"}}`+"\n", req.RequestID)
+		fmt.Printf(`{"type":"result","subtype":"success","result":"finished","session_id":%q}`+"\n", session)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	case "orchestrator", "failed-turn", "failed-secret-result", "failed-secret-subtype":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"model":"configured-only","permissionMode":%q}`+"\n", session, os.Getenv("RELAY_TEST_MODE"))
+		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model"}}`)
+		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test\n./... test-secret"}}]}}`)
+		fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`)
+		switch scenario {
+		case "failed-turn":
+			fmt.Printf(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"provider diagnostic","session_id":%q}`+"\n", session)
+		case "failed-secret-result":
+			fmt.Printf(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"bad test-secret","session_id":%q}`+"\n", session)
+		case "failed-secret-subtype":
+			fmt.Printf(`{"type":"result","subtype":"err_test-secret","is_error":true,"session_id":%q}`+"\n", session)
+		default:
+			fmt.Printf(`{"type":"result","subtype":"success","result":"finished","session_id":%q}`+"\n", session)
+		}
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	case "question", "question-cancel", "question-secret":
+		questionProcess(decoder, scenario)
+		os.Exit(0)
+	}
+	if scenario == "early-exit" {
+		os.Exit(0)
+	}
+	if scenario == "quota" || scenario == "quota-then-error" {
+		fmt.Println(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}`)
+		if scenario == "quota-then-error" {
+			fmt.Println(`{"type":"assistant","error":"server_error","message":{"model":"observed-provider-model"}}`)
+		}
+		fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true}`)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
+	fmt.Println(`{"type":"control_request","request_id":"edit-1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"file.txt"}}}`)
+	var reply struct {
+		Type     string `json:"type"`
+		Response struct {
+			ID       string `json:"request_id"`
+			Response struct {
+				Behavior string            `json:"behavior"`
+				Input    map[string]string `json:"updatedInput"`
+			} `json:"response"`
+		} `json:"response"`
+	}
+	if decoder.Decode(&reply) != nil || reply.Type != "control_response" || reply.Response.ID != "edit-1" {
+		os.Exit(16)
+	}
+	if scenario == "allow" {
+		if reply.Response.Response.Behavior != "allow" || reply.Response.Response.Input["file_path"] != "file.txt" {
+			os.Exit(17)
+		}
+	} else if reply.Response.Response.Behavior != "deny" {
+		os.Exit(18)
+	}
+	fmt.Println(`{"type":"system","subtype":"init","model":"configured-only"}`)
+	fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model"}}`)
+	fmt.Println(`{"type":"assistant","parent_tool_use_id":"child-use","message":{"model":"child-model"}}`)
+	fmt.Println(`{"type":"result","subtype":"success","result":"finished"}`)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	if scenario == "failed-exit" {
+		fmt.Fprint(os.Stderr, strings.Repeat("old ", 1000)+"key bridge-secret\nlast diagnostic")
+		os.Exit(19)
+	}
+	os.Exit(0)
+}
+
+func questionProcess(decoder *json.Decoder, scenario string) {
+	questions := `[{"question":"Which scope?","header":"Scope","options":[{"label":"Narrow","description":"One file"},{"label":"Wide","description":"All files"}],"multiSelect":false},` +
+		`{"question":"Which checks?","header":"Checks","options":[{"label":"Tests","description":"Run tests"},{"label":"Lint","description":"Run lint"}],"multiSelect":true}]`
+	if scenario == "question-secret" {
+		questions = `[{"question":"Token test-secret?","header":"Hdr test-secret","options":[{"label":"Ok","description":"Use it"}],"multiSelect":false}]`
+	}
+	fmt.Println(`{"type":"control_request","request_id":"ask-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"use-1","input":{"questions":` + questions + `,"metadata":{"source":"skill"}}}}`)
+	var reply struct {
+		Type     string `json:"type"`
+		Response struct {
+			ID       string `json:"request_id"`
+			Subtype  string `json:"subtype"`
+			Response struct {
+				Behavior string `json:"behavior"`
+				Message  string `json:"message"`
+				Action   string `json:"action"`
+				Input    struct {
+					Questions json.RawMessage   `json:"questions"`
+					Answers   map[string]string `json:"answers"`
+					Metadata  map[string]string `json:"metadata"`
+				} `json:"updatedInput"`
+			} `json:"response"`
+		} `json:"response"`
+	}
+	if decoder.Decode(&reply) != nil || reply.Type != "control_response" || reply.Response.ID != "ask-1" {
+		os.Exit(20)
+	}
+	answer := reply.Response.Response
+	if scenario == "question-cancel" {
+		if answer.Behavior != "deny" || answer.Message == "" {
+			os.Exit(21)
+		}
+	} else if scenario == "question-secret" {
+		if answer.Behavior != "allow" || !reflect.DeepEqual(answer.Input.Answers, map[string]string{"Token test-secret?": "Ok"}) {
+			os.Exit(22)
+		}
+	} else if answer.Behavior != "allow" || string(answer.Input.Questions) != questions || answer.Input.Metadata["source"] != "skill" ||
+		!reflect.DeepEqual(answer.Input.Answers, map[string]string{"Which scope?": "Narrow", "Which checks?": "Tests, Lint"}) {
+		os.Exit(22)
+	}
+	fmt.Println(`{"type":"control_cancel_request","request_id":"withdrawn"}`)
+	fmt.Println(`{"type":"control_request","request_id":"edit-1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"file.txt"}}}`)
+	if decoder.Decode(&reply) != nil || reply.Response.ID != "edit-1" || reply.Response.Response.Behavior != "deny" {
+		os.Exit(23)
+	}
+	elicitMsg := "Sign in"
+	if scenario == "question-secret" {
+		elicitMsg = "Sign in test-secret"
+	}
+	fmt.Printf(`{"type":"control_request","request_id":"elicit-1","request":{"subtype":"elicitation","mcp_server_name":"docs","message":%q,"mode":"form","requested_schema":{"type":"object"}}}`+"\n", elicitMsg)
+	if decoder.Decode(&reply) != nil || reply.Response.ID != "elicit-1" || reply.Response.Subtype != "success" || reply.Response.Response.Action != "cancel" {
+		os.Exit(24)
+	}
+	fmt.Println(`{"type":"system","subtype":"init","session_id":"question-id"}`)
+	fmt.Println(`{"type":"result","subtype":"success","result":"finished","session_id":"question-id"}`)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+func runTestTurn(ctx context.Context, command launcher, args []string, expected, task string, options harness.Options, server string) (string, string, string, error) {
+	return runTurn(ctx, command, args, expected, task, options, server, func(*activeTurn) {})
+}
