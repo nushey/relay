@@ -13,10 +13,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/testkit"
 	"github.com/nushey/relay/internal/tui"
@@ -89,29 +91,13 @@ func TestLoadModeCorruptWarnsAndFallsBackToAsk(t *testing.T) {
 	}
 }
 
-type fakeAgent struct {
-	id, model string
-	dead      bool
-	turn      func(string) (string, error)
-	started   func()
-}
-
-func (f *fakeAgent) Turn(ctx context.Context, input string) (string, error) {
-	if f.started != nil {
-		f.started()
+func blockedTurn(started func()) func(context.Context, string) (string, error) {
+	return func(ctx context.Context, _ string) (string, error) {
+		started()
 		<-ctx.Done()
 		return "", ctx.Err()
 	}
-	return f.turn(input)
 }
-func (f *fakeAgent) SetMode(context.Context, harness.Mode) error {
-	return harness.ErrLiveModeUnsupported
-}
-func (f *fakeAgent) Skills() []harness.Skill { return nil }
-func (f *fakeAgent) Model() string           { return f.model }
-func (f *fakeAgent) ID() string              { return f.id }
-func (f *fakeAgent) Alive() bool             { return !f.dead }
-func (f *fakeAgent) Close()                  { f.dead = true }
 
 func captureUI(out *strings.Builder) tui.UI {
 	return tui.UI{Emit: func(e tui.Entry) {
@@ -133,13 +119,13 @@ func fakeApp(t *testing.T, store *session.Store, history session.History, princi
 	a.history.Harness, a.history.Model = "fake", "m"
 	a.coord = session.New(map[string][]string{"fake": {"m", "n"}, "alt": {"x"}})
 	a.coord.Restore(&a.history)
-	a.agent = &fakeAgent{id: "principal", model: "m", turn: func(input string) (string, error) { return principal(a, input) }}
+	a.agent = &harnesstest.Agent{NativeID: "principal", ModelName: "m", OnTurn: func(_ context.Context, input string) (string, error) { return principal(a, input) }}
 	a.subagent = func(_ context.Context, _ harness.Options, name, model, resume string) (harness.Agent, error) {
 		id := resume
 		if id == "" {
 			id = "native-9"
 		}
-		return &fakeAgent{id: id, model: "m", turn: func(task string) (string, error) { return sub(resume, task) }}, nil
+		return &harnesstest.Agent{NativeID: id, ModelName: "m", OnTurn: func(_ context.Context, task string) (string, error) { return sub(resume, task) }}, nil
 	}
 	return a
 }
@@ -447,14 +433,14 @@ func TestNewAndClearResetSession(t *testing.T) {
 			var opened []string
 			a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
 				opened = append(opened, name+"/"+model+":"+resume)
-				return &fakeAgent{id: "fresh-thread", model: model}, nil
+				return &harnesstest.Agent{NativeID: "fresh-thread", ModelName: model}, nil
 			}
 
 			handled, err := a.command(t.Context(), cmd)
 			if !handled || err != nil {
 				t.Fatalf("%s = %v, %v", cmd, handled, err)
 			}
-			if !oldAgent.(*fakeAgent).dead {
+			if !oldAgent.(*harnesstest.Agent).Closed {
 				t.Fatal("previous agent was not closed")
 			}
 			if cleared != 1 || len(lastJobs) != 0 {
@@ -558,7 +544,7 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
 		t.Fatalf("cancel /resume = %v, %v", handled, err)
 	}
-	if prompts[0].Kind != tui.Select || a.history.ID != s2.ID || oldAgent.(*fakeAgent).dead || cleared != 0 {
+	if prompts[0].Kind != tui.Select || a.history.ID != s2.ID || oldAgent.(*harnesstest.Agent).Closed || cleared != 0 {
 		t.Fatalf("cancel altered state: prompts=%+v history=%s cleared=%d", prompts, a.history.ID, cleared)
 	}
 	activeFound := slices.ContainsFunc(prompts[0].Options, func(o tui.SelectOption) bool { return o.Value == s2.ID && o.Active })
@@ -571,8 +557,8 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	if handled, err := a.command(t.Context(), "/resume"); !handled || err == nil || !strings.Contains(err.Error(), "invalid session") {
 		t.Fatalf("invalid /resume = %v, %v", handled, err)
 	}
-	if a.history.ID != s2.ID || oldAgent.(*fakeAgent).dead || cleared != 0 {
-		t.Fatalf("invalid /resume altered state: history=%s dead=%v cleared=%d", a.history.ID, oldAgent.(*fakeAgent).dead, cleared)
+	if a.history.ID != s2.ID || oldAgent.(*harnesstest.Agent).Closed || cleared != 0 {
+		t.Fatalf("invalid /resume altered state: history=%s dead=%v cleared=%d", a.history.ID, oldAgent.(*harnesstest.Agent).Closed, cleared)
 	}
 
 	output.Reset()
@@ -580,22 +566,22 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
 		t.Fatalf("active /resume = %v, %v", handled, err)
 	}
-	if !strings.Contains(output.String(), "Session is already active.") || oldAgent.(*fakeAgent).dead || cleared != 0 {
-		t.Fatalf("active /resume tore down thread: out=%q dead=%v cleared=%d", output.String(), oldAgent.(*fakeAgent).dead, cleared)
+	if !strings.Contains(output.String(), "Session is already active.") || oldAgent.(*harnesstest.Agent).Closed || cleared != 0 {
+		t.Fatalf("active /resume tore down thread: out=%q dead=%v cleared=%d", output.String(), oldAgent.(*harnesstest.Agent).Closed, cleared)
 	}
 
 	var opened []string
 	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
 		opened = append(opened, name+"/"+model+":"+resume)
-		return &fakeAgent{id: resume, model: model}, nil
+		return &harnesstest.Agent{NativeID: resume, ModelName: model}, nil
 	}
 	output.Reset()
 	reply = s1.ID
 	if handled, err := a.command(t.Context(), "/resume"); !handled || err != nil {
 		t.Fatalf("switch /resume = %v, %v", handled, err)
 	}
-	if !oldAgent.(*fakeAgent).dead || cleared != 1 || a.grants != nil || a.jobActivity != nil {
-		t.Fatalf("switch did not clean up: dead=%v cleared=%d grants=%v activity=%v", oldAgent.(*fakeAgent).dead, cleared, a.grants, a.jobActivity)
+	if !oldAgent.(*harnesstest.Agent).Closed || cleared != 1 || a.grants != nil || a.jobActivity != nil {
+		t.Fatalf("switch did not clean up: dead=%v cleared=%d grants=%v activity=%v", oldAgent.(*harnesstest.Agent).Closed, cleared, a.grants, a.jobActivity)
 	}
 	if !slices.Equal(opened, []string{"fake/m:native-1"}) {
 		t.Fatalf("opened = %v, want [fake/m:native-1]", opened)
@@ -752,7 +738,7 @@ func TestRetryPausedSubagentWithPlainHandoff(t *testing.T) {
 }
 
 type recorder struct {
-	agents []*fakeAgent
+	agents []*harnesstest.Agent
 	inputs map[string][]string
 	model  string
 	fail   bool
@@ -763,10 +749,10 @@ func (r *recorder) open(_ context.Context, name, model, resume string) (harness.
 		return nil, errors.New("cannot start")
 	}
 	id := fmt.Sprintf("thread-%d", len(r.agents)+1)
-	agent := &fakeAgent{id: id, model: r.model}
-	agent.turn = func(input string) (string, error) {
+	agent := &harnesstest.Agent{NativeID: id, ModelName: r.model}
+	agent.OnTurn = func(_ context.Context, input string) (string, error) {
 		r.inputs[id] = append(r.inputs[id], input)
-		agent.model = "observed-" + name
+		agent.ModelName = "observed-" + name
 		return "reply from " + id, nil
 	}
 	r.agents = append(r.agents, agent)
@@ -943,7 +929,7 @@ func TestStructuredStatusAndModelsCallback(t *testing.T) {
 func TestTurnErrorReturnsToChatAndReopensNativeThread(t *testing.T) {
 	store := tempStore(t, false)
 	a := fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
-		a.agent.(*fakeAgent).dead = true
+		a.agent.(*harnesstest.Agent).Closed = true
 		return "", errors.New("connection reset")
 	}, nil)
 	var output strings.Builder
@@ -955,7 +941,7 @@ func TestTurnErrorReturnsToChatAndReopensNativeThread(t *testing.T) {
 		if fail {
 			return nil, harness.ErrSessionNotFound
 		}
-		return &fakeAgent{id: resume, model: "m", turn: func(string) (string, error) { return "recovered", nil }}, nil
+		return &harnesstest.Agent{NativeID: resume, ModelName: "m", OnTurn: func(context.Context, string) (string, error) { return "recovered", nil }}, nil
 	}
 	if err := a.chat(t.Context(), "first"); err != nil {
 		t.Fatal(err)
@@ -990,11 +976,11 @@ func TestDeadThreadWithoutTurnsIsReplaced(t *testing.T) {
 	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
 		t.Fatal(err)
 	}
-	r.agents[0].dead = true
+	r.agents[0].Closed = true
 	if err := a.chat(t.Context(), "hello"); err != nil {
 		t.Fatal(err)
 	}
-	r.agents[1].dead = true
+	r.agents[1].Closed = true
 	if err := a.chat(t.Context(), "again"); err != nil {
 		t.Fatal(err)
 	}
@@ -1034,18 +1020,20 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	var work tui.Work
 	var agents []string
 	a.ui = tui.UI{Work: func(w tui.Work) { work, agents = w, append(agents, w.Agent) }}
-	a.agent.(*fakeAgent).started = func() { work.Cancel() }
+	agent := a.agent.(*harnesstest.Agent)
+	turn := agent.OnTurn
+	agent.OnTurn = blockedTurn(func() { work.Cancel() })
 	if err := a.chat(t.Context(), "first"); err != nil || count(a.history.Entries, turnCancelled) != 1 {
 		t.Fatal(err, a.history.Entries)
 	}
-	a.agent.(*fakeAgent).started = nil
+	agent.OnTurn = turn
 	if err := a.chat(t.Context(), "second"); err != nil || count(a.history.Entries, "continued") != 1 {
 		t.Fatal(err, a.history.Entries)
 	}
 
 	delegate = true
 	a.subagent = func(_ context.Context, _ harness.Options, _, _, _ string) (harness.Agent, error) {
-		return &fakeAgent{id: "worker", started: func() { work.Cancel() }}, nil
+		return &harnesstest.Agent{NativeID: "worker", OnTurn: blockedTurn(func() { work.Cancel() })}, nil
 	}
 	if err := a.chat(t.Context(), "delegate"); err != nil {
 		t.Fatal(err)
@@ -1065,7 +1053,7 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	a.subagent = func(ctx context.Context, _ harness.Options, _, _, _ string) (harness.Agent, error) {
 		work.Cancel()
 		<-ctx.Done()
-		return (*fakeAgent)(nil), ctx.Err()
+		return (*harnesstest.Agent)(nil), ctx.Err()
 	}
 	if err := a.chat(t.Context(), "cancel while opening"); err != nil || a.history.Jobs[1].State != session.StateCancelled {
 		t.Fatal(err, a.history.Jobs)
@@ -1122,7 +1110,7 @@ func TestSessionGrantsAndDenials(t *testing.T) {
 
 	reply = "n"
 	a.subagent = func(_ context.Context, options harness.Options, _, _, _ string) (harness.Agent, error) {
-		return &fakeAgent{id: "worker", model: "m", turn: func(string) (string, error) {
+		return &harnesstest.Agent{NativeID: "worker", ModelName: "m", OnTurn: func(context.Context, string) (string, error) {
 			options.Host.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
 			return "done", nil
 		}}, nil
@@ -1157,7 +1145,7 @@ func TestModeReopensThreadAndPersists(t *testing.T) {
 		if id == "" {
 			id = fmt.Sprintf("thread-%d", len(opened))
 		}
-		return &fakeAgent{id: id, model: "m", turn: func(string) (string, error) { return "reply", nil }}, nil
+		return &harnesstest.Agent{NativeID: id, ModelName: "m", OnTurn: func(context.Context, string) (string, error) { return "reply", nil }}, nil
 	}
 	var status tui.Status
 	a.ui = tui.UI{Status: func(s tui.Status) { status = s }}
@@ -1216,7 +1204,7 @@ func TestModeAfterCancelledFirstTurnStartsNewThread(t *testing.T) {
 		if resume != "" {
 			return nil, harness.ErrSessionNotFound
 		}
-		return &fakeAgent{id: "native", model: model, turn: func(string) (string, error) {
+		return &harnesstest.Agent{NativeID: "native", ModelName: model, OnTurn: func(context.Context, string) (string, error) {
 			work.Cancel()
 			return "", context.Canceled
 		}}, nil
@@ -1361,15 +1349,6 @@ func TestCommandHintsMatchAndAreSorted(t *testing.T) {
 	}
 }
 
-type modeSetterAgent struct {
-	fakeAgent
-	setMode func(context.Context, harness.Mode) error
-}
-
-func (m *modeSetterAgent) SetMode(ctx context.Context, mode harness.Mode) error {
-	return m.setMode(ctx, mode)
-}
-
 func TestCycleModeIdleAndPersists(t *testing.T) {
 	store := tempStore(t, false)
 	a := fakeApp(t, store, session.History{}, nil, nil)
@@ -1381,7 +1360,7 @@ func TestCycleModeIdleAndPersists(t *testing.T) {
 		if a.options.Mode == reject {
 			return nil, harness.ErrModeRejected
 		}
-		return &fakeAgent{id: "t1", model: model}, nil
+		return &harnesstest.Agent{NativeID: "t1", ModelName: model}, nil
 	}
 	var output strings.Builder
 	var status tui.Status
@@ -1431,9 +1410,9 @@ func TestCycleModeLiveAndRejectionMidTurn(t *testing.T) {
 		Status: func(s tui.Status) { status = s },
 	}
 	var setErr error
-	a.agent = &modeSetterAgent{
-		fakeAgent: fakeAgent{id: "p1", model: "m"},
-		setMode:   func(context.Context, harness.Mode) error { return setErr },
+	a.agent = &harnesstest.Agent{
+		NativeID: "p1", ModelName: "m",
+		OnSetMode: func(context.Context, harness.Mode) error { return setErr },
 	}
 	a.agentMode = harness.ModeAsk
 	a.inTurn = true
@@ -1475,7 +1454,7 @@ func TestCycleModePendingAndAutoApply(t *testing.T) {
 	a.options.Mode = harness.ModeAsk
 	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
 		openedPrincipal = append(openedPrincipal, a.options.Mode)
-		return &fakeAgent{id: "p1", model: model, turn: func(string) (string, error) {
+		return &harnesstest.Agent{NativeID: "p1", ModelName: model, OnTurn: func(context.Context, string) (string, error) {
 			a.cycleMode(t.Context())
 			return "ok", nil
 		}}, nil
@@ -1528,7 +1507,7 @@ func TestCycleModePendingAndAutoApply(t *testing.T) {
 	a.inTurn = false
 	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
 		openedPrincipal = append(openedPrincipal, a.options.Mode)
-		return &fakeAgent{id: "p2", model: model, turn: func(input string) (string, error) {
+		return &harnesstest.Agent{NativeID: "p2", ModelName: model, OnTurn: func(_ context.Context, input string) (string, error) {
 			if strings.HasPrefix(input, "Relay delegation ") {
 				return "reported", nil
 			}
@@ -1538,7 +1517,7 @@ func TestCycleModePendingAndAutoApply(t *testing.T) {
 	}
 	a.subagent = func(_ context.Context, _ harness.Options, _, _, _ string) (harness.Agent, error) {
 		workerModes = append(workerModes, a.options.Mode)
-		return &fakeAgent{id: "w1", model: "m", turn: func(string) (string, error) { return "worked", nil }}, nil
+		return &harnesstest.Agent{NativeID: "w1", ModelName: "m", OnTurn: func(context.Context, string) (string, error) { return "worked", nil }}, nil
 	}
 	a.history.Jobs = nil
 	a.coord.Restore(&session.History{Jobs: []session.Job{{ID: "j1", Harness: "fake", Model: "m", State: session.StateRunning}}})
@@ -1579,7 +1558,7 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 		},
 	}
 	a.subagent = func(_ context.Context, options harness.Options, _, _, _ string) (harness.Agent, error) {
-		return &fakeAgent{id: "w1", model: "m", turn: func(string) (string, error) {
+		return &harnesstest.Agent{NativeID: "w1", ModelName: "m", OnTurn: func(context.Context, string) (string, error) {
 			options.Host.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: false})
 			options.Host.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: true})
 			options.Host.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
@@ -1624,13 +1603,6 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 	}
 }
 
-type skillsAgent struct {
-	fakeAgent
-	skills []harness.Skill
-}
-
-func (s *skillsAgent) Skills() []harness.Skill { return s.skills }
-
 func TestSkillCommandListingFilteringAndPassthrough(t *testing.T) {
 	store := tempStore(t, false)
 	a := fakeApp(t, store, session.History{}, nil, nil)
@@ -1648,12 +1620,11 @@ func TestSkillCommandListingFilteringAndPassthrough(t *testing.T) {
 	}
 	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
 		if name == "alt" {
-			return &skillsAgent{
-				fakeAgent: fakeAgent{id: "alt-1", model: model},
-				skills:    []harness.Skill{{Name: "plan", Description: "Outline steps"}},
-			}, nil
+			return &harnesstest.Agent{NativeID: "alt-1", ModelName: model, OnSkills: func() []harness.Skill {
+				return []harness.Skill{{Name: "plan", Description: "Outline steps"}}
+			}}, nil
 		}
-		return &fakeAgent{id: "fake-1", model: model}, nil
+		return &harnesstest.Agent{NativeID: "fake-1", ModelName: model}, nil
 	}
 
 	if handled, err := a.command(t.Context(), "/skill"); !handled || err != nil {
@@ -1700,7 +1671,7 @@ func TestSkillCommandListingFilteringAndPassthrough(t *testing.T) {
 	}
 
 	a.skills = map[string][]harness.Skill{}
-	a.agent = &fakeAgent{id: "empty-1", model: "m"}
+	a.agent = &harnesstest.Agent{NativeID: "empty-1", ModelName: "m"}
 	a.history.Harness = "empty"
 	output.Reset()
 	if handled, err := a.command(t.Context(), "/skill"); !handled || err != nil {
@@ -1761,22 +1732,20 @@ func TestCycleModeConcurrentWithTurnAndModel(t *testing.T) {
 		Jobs:   func([]tui.JobView) {},
 	}
 	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
-		return &modeSetterAgent{
-			fakeAgent: fakeAgent{
-				id:    "p-" + name + "-" + model,
-				model: model,
-				turn: func(string) (string, error) {
-					select {
-					case <-started:
-					default:
-						close(started)
-					}
-					<-release
-					a.observe()
-					return "ok", nil
-				},
+		return &harnesstest.Agent{
+			NativeID:  "p-" + name + "-" + model,
+			ModelName: model,
+			OnTurn: func(context.Context, string) (string, error) {
+				select {
+				case <-started:
+				default:
+					close(started)
+				}
+				<-release
+				a.observe()
+				return "ok", nil
 			},
-			setMode: func(context.Context, harness.Mode) error { return nil },
+			OnSetMode: func(context.Context, harness.Mode) error { return nil },
 		}, nil
 	}
 	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
@@ -1840,10 +1809,10 @@ func TestCrossProviderSubagentModeRollback(t *testing.T) {
 		if mode == harness.ModeAuto {
 			return nil, harness.ErrModeRejected
 		}
-		return &fakeAgent{
-			id:    "p1",
-			model: model,
-			turn: func(input string) (string, error) {
+		return &harnesstest.Agent{
+			NativeID:  "p1",
+			ModelName: model,
+			OnTurn: func(_ context.Context, input string) (string, error) {
 				if strings.HasPrefix(input, "Relay delegation ") {
 					return "resumed ok", nil
 				}
@@ -1853,16 +1822,14 @@ func TestCrossProviderSubagentModeRollback(t *testing.T) {
 		}, nil
 	}
 	a.subagent = func(_ context.Context, _ harness.Options, _, model, _ string) (harness.Agent, error) {
-		return &modeSetterAgent{
-			fakeAgent: fakeAgent{
-				id:    "w1",
-				model: model,
-				turn: func(string) (string, error) {
-					a.cycleMode(t.Context())
-					return "sub done", nil
-				},
+		return &harnesstest.Agent{
+			NativeID:  "w1",
+			ModelName: model,
+			OnTurn: func(context.Context, string) (string, error) {
+				a.cycleMode(t.Context())
+				return "sub done", nil
 			},
-			setMode: func(context.Context, harness.Mode) error { return nil },
+			OnSetMode: func(context.Context, harness.Mode) error { return nil },
 		}, nil
 	}
 	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
@@ -1888,24 +1855,6 @@ func TestCrossProviderSubagentModeRollback(t *testing.T) {
 	}
 }
 
-type dynamicSkillsAgent struct {
-	fakeAgent
-	mu     sync.Mutex
-	skills []harness.Skill
-}
-
-func (d *dynamicSkillsAgent) Skills() []harness.Skill {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.skills)
-}
-
-func (d *dynamicSkillsAgent) setSkills(list []harness.Skill) {
-	d.mu.Lock()
-	d.skills = list
-	d.mu.Unlock()
-}
-
 func TestSkillCommandPublishesLateLiveSkills(t *testing.T) {
 	store := tempStore(t, false)
 	a := fakeApp(t, store, session.History{}, nil, nil)
@@ -1915,13 +1864,18 @@ func TestSkillCommandPublishesLateLiveSkills(t *testing.T) {
 		Emit:   func(tui.Entry) {},
 		Skills: func(list []tui.Skill) { published = append(published, list) },
 	}
-	dyn := &dynamicSkillsAgent{fakeAgent: fakeAgent{id: "agy-1", model: "m"}}
-	dyn.turn = func(string) (string, error) {
-		dyn.setSkills([]harness.Skill{{Name: "deploy", Description: "Deploy app"}})
-		return "ok", nil
+	var live atomic.Value
+	live.Store([]harness.Skill(nil))
+	agent := &harnesstest.Agent{
+		NativeID: "agy-1", ModelName: "m",
+		OnSkills: func() []harness.Skill { return live.Load().([]harness.Skill) },
+		OnTurn: func(context.Context, string) (string, error) {
+			live.Store([]harness.Skill{{Name: "deploy", Description: "Deploy app"}})
+			return "ok", nil
+		},
 	}
 	a.principal = func(context.Context, string, string, string) (harness.Agent, error) {
-		return dyn, nil
+		return agent, nil
 	}
 	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
 		t.Fatal(err)
@@ -1930,7 +1884,7 @@ func TestSkillCommandPublishesLateLiveSkills(t *testing.T) {
 		t.Fatalf("expected empty skills on initial open, got %+v", published)
 	}
 
-	dyn.setSkills([]harness.Skill{{Name: "review", Description: "Review diff"}})
+	live.Store([]harness.Skill{{Name: "review", Description: "Review diff"}})
 	if handled, err := a.command(t.Context(), "/skill"); !handled || err != nil {
 		t.Fatalf("/skill = %v, %v", handled, err)
 	}

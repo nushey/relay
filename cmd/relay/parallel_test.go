@@ -18,6 +18,7 @@ import (
 
 	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/testkit"
 	"github.com/nushey/relay/internal/tui"
@@ -39,16 +40,6 @@ func (r *parallelRun) log() string {
 }
 
 type workerFunc func(ctx context.Context, options harness.Options, task string) (string, error)
-
-type ctxAgent struct {
-	fakeAgent
-	options harness.Options
-	work    workerFunc
-}
-
-func (c *ctxAgent) Turn(ctx context.Context, task string) (string, error) {
-	return c.work(ctx, c.options, task)
-}
 
 func parallelApp(t *testing.T, repository bool, access session.Access, tasks []string, work workerFunc) *parallelRun {
 	t.Helper()
@@ -88,7 +79,9 @@ func parallelApp(t *testing.T, repository bool, access session.Access, tasks []s
 		},
 	}
 	r.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
-		return &ctxAgent{fakeAgent{id: "w", model: model}, options, work}, nil
+		return &harnesstest.Agent{NativeID: "w", ModelName: model, OnTurn: func(ctx context.Context, task string) (string, error) {
+			return work(ctx, options, task)
+		}}, nil
 	}
 	return r
 }
@@ -236,15 +229,16 @@ func TestParallelModeCycleReconcilesStartingWorker(t *testing.T) {
 			close(opening)
 			<-open
 		}
-		return &modeSetterAgent{
-			fakeAgent: fakeAgent{id: name, model: model, turn: func(string) (string, error) {
+		return &harnesstest.Agent{
+			NativeID: name, ModelName: model,
+			OnTurn: func(context.Context, string) (string, error) {
 				if !slow {
 					close(running)
 				}
 				<-release
 				return "done", nil
-			}},
-			setMode: func(_ context.Context, mode harness.Mode) error {
+			},
+			OnSetMode: func(_ context.Context, mode harness.Mode) error {
 				mu.Lock()
 				modes[name] = append(modes[name], mode)
 				mu.Unlock()
@@ -454,7 +448,9 @@ func writerApp(t *testing.T, work func(ctx context.Context, options harness.Opti
 		},
 	}
 	r.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
-		return &ctxAgent{fakeAgent{id: "w", model: model}, options, work}, nil
+		return &harnesstest.Agent{NativeID: "w", ModelName: model, OnTurn: func(ctx context.Context, task string) (string, error) {
+			return work(ctx, options, task)
+		}}, nil
 	}
 	r.prepareWorktrees(t.Context())
 	if !r.coord.WorktreesSupported {
@@ -614,7 +610,7 @@ func TestWorktreeNewSessionRemovesPreserved(t *testing.T) {
 		return "done", put(options.WorkDir, "base.txt", task+"\n")
 	}, []string{"a", "b"})
 	r.principal = func(context.Context, string, string, string) (harness.Agent, error) {
-		return &fakeAgent{id: "next", model: "m"}, nil
+		return &harnesstest.Agent{NativeID: "next", ModelName: "m"}, nil
 	}
 	r.run(t, "write")
 	r.expectWorktrees(t, 1)
