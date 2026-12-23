@@ -177,7 +177,7 @@ func agyUsage(ctx context.Context, command func(context.Context, string, ...stri
 			u.Err = ctx.Err().Error()
 			return u
 		}
-		u.Err = stderr.Explain(fmt.Errorf("Antigravity usage failed: %w", err), nil).Error()
+		u.Err = stderr.Explain(fmt.Errorf("Antigravity usage failed: %w", err)).Error()
 		return u
 	}
 	var payload struct {
@@ -199,7 +199,7 @@ func agyUsage(ctx context.Context, command func(context.Context, string, ...stri
 		} `json:"command"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
-		u.Err = stderr.Explain(fmt.Errorf("decode Antigravity usage: %w", err), nil).Error()
+		u.Err = stderr.Explain(fmt.Errorf("decode Antigravity usage: %w", err)).Error()
 		return u
 	}
 	if payload.Status != "SUCCESS" {
@@ -240,7 +240,9 @@ func startAgy(ctx context.Context, command func(context.Context, string, ...stri
 	if options.ReadOnly {
 		args = append(args, "--sandbox")
 	}
-	p, err := process.Start[acpFrame](ctx, command, options.WorkDir, "Antigravity", options.redact, "agy", args...)
+	p, err := process.Start[acpFrame](ctx, process.Spec{
+		Command: command, Name: "Antigravity", Executable: "agy", Args: args, WorkDir: options.WorkDir, Redact: options.redact,
+	})
 	if err != nil {
 		return nil, err
 	}

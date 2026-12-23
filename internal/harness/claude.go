@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -445,7 +444,7 @@ func (c *Claude) SetMode(ctx context.Context, mode Mode) error {
 			return ErrLiveModeUnsupported
 		}
 		if resp.Subtype != "success" {
-			return harnessError("claude", KindModeRejected, fmt.Sprintf("Claude Code did not apply the %s mode: %s", mode, redact(cmp.Or(resp.Error, resp.Subtype), c.options.Secret)), nil)
+			return harnessError("claude", KindModeRejected, fmt.Sprintf("Claude Code did not apply the %s mode: %s", mode, c.options.redact(cmp.Or(resp.Error, resp.Subtype))), nil)
 		}
 		c.stateMu.Lock()
 		c.mode = mode
@@ -804,7 +803,7 @@ func claudeTurnWith(ctx context.Context, command claudeCommand, args []string, e
 				}
 			case "result":
 				if event.missing() {
-					return harnessError("claude", KindSessionNotFound, "native session not found: "+redact(event.SessionID, options.Secret), nil)
+					return harnessError("claude", KindSessionNotFound, "native session not found: "+options.redact(event.SessionID), nil)
 				}
 				if event.SessionID != "" && event.StartupFailure == "" {
 					id = event.SessionID
@@ -817,21 +816,21 @@ func claudeTurnWith(ctx context.Context, command claudeCommand, args []string, e
 				if event.IsError || event.Subtype != "success" || rateLimited {
 					if rateLimited {
 						msg := "Claude Code turn failed (rate_limit)"
-						if detail := redact(turnError, options.Secret); detail != "" {
+						if detail := options.redact(turnError); detail != "" {
 							msg = fmt.Sprintf("Claude Code turn failed (rate_limit: %s)", detail)
 						}
 						return harnessError("claude", KindQuota, msg, nil)
 					}
 					if turnError != "" {
-						return harnessError("claude", KindProtocol, fmt.Sprintf("Claude Code turn failed (%s)", redact(turnError, options.Secret)), nil)
+						return harnessError("claude", KindProtocol, fmt.Sprintf("Claude Code turn failed (%s)", options.redact(turnError)), nil)
 					}
 					if len(event.Errors) != 0 {
-						return harnessError("claude", KindProtocol, fmt.Sprintf("Claude Code turn failed: %s", redact(event.Errors[0], options.Secret)), nil)
+						return harnessError("claude", KindProtocol, fmt.Sprintf("Claude Code turn failed: %s", options.redact(event.Errors[0])), nil)
 					}
 					if event.Result != "" {
-						return harnessError("claude", KindProtocol, fmt.Sprintf("Claude Code turn failed: %s", redact(event.Result, options.Secret)), nil)
+						return harnessError("claude", KindProtocol, fmt.Sprintf("Claude Code turn failed: %s", options.redact(event.Result)), nil)
 					}
-					return harnessError("claude", KindProtocol, fmt.Sprintf("Claude Code turn failed (%s)", redact(event.Subtype, options.Secret)), nil)
+					return harnessError("claude", KindProtocol, fmt.Sprintf("Claude Code turn failed (%s)", options.redact(event.Subtype)), nil)
 				}
 				text = event.Result
 				return nil
@@ -869,7 +868,7 @@ func claudeSubscription(ctx context.Context, command claudeCommand) error {
 	}
 	if decodeErr := json.Unmarshal(data, &status); decodeErr != nil {
 		if err != nil {
-			return stderr.Explain(harnessError("claude", KindAuth, fmt.Sprintf("Claude Code authentication check failed: %s", err), err), nil)
+			return stderr.Explain(harnessError("claude", KindAuth, fmt.Sprintf("Claude Code authentication check failed: %s", err), err))
 		}
 		return harnessError("claude", KindAuth, "Claude Code returned an invalid authentication status", nil)
 	}
@@ -877,7 +876,7 @@ func claudeSubscription(ctx context.Context, command claudeCommand) error {
 		return harnessError("claude", KindAuth, "Claude Code requires a Claude subscription login", nil)
 	}
 	if err != nil {
-		return stderr.Explain(harnessError("claude", KindAuth, fmt.Sprintf("Claude Code authentication check failed: %s", err), err), nil)
+		return stderr.Explain(harnessError("claude", KindAuth, fmt.Sprintf("Claude Code authentication check failed: %s", err), err))
 	}
 	if status.AuthMethod != "claude.ai" {
 		return harnessError("claude", KindAuth, "Claude Code is authenticated without a Claude subscription", nil)
@@ -906,7 +905,7 @@ func claudePermissionWith(encode func(any) error, event claudeFrame, options Opt
 	response := map[string]any{"request_id": event.RequestID, "subtype": "success"}
 	switch {
 	case request.Subtype == "elicitation":
-		options.host().Notify(redact(fmt.Sprintf("Claude Code MCP server %s requested input that Relay cannot collect: %s", request.Server, request.Message), options.Secret))
+		options.host().Notify(options.redact(fmt.Sprintf("Claude Code MCP server %s requested input that Relay cannot collect: %s", request.Server, request.Message)))
 		response["response"] = map[string]string{"action": "cancel"}
 	case request.Subtype != "can_use_tool":
 		response["subtype"] = "error"
@@ -965,7 +964,7 @@ func claudeQuestions(input json.RawMessage, options Options) map[string]any {
 	}
 	questions := make([]Question, len(request.Questions))
 	for i, q := range request.Questions {
-		questions[i] = Question{ID: q.Question, Header: redact(q.Header, options.Secret), Text: redact(q.Question, options.Secret), Choices: q.Options, Multiple: q.MultiSelect, Other: true}
+		questions[i] = Question{ID: q.Question, Header: options.redact(q.Header), Text: options.redact(q.Question), Choices: q.Options, Multiple: q.MultiSelect, Other: true}
 	}
 	answers, ok := options.host().Ask(questions)
 	if !ok {
@@ -986,41 +985,8 @@ func claudeQuestions(input json.RawMessage, options Options) map[string]any {
 }
 
 func claudeStream(ctx context.Context, command claudeCommand, workDir string, args []string, redact func(string) string, exchange func(*json.Encoder, *json.Decoder) error) error {
-	args = append([]string{"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--permission-prompt-tool=stdio"}, args...)
-	proc, err := process.Launch(ctx, command, workDir, "Claude Code", "claude", args...)
-	if err != nil {
-		return err
-	}
-	defer proc.Stdin.Close()
-	defer proc.Stdout.Close()
-	defer proc.Release()
-	stopRead := context.AfterFunc(ctx, func() { _ = proc.Stdout.Close() })
-	defer stopRead()
-
-	protocolErr := exchange(json.NewEncoder(proc.Stdin), json.NewDecoder(proc.Stdout))
-	_ = proc.Stdin.Close()
-	timer := time.AfterFunc(process.DefaultGrace, func() {
-		proc.Kill()
-		_ = proc.Stdout.Close()
-	})
-	defer timer.Stop()
-	_, _ = io.Copy(io.Discard, proc.Stdout)
-	exitErr := proc.Cmd.Wait()
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if protocolErr != nil && !errors.Is(protocolErr, io.EOF) {
-		err := fmt.Errorf("Claude Code stream: %w", protocolErr)
-		if exitErr != nil {
-			return proc.Stderr.Explain(err, redact)
-		}
-		return err
-	}
-	if exitErr != nil {
-		return proc.Stderr.Explain(fmt.Errorf("Claude Code process: %w", exitErr), redact)
-	}
-	if protocolErr != nil {
-		return proc.Stderr.Explain(errors.New("Claude Code exited before completing its response"), redact)
-	}
-	return nil
+	return process.Stream(ctx, process.Spec{
+		Command: command, Name: "Claude Code", Executable: "claude", WorkDir: workDir, Redact: redact,
+		Args: append([]string{"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--permission-prompt-tool=stdio"}, args...),
+	}, process.DefaultGrace, exchange)
 }

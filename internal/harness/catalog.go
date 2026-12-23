@@ -180,14 +180,12 @@ func (o Options) host() Host {
 	return o.Host
 }
 
-func redact(text, secret string) string {
-	if secret == "" {
+func (o Options) redact(text string) string {
+	if o.Secret == "" {
 		return text
 	}
-	return strings.ReplaceAll(text, secret, "[redacted]")
+	return strings.ReplaceAll(text, o.Secret, "[redacted]")
 }
-
-func (o Options) redact(text string) string { return redact(text, o.Secret) }
 
 func (o Options) approve(p Permission) bool {
 	p.Action, p.Detail = o.redact(p.Action), o.redact(p.Detail)

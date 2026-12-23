@@ -85,7 +85,9 @@ func openCodex(ctx context.Context, command func(context.Context, string, ...str
 }
 
 func startCodex(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options) (*Codex, error) {
-	p, err := process.Start[codexMessage](ctx, command, options.WorkDir, "Codex", options.redact, "codex", "app-server", "--stdio")
+	p, err := process.Start[codexMessage](ctx, process.Spec{
+		Command: command, Name: "Codex", Executable: "codex", Args: []string{"app-server", "--stdio"}, WorkDir: options.WorkDir, Redact: options.redact,
+	})
 	if err != nil {
 		return nil, err
 	}
