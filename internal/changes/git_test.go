@@ -227,13 +227,6 @@ func TestBranch(t *testing.T) {
 	})
 }
 
-func writePath(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestTreeSHAKeepsIndexAndHead(t *testing.T) {
 	t.Chdir(testkit.InitRepo(t))
 	if _, err := TreeSHA(t.Context()); err != nil {

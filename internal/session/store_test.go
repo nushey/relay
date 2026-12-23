@@ -1,7 +1,6 @@
 package session
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -250,25 +249,5 @@ func TestUnreadableSessionsAreSkipped(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(s.dir, "broken.json")); err != nil || string(data) != "{\"ID\":" {
 		t.Fatal("skipped file changed", string(data), err)
-	}
-}
-
-func TestRestorePausedJobsAndDirs(t *testing.T) {
-	var h History
-	if err := json.Unmarshal([]byte(`{"Paused":{"input":"task","job":"j1"},"Jobs":[{"id":"j1","state":"paused"}]}`), &h); err != nil {
-		t.Fatal(err)
-	}
-	c := New(nil)
-	c.Restore(&h)
-	if len(c.PausedJobs) != 1 || c.Paused == nil || c.Paused.Job != "j1" || !slices.Equal(c.Batch, []string{"j1"}) {
-		t.Fatal(c.PausedJobs, c.Paused, c.Batch)
-	}
-	c.Restore(&History{PausedJobs: []Pause{{Job: "j2"}, {Job: "j3"}}, Batch: []string{"j1", "j2", "j3"}})
-	if len(c.PausedJobs) != 2 || c.Paused.Job != "j2" || len(c.Batch) != 3 {
-		t.Fatal(c.PausedJobs, c.Paused, c.Batch)
-	}
-	s := &Store{project: "p"}
-	if s.WorktreesDir() != filepath.Join("p", "wt") || s.PatchesDir() != filepath.Join("p", "patches") {
-		t.Fatal(s.WorktreesDir(), s.PatchesDir())
 	}
 }

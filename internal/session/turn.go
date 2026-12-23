@@ -1,0 +1,171 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+)
+
+var ErrPrincipal = errors.New("orchestrator paused on quota: use /retry to resend on the same thread or /model CLI/model to continue on a new thread")
+
+type Turn func(context.Context, string) (string, error)
+
+type Worker func(context.Context, Job, string) (string, string, error)
+
+func (c *Coordinator) Chat(ctx context.Context, input string, turn Turn, work Worker, show func(Job)) (string, error) {
+	return c.run(ctx, func() (Pause, error) {
+		if c.Principal != nil {
+			return Pause{}, ErrPrincipal
+		}
+		if c.Paused != nil {
+			return Pause{}, ErrQuota
+		}
+		c.accepting = true
+		return Pause{Input: input}, nil
+	}, "", turn, work, show)
+}
+
+func (c *Coordinator) Resume(ctx context.Context, turn Turn, work Worker, show func(Job)) (string, error) {
+	return c.run(ctx, func() (Pause, error) {
+		if c.Principal == nil {
+			return Pause{}, errors.New("orchestrator is not paused")
+		}
+		pause := *c.Principal
+		if len(pause.Batch) > 0 {
+			c.accepting = pause.DelegationAllowed
+		} else {
+			job, ok := c.jobs[pause.Job]
+			c.accepting = !ok || job.State == StateCompleted
+		}
+		return pause, nil
+	}, "", turn, work, show)
+}
+
+func (c *Coordinator) Retry(ctx context.Context, target, handoff string, turn Turn, work Worker, show func(Job)) (string, error) {
+	return c.RetryJob(ctx, "", target, handoff, turn, work, show)
+}
+
+func (c *Coordinator) RetryJob(ctx context.Context, id, target, handoff string, turn Turn, work Worker, show func(Job)) (string, error) {
+	if target == "" {
+		return "", ErrQuota
+	}
+	return c.run(ctx, func() (Pause, error) {
+		if len(c.PausedJobs) == 0 {
+			return Pause{}, errors.New("no paused delegation")
+		}
+		name, model, err := c.Target(target)
+		if err != nil {
+			return Pause{}, err
+		}
+		var ids []string
+		var kept []Pause
+		for _, pause := range c.PausedJobs {
+			switch {
+			case id != "" && pause.Job != id:
+				kept = append(kept, pause)
+			case c.jobs[pause.Job].State != StatePaused:
+				return Pause{}, errors.New("no paused delegation")
+			default:
+				ids = append(ids, pause.Job)
+			}
+		}
+		if len(ids) == 0 {
+			return Pause{}, fmt.Errorf("no paused delegation %s", id)
+		}
+		for _, id := range ids {
+			job := c.jobs[id]
+			job.Harness, job.Model, job.Native, job.Observed, job.Denied = name, model, "", "", nil
+			job.ConflictFiles = nil
+			job.State = StateQueued
+			c.jobs[id] = job
+		}
+		c.queue, c.PausedJobs = ids, kept
+		c.syncPaused()
+		return Pause{}, nil
+	}, handoff, turn, work, show)
+}
+
+func (c *Coordinator) run(ctx context.Context, start func() (Pause, error), handoff string, turn Turn, work Worker, show func(Job)) (string, error) {
+	c.mu.Lock()
+	if c.busy {
+		c.mu.Unlock()
+		return "", errors.New("session busy")
+	}
+	c.accepting = false
+	pause, err := start()
+	if err != nil {
+		c.mu.Unlock()
+		return "", err
+	}
+	direct := len(c.queue) > 0
+	c.busy = true
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.busy = false
+		c.mu.Unlock()
+	}()
+	var hooks BatchHooks = workerHooks(work)
+	limit := 1
+	if c.Hooks != nil {
+		hooks, limit = c.Hooks, workerLimit
+	}
+	var answer string
+	if !direct {
+		answer, err = c.ask(ctx, turn, pause)
+	}
+	for {
+		c.mu.Lock()
+		c.accepting = false
+		ids := c.queue
+		c.queue = nil
+		c.mu.Unlock()
+		if len(ids) == 0 {
+			return answer, err
+		}
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			c.abort(ids, err, show)
+			return answer, err
+		}
+		c.execute(ctx, hooks, limit, ids, handoff, show)
+		handoff = ""
+		c.mu.Lock()
+		if ctx.Err() != nil {
+			c.closeBatch()
+			c.mu.Unlock()
+			return "", ctx.Err()
+		}
+		if len(c.PausedJobs) > 0 {
+			c.mu.Unlock()
+			return "", ErrQuota
+		}
+		pause = c.report()
+		c.accepting = pause.DelegationAllowed
+		c.mu.Unlock()
+		answer, err = c.ask(ctx, turn, pause)
+	}
+}
+
+func (c *Coordinator) ask(ctx context.Context, turn Turn, pause Pause) (string, error) {
+	c.mu.Lock()
+	text := pause.Input
+	if c.Handoff != "" {
+		text = c.Handoff + "\n\n" + text
+	}
+	c.mu.Unlock()
+	answer, err := turn(ctx, text)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if errors.Is(err, ErrPrincipal) {
+		c.Principal = &pause
+		return answer, err
+	}
+	c.Principal = nil
+	if err == nil && ctx.Err() == nil {
+		c.Handoff = ""
+	}
+	return answer, err
+}
