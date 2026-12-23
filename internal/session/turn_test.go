@@ -34,10 +34,10 @@ func TestQuotaRequiresExplicitResume(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := c.Retry(t.Context(), "b/bad", "", turn, worker, show); err == nil || runs != 1 || turns != 1 {
+	if _, err := c.RetryJob(t.Context(), "", "b/bad", "", turn, worker, show); err == nil || runs != 1 || turns != 1 {
 		t.Fatal(err, runs, turns)
 	}
-	if _, err := c.Retry(t.Context(), "b/two", "HANDOFF", turn, worker, show); err != nil || runs != 2 || turns != 2 || c.Paused != nil {
+	if _, err := c.RetryJob(t.Context(), "", "b/two", "HANDOFF", turn, worker, show); err != nil || runs != 2 || turns != 2 || c.Paused != nil {
 		t.Fatal(err, runs, turns)
 	}
 }
@@ -216,7 +216,7 @@ func TestQuotaPausesChainAndRetryContinues(t *testing.T) {
 	if _, err := c.Chat(t.Context(), "go", turn, worker, func(Job) {}); !errors.Is(err, ErrQuota) || turns != 2 || runs != 2 {
 		t.Fatal(err, turns, runs)
 	}
-	if answer, err := c.Retry(t.Context(), "b/two", "", turn, worker, func(Job) {}); err != nil || answer != "done" || turns != 4 || runs != 4 || c.Paused != nil {
+	if answer, err := c.RetryJob(t.Context(), "", "b/two", "", turn, worker, func(Job) {}); err != nil || answer != "done" || turns != 4 || runs != 4 || c.Paused != nil {
 		t.Fatal(answer, err, turns, runs)
 	}
 	if strings.Join(targets, ",") != "a/one,a/one,b/two,a/one" {
@@ -360,7 +360,7 @@ func TestRetryKeepsPreservedPaths(t *testing.T) {
 	})
 	turn := func(context.Context, string) (string, error) { return "", nil }
 	work := func(context.Context, Job, string) (string, string, error) { return "done", "", nil }
-	if _, err := c.Retry(t.Context(), "b/two", "", turn, work, func(Job) {}); err != nil {
+	if _, err := c.RetryJob(t.Context(), "", "b/two", "", turn, work, func(Job) {}); err != nil {
 		t.Fatal(err)
 	}
 	job, err := c.Lookup("job")

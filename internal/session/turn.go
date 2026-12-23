@@ -41,10 +41,6 @@ func (c *Coordinator) Resume(ctx context.Context, turn Turn, work Worker, show f
 	}, "", turn, work, show)
 }
 
-func (c *Coordinator) Retry(ctx context.Context, target, handoff string, turn Turn, work Worker, show func(Job)) (string, error) {
-	return c.RetryJob(ctx, "", target, handoff, turn, work, show)
-}
-
 func (c *Coordinator) RetryJob(ctx context.Context, id, target, handoff string, turn Turn, work Worker, show func(Job)) (string, error) {
 	if target == "" {
 		return "", ErrQuota

@@ -219,7 +219,7 @@ func TestPartialQuotaKeepsBatchOpen(t *testing.T) {
 				t.Fatal(err, returned, c.PausedJobs)
 			}
 		}
-		if _, err := c.Retry(t.Context(), "b/two", "", turn, nil, show); err != nil || c.Paused != nil || c.Batch != nil {
+		if _, err := c.RetryJob(t.Context(), "", "b/two", "", turn, nil, show); err != nil || c.Paused != nil || c.Batch != nil {
 			t.Fatal(err, c.Paused, c.Batch)
 		}
 		for _, id := range ids {
