@@ -1,0 +1,344 @@
+package codex
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/testkit"
+)
+
+func TestSurvivingChild(t *testing.T) { testkit.SurvivingChild() }
+
+func openTest(t *testing.T, mode string, options harness.Options) (*agent, error) {
+	t.Helper()
+	command, program := testCommand(t, mode)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	t.Cleanup(cancel)
+	if mode == "quota" || mode == "spend" {
+		return open(ctx, command, options, "", "")
+	}
+	resume := ""
+	switch mode {
+	case "resume":
+		resume = "thread-1"
+	case "missing", "mismatch":
+		resume = "missing-thread"
+	}
+	options.Executable, options.Endpoint, options.Secret = program, "bridge-endpoint", "bridge-secret"
+	return open(ctx, command, options, "requested-model", resume)
+}
+
+func testCommand(t *testing.T, mode string) (func(context.Context, string, ...string) *exec.Cmd, string) {
+	t.Helper()
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if name != "codex" || !reflect.DeepEqual(args, []string{"app-server", "--stdio"}) {
+			t.Fatalf("command = %q %v", name, args)
+		}
+		return exec.CommandContext(ctx, program, "-test.run=^TestCodexProcess$", "--", mode)
+	}
+	return command, program
+}
+
+func TestCodexProcess(t *testing.T) {
+	if len(os.Args) < 4 || os.Args[2] != "--" {
+		return
+	}
+	mode := os.Args[3]
+	if mode == "sqlite" {
+		fmt.Fprintln(os.Stderr, "Error: failed to initialize sqlite state runtime under private-path")
+		os.Exit(1)
+	}
+	in := json.NewDecoder(os.Stdin)
+	out := json.NewEncoder(os.Stdout)
+	read := func(method string) rpcMessage {
+		var message rpcMessage
+		if err := in.Decode(&message); err != nil || message.Method != method {
+			fmt.Fprintf(os.Stderr, "expected %s, got %s (%v)\n", method, message.Method, err)
+			os.Exit(2)
+		}
+		return message
+	}
+	write := func(message map[string]any) {
+		if err := out.Encode(message); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
+	reply := func(request rpcMessage, result any) {
+		write(map[string]any{"id": request.ID, "result": result})
+	}
+	notify := func(method string, params any) {
+		write(map[string]any{"method": method, "params": params})
+	}
+
+	reply(read("initialize"), map[string]any{})
+	read("initialized")
+	auth := read("account/read")
+	if string(auth.Params) != `{"refreshToken":false}` {
+		os.Exit(2)
+	}
+	if mode == "apiKey" {
+		reply(auth, map[string]any{"account": map[string]string{"type": "apiKey"}})
+		os.Exit(0)
+	}
+	reply(auth, map[string]any{"account": map[string]string{"type": "chatgpt"}})
+	if mode == "usage" || mode == "usage-empty" || mode == "usage-error" {
+		req := read("account/rateLimits/read")
+		if string(req.Params) != `{}` {
+			os.Exit(2)
+		}
+		switch mode {
+		case "usage-empty":
+			reply(req, map[string]any{})
+		case "usage-error":
+			write(map[string]any{"id": req.ID, "error": map[string]any{"code": -32603, "message": "rate limits unavailable"}})
+		default:
+			reply(req, map[string]any{
+				"rateLimits": map[string]any{
+					"limitId":   "codex",
+					"limitName": "Codex",
+					"planType":  "pro",
+					"primary":   map[string]any{"usedPercent": 42.5, "windowDurationMins": 300, "resetsAt": 1766422800},
+					"secondary": map[string]any{"usedPercent": 115, "windowDurationMins": 10080, "resetsAt": 1766937600},
+				},
+				"rateLimitsByLimitId": map[string]any{
+					"codex": map[string]any{
+						"limitId":   "codex",
+						"limitName": "Codex",
+						"planType":  "pro",
+						"primary":   map[string]any{"usedPercent": 42.5, "windowDurationMins": 300, "resetsAt": 1766422800},
+					},
+					"codex_spark": map[string]any{
+						"limitId":   "codex_spark",
+						"limitName": "Codex Spark",
+						"primary":   map[string]any{"usedPercent": -5, "windowDurationMins": 1440},
+						"secondary": map[string]any{"usedPercent": 10, "windowDurationMins": 90},
+					},
+				},
+			})
+		}
+		os.Exit(0)
+	}
+	if mode == "models" || mode == "models-skills" || mode == "models-skills-error" {
+		first := read("model/list")
+		if string(first.Params) != `{"includeHidden":false}` {
+			os.Exit(2)
+		}
+		reply(first, map[string]any{"nextCursor": "second-page", "data": []any{
+			map[string]any{"id": "preset-one", "model": "model-one", "inputModalities": []string{"text"}},
+			map[string]any{"id": "hidden", "hidden": true},
+			map[string]any{"id": "image-only", "inputModalities": []string{"image"}},
+		}})
+		second := read("model/list")
+		if string(second.Params) != `{"cursor":"second-page","includeHidden":false}` {
+			os.Exit(2)
+		}
+		reply(second, map[string]any{"nextCursor": nil, "data": []any{
+			map[string]any{"id": "preset-one", "model": "model-one"},
+			map[string]any{"id": "model-two"},
+			map[string]any{},
+		}})
+		if mode == "models-skills" || mode == "models-skills-error" {
+			req := read("skills/list")
+			var params struct {
+				CWDs []string `json:"cwds"`
+			}
+			if err := json.Unmarshal(req.Params, &params); err != nil || len(params.CWDs) != 1 || params.CWDs[0] == "" {
+				os.Exit(2)
+			}
+			if mode == "models-skills-error" {
+				write(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
+			} else {
+				reply(req, map[string]any{"data": []any{
+					map[string]any{"skills": []any{
+						map[string]any{"name": "beta", "description": "Long beta", "enabled": true},
+						map[string]any{"name": "disabled", "description": "Skip", "enabled": false},
+						map[string]any{"name": "alpha", "description": "Long alpha", "shortDescription": "Short\n  alpha"},
+						map[string]any{"name": "alpha", "description": "Duplicate"},
+					}},
+				}})
+			}
+		}
+		os.Exit(0)
+	}
+	method := "thread/start"
+	if mode == "resume" || mode == "missing" || mode == "mismatch" {
+		method = "thread/resume"
+	}
+	thread := read(method)
+	if mode == "missing" {
+		write(map[string]any{"id": thread.ID, "error": map[string]any{"code": -32600, "message": "no rollout found for thread id missing-thread"}})
+		os.Exit(0)
+	}
+	var config struct {
+		Model        string `json:"model"`
+		ThreadID     string `json:"threadId"`
+		ExcludeTurns bool   `json:"excludeTurns"`
+		Config       map[string]struct {
+			Command  string            `json:"command"`
+			Args     []string          `json:"args"`
+			Env      map[string]string `json:"env"`
+			Required bool              `json:"required"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(thread.Params, &config); err != nil {
+		os.Exit(2)
+	}
+	if mode == "quota" || mode == "spend" {
+		if string(thread.Params) != `{}` {
+			os.Exit(2)
+		}
+	} else if config.Model != "requested-model" || len(config.Config) != 1 {
+		os.Exit(2)
+	}
+	if mode == "resume" && (config.ThreadID != "thread-1" || !config.ExcludeTurns) {
+		os.Exit(2)
+	}
+	for name, server := range config.Config {
+		if !strings.HasPrefix(name, "mcp_servers.relay_") || server.Command != os.Args[0] || !server.Required ||
+			!reflect.DeepEqual(server.Args, []string{"mcp"}) || !reflect.DeepEqual(server.Env, map[string]string{"RELAY_ENDPOINT": "bridge-endpoint", "RELAY_SECRET": "bridge-secret"}) {
+			os.Exit(2)
+		}
+	}
+	if strings.HasPrefix(mode, "policy:") {
+		var policy map[string]any
+		_ = json.Unmarshal(thread.Params, &policy)
+		if cwd, _ := os.Getwd(); policy["cwd"] != nil && policy["cwd"] != cwd {
+			fmt.Fprintln(os.Stderr, "unexpected cwd", policy["cwd"], cwd)
+			os.Exit(2)
+		}
+		if got := fmt.Sprint(policy["approvalPolicy"], " ", policy["approvalsReviewer"], " ", policy["sandbox"]); got != strings.TrimPrefix(mode, "policy:") {
+			fmt.Fprintln(os.Stderr, "unexpected policy", got)
+			os.Exit(2)
+		}
+		applied := map[string]string{"read-only": "readOnly", "workspace-write": "workspaceWrite", "danger-full-access": "dangerFullAccess"}
+		reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model",
+			"approvalPolicy": policy["approvalPolicy"], "approvalsReviewer": policy["approvalsReviewer"], "sandbox": map[string]string{"type": applied[fmt.Sprint(policy["sandbox"])]}})
+	} else if mode == "permissive" {
+		reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model",
+			"approvalPolicy": "never", "approvalsReviewer": "user", "sandbox": map[string]string{"type": "dangerFullAccess"}})
+	}
+	reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model"})
+
+	for i, text := range []string{"delegate", "read result"} {
+		start := read("turn/start")
+		var params struct {
+			ThreadID string `json:"threadId"`
+			Input    []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"input"`
+		}
+		if err := json.Unmarshal(start.Params, &params); err != nil || params.ThreadID != "thread-1" || len(params.Input) != 1 || params.Input[0].Type != "text" || params.Input[0].Text != text {
+			os.Exit(2)
+		}
+		turnID := fmt.Sprintf("turn-%d", i)
+		if mode == "early" || mode == "resume" {
+			item := map[string]any{"type": "commandExecution", "id": "c1", "command": "pwsh -Command 'go vet bridge-secret'", "commandActions": []map[string]string{{"type": "unknown", "command": "go vet bridge-secret"}}}
+			notify("item/started", map[string]any{"threadId": "other-thread", "turnId": turnID, "item": item})
+			notify("item/started", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": item})
+			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": item})
+			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "immediate"}})
+			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
+			reply(start, map[string]any{"turn": map[string]string{"id": turnID}})
+			os.Exit(0)
+		}
+		reply(start, map[string]any{"turn": map[string]string{"id": turnID, "status": "inProgress"}})
+		if mode == "stuck" {
+			testkit.HangWithChild()
+		}
+		if mode == "cancel" || mode == "cancel-child" {
+			if mode == "cancel-child" {
+				testkit.StartChild()
+			}
+			interrupt := read("turn/interrupt")
+			if string(interrupt.Params) != `{"threadId":"thread-1","turnId":"turn-0"}` {
+				os.Exit(2)
+			}
+			reply(interrupt, map[string]any{})
+			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "partial"}})
+			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "interrupted"}})
+			continue
+		}
+		if mode == "exit" {
+			fmt.Fprint(os.Stderr, strings.Repeat("old ", 1000)+"key bridge-secret\nlast diagnostic")
+			os.Exit(7)
+		}
+		if mode == "quota" || mode == "spend" {
+			info := map[string]string{"quota": "usageLimitExceeded", "spend": "projectSpendLimitExceeded"}[mode]
+			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "partial work"}})
+			turn := map[string]any{"id": turnID, "status": "failed", "error": map[string]string{
+				"message": "usage exhausted", "codexErrorInfo": info,
+			}}
+			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": turn})
+			os.Exit(0)
+		}
+		if mode == "question" {
+			write(map[string]any{"id": "ask-1", "method": "item/tool/requestUserInput", "params": map[string]any{
+				"threadId": "thread-1", "turnId": turnID, "itemId": "item-1", "isBlocking": true, "autoResolutionMs": nil,
+				"questions": []any{
+					map[string]any{"id": "scope", "header": "Scope", "question": "Which scope?", "isOther": true, "isSecret": false,
+						"options": []map[string]string{{"label": "Narrow", "description": "Only this file"}, {"label": "Wide", "description": "Whole project"}}},
+					map[string]any{"id": "token", "header": "Token", "question": "Paste bridge-secret", "isOther": false, "isSecret": true, "options": nil},
+				},
+			}})
+			if answer := read(""); string(answer.ID) != `"ask-1"` || answer.Error != nil ||
+				string(answer.Result) != `{"answers":{"scope":{"answers":["Narrow"]},"token":{"answers":["typed [redacted]"]}}}` {
+				os.Exit(3)
+			}
+			write(map[string]any{"id": "ask-2", "method": "item/tool/requestUserInput", "params": map[string]any{
+				"threadId": "thread-1", "turnId": turnID, "itemId": "item-2", "isBlocking": true,
+				"questions": []any{map[string]any{"id": "retry", "header": "Retry", "question": "Retry?", "options": nil}},
+			}})
+			if answer := read(""); string(answer.ID) != `"ask-2"` || answer.Error == nil || answer.Error.Code != -32800 || answer.Result != nil {
+				os.Exit(4)
+			}
+			write(map[string]any{"id": 9, "method": "mcpServer/elicitation/request", "params": map[string]any{
+				"threadId": "thread-1", "turnId": turnID, "serverName": "docs", "mode": "form", "message": "Sign in bridge-secret", "requestedSchema": map[string]any{"type": "object"},
+			}})
+			if answer := read(""); string(answer.ID) != `9` || string(answer.Result) != `{"_meta":null,"action":"cancel","content":null}` {
+				os.Exit(5)
+			}
+		}
+		if i == 0 {
+			write(map[string]any{"id": "permission", "method": "item/commandExecution/requestApproval", "params": map[string]string{
+				"command": "check the project", "threadId": "thread-1", "turnId": turnID, "reason": "bridge-secret",
+			}})
+			decision := read("")
+			if string(decision.ID) != `"permission"` || string(decision.Result) != `{"decision":"decline"}` {
+				os.Exit(2)
+			}
+			notify("model/rerouted", map[string]string{"threadId": "thread-1", "turnId": turnID, "toModel": "reported-model"})
+		}
+		if mode == "question" {
+			notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "answer to " + text}})
+			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
+			os.Exit(0)
+		}
+		notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "answer to " + text}})
+		notify("turn/completed", map[string]any{"threadId": "other-thread", "turn": map[string]string{"id": turnID, "status": "failed"}})
+		notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
+	}
+	os.Exit(0)
+}
+
+func encodeReply(t *testing.T, reply map[string]any) string {
+	t.Helper()
+	data, err := json.Marshal(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
