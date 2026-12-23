@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nushey/relay/internal/session"
+	"github.com/nushey/relay/internal/tui"
 )
 
 func TestStartupDefaultResolution(t *testing.T) {
@@ -111,4 +112,47 @@ func TestStartupDefaultResolution(t *testing.T) {
 			t.Fatalf("resumed target overwritten: %+v out=%q", a.conversation.history, out.String())
 		}
 	})
+}
+
+func TestRunReleasesLockAfterStartupErrors(t *testing.T) {
+	store := tempStore(t, false)
+	for want, args := range map[string][]string{
+		"usage: relay [resume | CLI/model]": {"resume", "extra"},
+		"no saved sessions in this project": {"resume"},
+	} {
+		err := Run(t.Context(), args, func(tui.Prompt) string { return "" }, tui.UI{})
+		if err == nil || err.Error() != want {
+			t.Fatalf("Run(%q) = %v, want %q", args, err, want)
+		}
+		release, err := store.Lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+	}
+}
+
+func TestConverseContinuesAfterCommandErrors(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, func(*app, string) (string, error) { return "answered", nil }, nil)
+	var output strings.Builder
+	a.setUI(captureUI(&output))
+	inputs := []string{"/modle", "", " hello ", "/exit now", "unread"}
+	a.prompter.ask = func(tui.Prompt) string {
+		text := inputs[0]
+		inputs = inputs[1:]
+		if text == "/exit now" {
+			a.conversation.close()
+		}
+		return text
+	}
+	if err := a.converse(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(inputs) != 1 || !strings.Contains(output.String(), "unknown command /modle") || count(a.conversation.history.Entries, "answered") != 1 {
+		t.Fatalf("unread = %q, output = %q", inputs, output.String())
+	}
+	inputs = []string{"hello", "/exit"}
+	if err := a.converse(t.Context()); err != nil || !strings.Contains(output.String(), "Use /model CLI/model") {
+		t.Fatal(err, output.String())
+	}
 }

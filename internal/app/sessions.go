@@ -48,15 +48,10 @@ func (a *app) resetSessionState() {
 
 func (a *app) resetSession(ctx context.Context) error {
 	defer a.modes.hold()()
-	if a.coord != nil {
-		if err := a.coord.Reset(); err != nil {
-			return err
-		}
+	if err := a.coord.Reset(); err != nil {
+		return err
 	}
-	cleaned := 0
-	if a.coord != nil {
-		cleaned = a.removeWorktrees(ctx, a.sessionWorktrees())
-	}
+	cleaned := a.removeWorktrees(ctx, a.sessionWorktrees())
 	h := a.conversation.snapshot()
 	if cleaned > 0 && h.ID != "" {
 		if err := a.store.Save(&h); err != nil {
@@ -82,13 +77,37 @@ func (a *app) resetSession(ctx context.Context) error {
 	return nil
 }
 
-func (a *app) resumeSession(ctx context.Context) error {
-	sessions, skipped, err := a.store.List()
+func (a *app) listSessions() (sessions []session.History, skipped []string, err error) {
+	sessions, skipped, err = a.store.List()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	for _, path := range skipped {
 		a.fail("Warning: skipped unreadable session file " + path)
+	}
+	return sessions, skipped, nil
+}
+
+func (a *app) selectSession(sessions []session.History, id string) (selected session.History, interrupted int, err error) {
+	idx := slices.IndexFunc(sessions, func(h session.History) bool { return h.ID == id })
+	if idx < 0 {
+		return session.History{}, 0, errors.New("invalid session")
+	}
+	selected = sessions[idx]
+	a.recoverWorktrees(&selected)
+	interrupted = markInterrupted(&selected)
+	if interrupted > 0 {
+		if err := a.store.Save(&selected); err != nil {
+			return session.History{}, 0, err
+		}
+	}
+	return selected, interrupted, nil
+}
+
+func (a *app) resumeSession(ctx context.Context) error {
+	sessions, _, err := a.listSessions()
+	if err != nil {
+		return err
 	}
 	if len(sessions) == 0 {
 		a.system("No saved sessions in this directory.")
@@ -103,46 +122,36 @@ func (a *app) resumeSession(ctx context.Context) error {
 		a.system("Session is already active.")
 		return nil
 	}
-	idx := slices.IndexFunc(sessions, func(h session.History) bool { return h.ID == id })
-	if idx < 0 {
-		return errors.New("invalid session")
-	}
-	selected := sessions[idx]
-	a.recoverWorktrees(&selected)
-	interrupted := markInterrupted(&selected)
-	if interrupted > 0 {
-		if err := a.store.Save(&selected); err != nil {
-			return err
-		}
+	selected, interrupted, err := a.selectSession(sessions, id)
+	if err != nil {
+		return err
 	}
 	defer a.modes.hold()()
-	if a.coord != nil {
-		if err := a.coord.Reset(); err != nil {
-			return err
-		}
+	if err := a.coord.Reset(); err != nil {
+		return err
 	}
 	a.conversation.close()
 	a.resetSessionState()
 	a.ui.Clear()
 	a.conversation.load(selected)
 	a.replayHistory(selected.Entries, interrupted)
-	if a.coord != nil {
-		a.coord.Restore(&selected)
-	}
+	a.coord.Restore(&selected)
 	a.prepareWorktrees(ctx)
 	a.activity.publish()
 	a.openSession(ctx)
 	a.refreshBranch(ctx)
 	a.updateStatus()
 	a.publishSkills()
-	if a.coord != nil {
-		if a.coord.Principal != nil {
-			a.system(principalPaused)
-		} else if a.coord.Paused != nil {
-			a.system(delegatePaused)
-		}
-	}
+	a.announcePause()
 	return nil
+}
+
+func (a *app) announcePause() {
+	if a.coord.Principal != nil {
+		a.system(principalPaused)
+	} else if a.coord.Paused != nil {
+		a.system(delegatePaused)
+	}
 }
 
 func markInterrupted(h *session.History) int {

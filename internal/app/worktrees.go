@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,9 +18,6 @@ func worktreeName(jobID string) string {
 }
 
 func (a *app) prepareWorktrees(ctx context.Context) {
-	if a.coord == nil {
-		return
-	}
 	a.coord.WorktreesSupported = false
 	root, err := changes.Root(ctx)
 	if err != nil {
@@ -134,4 +132,15 @@ func (a *app) removeWorktrees(ctx context.Context, dirs []string) int {
 		a.conversation.dropWorktree(a.coord, dir)
 	}
 	return removed
+}
+
+func (a *app) cleanCommand(ctx context.Context) error {
+	removed := a.removeWorktrees(ctx, a.cleanableWorktrees())
+	if removed == 0 {
+		a.system("No preserved worktrees to clean.")
+		return nil
+	}
+	a.system(fmt.Sprintf("Removed %d preserved worktree(s).", removed))
+	a.activity.publish()
+	return a.saveStarted()
 }

@@ -17,36 +17,27 @@ const principalPaused = "Orchestrator paused on quota. Use /retry to resend the 
 const turnCancelled = "Turn cancelled."
 const delegatePaused = "Delegation paused on quota. Choose a target with /retry CLI/model, or retry one job with /retry <job-id> CLI/model."
 
+type turnRequest struct {
+	text   string
+	resume bool
+	retry  bool
+	jobID  string
+	target string
+}
+
+type turnRun struct {
+	*app
+	ctx        context.Context
+	turnCtx    context.Context
+	persistErr error
+}
+
 func (a *app) chat(ctx context.Context, text string) error {
-	c := a.coord
-	cmd, arg, _ := strings.Cut(text, " ")
-	arg = strings.TrimSpace(arg)
-	resume := cmd == "/model" || (cmd == "/retry" && arg == "")
-	retryID := ""
-	switch {
-	case resume && c.Principal == nil:
-		a.system("Orchestrator is not paused. For a paused delegation use /retry CLI/model.")
-		return nil
-	case cmd == "/retry" && !resume:
-		if fields := strings.Fields(arg); len(fields) == 2 {
-			retryID, arg = fields[0], fields[1]
-		}
-		if _, _, err := c.Target(arg); err != nil {
-			a.fail(err.Error())
-			return nil
-		}
-		if c.Paused == nil {
-			a.system("No paused delegation.")
-			return nil
-		}
-	case c.Principal != nil && !resume:
-		a.system(principalPaused)
-		return nil
-	case c.Paused != nil && !resume:
-		a.system(delegatePaused)
+	r, ok := a.admit(text)
+	if !ok {
 		return nil
 	}
-	if !resume && cmd != "/retry" {
+	if !r.resume && !r.retry {
 		a.conversation.addGoal(text)
 	}
 	a.conversation.addEntry(session.Entry{Role: session.RoleUser, Text: text})
@@ -59,69 +50,11 @@ func (a *app) chat(ctx context.Context, text string) error {
 	defer cancel()
 	a.activity.setWork(tui.Work{Agent: "Orchestrator · " + a.conversation.target(), Cancel: cancel})
 	defer func() { a.activity.setWork(tui.Work{}) }()
-	c.Hooks = batchHooks{a, ctx}
-	var persistErr error
-	show := func(j session.Job) {
-		if ctx.Err() != nil {
-			return
-		}
-		a.conversation.record(j)
-		a.activity.publish()
-		if j.State != session.StateRunning {
-			if err := a.save(); err != nil {
-				persistErr = err
-				return
-			}
-		}
-		if j.State == session.StateIntegrating {
-			return
-		}
-		label := jobLabel(j)
-		a.conversation.addEntry(session.Entry{Role: session.RoleSubagent, Title: label, Text: j.Result})
-		a.ui.Entry(tui.RoleSubagent, label, j.Result)
-		if j.Error != "" {
-			a.errorMessage(j.Error)
-		}
-	}
-	turn := func(_ context.Context, input string) (string, error) {
-		if persistErr != nil {
-			return "", persistErr
-		}
-		if err := a.save(); err != nil {
-			return "", err
-		}
-		if err := a.modes.prepareAgent(ctx); err != nil {
-			return "", err
-		}
-		_, agent := a.conversation.active()
-		if agent == nil {
-			return "", nil
-		}
-		a.activity.working("Orchestrator · " + a.conversation.target())
-		text, err := a.conversation.turn(turnCtx, agent, input)
-		a.observe()
-		if text != "" {
-			a.replyMessage(text)
-		}
-		if harness.Quota(err) {
-			err = fmt.Errorf("%w: %w", session.ErrPrincipal, err)
-		}
-		return text, err
-	}
-	var err error
-	switch {
-	case resume:
-		_, err = c.Resume(turnCtx, turn, nil, show)
-	case cmd == "/retry":
-		gitStatus, _ := changes.Status(ctx)
-		h := a.conversation.snapshot()
-		h.Paused, h.PausedJobs = nil, nil
-		_, err = c.RetryJob(turnCtx, retryID, arg, session.Handoff(&h, gitStatus), turn, nil, show)
-	default:
-		_, err = c.Chat(turnCtx, instructions+text, turn, nil, show)
-	}
-	if persistErr != nil {
-		return persistErr
+	a.coord.Hooks = batchHooks{a, ctx}
+	run := &turnRun{app: a, ctx: ctx, turnCtx: turnCtx}
+	err := run.dispatch(r)
+	if run.persistErr != nil {
+		return run.persistErr
 	}
 	a.conversation.setTurnDiff(recordDiff(ctx, baseHead, headErr))
 	a.refreshBranch(ctx)
@@ -138,4 +71,100 @@ func (a *app) chat(ctx context.Context, text string) error {
 		}
 	}
 	return a.save()
+}
+
+func (a *app) admit(text string) (r turnRequest, ok bool) {
+	c := a.coord
+	cmd, arg, _ := strings.Cut(text, " ")
+	arg = strings.TrimSpace(arg)
+	r = turnRequest{text: text, resume: cmd == "/model" || cmd == "/retry" && arg == "", retry: cmd == "/retry" && arg != "", target: arg}
+	switch {
+	case r.resume && c.Principal == nil:
+		a.system("Orchestrator is not paused. For a paused delegation use /retry CLI/model.")
+		return r, false
+	case r.retry:
+		if fields := strings.Fields(arg); len(fields) == 2 {
+			r.jobID, r.target = fields[0], fields[1]
+		}
+		if _, _, err := c.Target(r.target); err != nil {
+			a.fail(err.Error())
+			return r, false
+		}
+		if c.Paused == nil {
+			a.system("No paused delegation.")
+			return r, false
+		}
+	case c.Principal != nil && !r.resume:
+		a.system(principalPaused)
+		return r, false
+	case c.Paused != nil && !r.resume:
+		a.system(delegatePaused)
+		return r, false
+	}
+	return r, true
+}
+
+func (t *turnRun) dispatch(r turnRequest) error {
+	var err error
+	switch {
+	case r.resume:
+		_, err = t.coord.Resume(t.turnCtx, t.orchestrate, nil, t.show)
+	case r.retry:
+		gitStatus, _ := changes.Status(t.ctx)
+		h := t.conversation.snapshot()
+		h.Paused, h.PausedJobs = nil, nil
+		_, err = t.coord.RetryJob(t.turnCtx, r.jobID, r.target, session.Handoff(&h, gitStatus), t.orchestrate, nil, t.show)
+	default:
+		_, err = t.coord.Chat(t.turnCtx, instructions+r.text, t.orchestrate, nil, t.show)
+	}
+	return err
+}
+
+func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
+	if t.persistErr != nil {
+		return "", t.persistErr
+	}
+	if err := t.save(); err != nil {
+		return "", err
+	}
+	if err := t.modes.prepareAgent(t.ctx); err != nil {
+		return "", err
+	}
+	_, agent := t.conversation.active()
+	if agent == nil {
+		return "", nil
+	}
+	t.activity.working("Orchestrator · " + t.conversation.target())
+	text, err := t.conversation.turn(t.turnCtx, agent, input)
+	t.observe()
+	if text != "" {
+		t.replyMessage(text)
+	}
+	if harness.Quota(err) {
+		err = fmt.Errorf("%w: %w", session.ErrPrincipal, err)
+	}
+	return text, err
+}
+
+func (t *turnRun) show(j session.Job) {
+	if t.ctx.Err() != nil {
+		return
+	}
+	t.conversation.record(j)
+	t.activity.publish()
+	if j.State != session.StateRunning {
+		if err := t.save(); err != nil {
+			t.persistErr = err
+			return
+		}
+	}
+	if j.State == session.StateIntegrating {
+		return
+	}
+	label := jobLabel(j)
+	t.conversation.addEntry(session.Entry{Role: session.RoleSubagent, Title: label, Text: j.Result})
+	t.ui.Entry(tui.RoleSubagent, label, j.Result)
+	if j.Error != "" {
+		t.errorMessage(j.Error)
+	}
 }

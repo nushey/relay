@@ -15,7 +15,7 @@ import (
 func TestUsageCommand(t *testing.T) {
 	t.Run("no authenticated providers", func(t *testing.T) {
 		var out strings.Builder
-		a := &app{ui: captureUI(&out)}
+		a := &app{ui: captureUI(&out), coord: session.New(nil)}
 		if handled, err := a.command(t.Context(), "/usage"); !handled || err != nil {
 			t.Fatalf("/usage = %v, %v", handled, err)
 		}

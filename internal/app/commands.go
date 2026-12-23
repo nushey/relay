@@ -3,12 +3,9 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
-	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/harness"
-	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
 
@@ -48,181 +45,62 @@ func TUIConfig() tui.Config {
 func (a *app) command(ctx context.Context, text string) (bool, error) {
 	cmd, args, _ := strings.Cut(text, " ")
 	args = strings.TrimSpace(args)
-	c := a.coord
 	switch cmd {
 	case "/help":
 		a.system(help)
 	case "/models":
-		if a.coord != nil {
-			lines := a.modelList()
-			a.ui.SetModels(lines)
-			if len(lines) > 0 {
-				a.system(strings.Join(lines, "\n"))
-			}
-		}
+		a.modelsCommand()
 	case "/model":
-		if args == "" {
-			a.system("Orchestrator · " + a.conversation.target())
-			return true, nil
-		}
-		name, model, err := c.Target(args)
-		if err != nil {
-			return true, err
-		}
-		defer a.modes.hold()()
-		state := c.Snapshot()
-		h := a.conversation.snapshot()
-		h.Paused, h.PausedJobs, h.Principal = state.Paused, state.PausedJobs, state.Principal
-		gitStatus, _ := changes.Status(ctx)
-		handoff := session.Handoff(&h, gitStatus)
-		if err = a.open(ctx, name, model, ""); err != nil {
-			return true, err
-		}
-		c.Handoff = handoff
-		a.systemMessage("Switched to " + name + "/" + model + ". Previous history remains available in Relay.")
-		if c.Principal != nil {
-			return false, nil
-		}
-		return true, a.saveStarted()
+		return a.modelCommand(ctx, args)
 	case "/mode":
-		if args == "" {
-			mode, pending := a.modes.state()
-			line := "Mode · " + string(mode)
-			if pending != "" && pending != mode {
-				line += " (pending: " + string(pending) + ")"
-			}
-			a.system(line)
-			return true, nil
-		}
-		return true, a.modes.set(ctx, harness.Mode(args))
+		return true, a.modeCommand(ctx, args)
 	case "/default":
-		if args == "" {
-			if a.defaultTarget == "" {
-				a.system("No default model configured.")
-			} else {
-				a.system("Default · " + a.defaultTarget)
-			}
-			return true, nil
-		}
-		if args == "-" {
-			if err := a.store.SaveDefaultModel(""); err != nil {
-				return true, err
-			}
-			a.setDefaultTarget("")
-			a.system("Default model cleared.")
-			return true, nil
-		}
-		name, model, err := c.Target(args)
-		if err != nil {
-			return true, err
-		}
-		target := name + "/" + model
-		if err := a.store.SaveDefaultModel(target); err != nil {
-			return true, err
-		}
-		a.setDefaultTarget(target)
-		a.system("Default · " + target + " (used on next startup)")
+		return true, a.defaultCommand(args)
 	case "/new", "/clear":
 		return true, a.resetSession(ctx)
 	case "/resume":
 		return true, a.resumeSession(ctx)
 	case "/clean":
-		removed := a.removeWorktrees(ctx, a.cleanableWorktrees())
-		if removed == 0 {
-			a.system("No preserved worktrees to clean.")
-			return true, nil
-		}
-		a.system(fmt.Sprintf("Removed %d preserved worktree(s).", removed))
-		a.activity.publish()
-		return true, a.saveStarted()
+		return true, a.cleanCommand(ctx)
 	case "/skill":
-		skills := a.activeSkills()
-		if len(skills) > 0 {
-			a.publishSkills()
-		}
-		if len(skills) == 0 {
-			if name, _ := a.conversation.active(); name != "" {
-				a.system("No skills available for " + name + ".")
-			} else {
-				a.system("No skills available.")
-			}
-			return true, nil
-		}
-		if args != "" {
-			needle := strings.ToLower(args)
-			var filtered []harness.Skill
-			for _, s := range skills {
-				if strings.Contains(strings.ToLower(s.Name), needle) || strings.Contains(strings.ToLower(s.Description), needle) {
-					filtered = append(filtered, s)
-				}
-			}
-			skills = filtered
-			if len(skills) == 0 {
-				a.system("No matching skills.")
-				return true, nil
-			}
-		}
-		lines := make([]string, 0, len(skills))
-		for _, s := range skills {
-			if s.Description != "" {
-				lines = append(lines, "/"+s.Name+" · "+s.Description)
-			} else {
-				lines = append(lines, "/"+s.Name)
-			}
-		}
-		a.system(strings.Join(lines, "\n"))
+		a.skillCommand(args)
 	case "/jobs":
-		jobs := a.conversation.jobs()
-		if len(jobs) == 0 {
-			a.system("No delegations yet.")
-			return true, nil
-		}
-		for _, job := range jobs {
-			a.ui.Entry(tui.RoleSubagent, jobLabel(job), jobBody(job))
-		}
+		a.jobsCommand()
 	case "/diff":
-		h := a.conversation.snapshot()
-		if args == "" {
-			head, err := changes.Head(ctx)
-			if errors.Is(err, changes.ErrOutsideRepository) {
-				a.system("Not a Git repository: diff unavailable.")
-				return true, nil
-			}
-			if err != nil {
-				return true, err
-			}
-			current, err := changes.DiffFrom(ctx, head)
-			if err != nil {
-				return true, err
-			}
-			a.diff("Current state", describe(current, nil))
-			if h.TurnDiff != "" {
-				a.diff("Changes during the last turn", h.TurnDiff)
-			}
-		} else if diff, ok := h.Diffs[args]; ok {
-			a.diff("Changes during delegation "+args, diff)
-		} else {
-			return true, errors.New("unknown delegation")
-		}
+		return true, a.diffCommand(ctx, args)
 	case "/retry":
 		return false, nil
 	case "/usage":
-		return true, a.showUsage(ctx)
+		return true, a.usageCommand(ctx)
 	default:
-		name := strings.Fields(cmd)[0]
-		if strings.ContainsAny(name[1:], `/\.`) {
-			return false, nil
-		}
-		if a.hasActiveSkill(name[1:]) {
-			return false, nil
-		}
-		message := "unknown command " + name + ". "
-		if match := closest(name); match != "" {
-			message += "Did you mean " + match + "? "
-		}
-		return true, errors.New(message + "See /help")
+		return a.unknownCommand(cmd)
 	}
 	return true, nil
+}
+
+func (a *app) modeCommand(ctx context.Context, args string) error {
+	if args != "" {
+		return a.modes.set(ctx, harness.Mode(args))
+	}
+	mode, pending := a.modes.state()
+	line := "Mode · " + string(mode)
+	if pending != "" && pending != mode {
+		line += " (pending: " + string(pending) + ")"
+	}
+	a.system(line)
+	return nil
+}
+
+func (a *app) unknownCommand(cmd string) (bool, error) {
+	name := strings.Fields(cmd)[0]
+	if strings.ContainsAny(name[1:], `/\.`) || a.hasActiveSkill(name[1:]) {
+		return false, nil
+	}
+	message := "unknown command " + name + ". "
+	if match := closest(name); match != "" {
+		message += "Did you mean " + match + "? "
+	}
+	return true, errors.New(message + "See /help")
 }
 
 func closest(name string) string {

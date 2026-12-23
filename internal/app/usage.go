@@ -14,11 +14,7 @@ import (
 	"github.com/nushey/relay/internal/tui"
 )
 
-func (a *app) showUsage(ctx context.Context) error {
-	if a.coord == nil {
-		a.system("No authenticated providers available.")
-		return nil
-	}
+func (a *app) usageCommand(ctx context.Context) error {
 	models := a.coord.Models()
 	var names []string
 	for _, name := range slices.Sorted(maps.Keys(models)) {

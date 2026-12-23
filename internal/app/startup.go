@@ -36,61 +36,15 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 	}
 	var requestedTarget string
 	if len(args) == 1 && args[0] == "resume" {
-		sessions, skipped, err := store.List()
-		if err != nil {
+		if resumed, err := a.resumeAtStartup(ctx); err != nil || !resumed {
 			return err
 		}
-		for _, path := range skipped {
-			a.fail("Warning: skipped unreadable session file " + path)
-		}
-		if len(sessions) == 0 {
-			if len(skipped) != 0 {
-				return errors.New("no readable sessions in this project; skipped " + strings.Join(skipped, ", "))
-			}
-			return errors.New("no saved sessions in this project")
-		}
-		id := ask(tui.Prompt{Kind: tui.Select, Text: "Resume session", Options: sessionOptions(sessions, "")})
-		if ctx.Err() != nil || id == "" {
-			return nil
-		}
-		idx := slices.IndexFunc(sessions, func(h session.History) bool { return h.ID == id })
-		if idx < 0 {
-			return errors.New("invalid session")
-		}
-		selected := sessions[idx]
-		a.recoverWorktrees(&selected)
-		interrupted := markInterrupted(&selected)
-		if interrupted > 0 {
-			if err := store.Save(&selected); err != nil {
-				return err
-			}
-		}
-		a.conversation.load(selected)
-		a.replayHistory(selected.Entries, interrupted)
-		a.activity.publish()
 	} else if len(args) == 1 {
 		requestedTarget = args[0]
 	}
-	a.system("Discovering sessions and models…")
-	discovery := registry.DiscoverAll(ctx)
-	models, aliases, unavailable := discovery.Models, discovery.Aliases, discovery.Unavailable
-	a.skills = discovery.Skills
-	for _, name := range slices.Sorted(maps.Keys(unavailable)) {
-		a.fail(name + " unavailable · " + unavailable[name])
+	if found, err := a.discover(ctx); err != nil || !found {
+		return err
 	}
-	if len(models) == 0 {
-		if a.conversation.id() != "" {
-			ask(tui.Prompt{Kind: tui.Question, Text: "No CLI available. Press Enter to close history."})
-			return nil
-		}
-		return errors.New("no authenticated CLI with available models")
-	}
-	a.coord = session.New(models)
-	a.coord.Aliases = aliases
-	restored := a.conversation.snapshot()
-	a.coord.Restore(&restored)
-	a.prepareWorktrees(ctx)
-	a.publishModels()
 	a.resolveStartupTarget(requestedTarget)
 	path, err := os.Executable()
 	if err != nil {
@@ -107,14 +61,62 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 	a.updateStatus()
 	a.publishSkills()
 	a.system(help)
-	if a.coord.Principal != nil {
-		a.system(principalPaused)
-	} else if a.coord.Paused != nil {
-		a.system(delegatePaused)
-	}
+	a.announcePause()
 	a.ui.SetCycleMode(func() { a.modes.cycle(ctx) })
+	return a.converse(ctx)
+}
+
+func (a *app) resumeAtStartup(ctx context.Context) (bool, error) {
+	sessions, skipped, err := a.listSessions()
+	if err != nil {
+		return false, err
+	}
+	if len(sessions) == 0 {
+		if len(skipped) != 0 {
+			return false, errors.New("no readable sessions in this project; skipped " + strings.Join(skipped, ", "))
+		}
+		return false, errors.New("no saved sessions in this project")
+	}
+	id := a.prompter.ask(tui.Prompt{Kind: tui.Select, Text: "Resume session", Options: sessionOptions(sessions, "")})
+	if ctx.Err() != nil || id == "" {
+		return false, nil
+	}
+	selected, interrupted, err := a.selectSession(sessions, id)
+	if err != nil {
+		return false, err
+	}
+	a.conversation.load(selected)
+	a.replayHistory(selected.Entries, interrupted)
+	a.activity.publish()
+	return true, nil
+}
+
+func (a *app) discover(ctx context.Context) (bool, error) {
+	a.system("Discovering sessions and models…")
+	discovery := registry.DiscoverAll(ctx)
+	a.skills = discovery.Skills
+	for _, name := range slices.Sorted(maps.Keys(discovery.Unavailable)) {
+		a.fail(name + " unavailable · " + discovery.Unavailable[name])
+	}
+	if len(discovery.Models) == 0 {
+		if a.conversation.id() != "" {
+			a.prompter.ask(tui.Prompt{Kind: tui.Question, Text: "No CLI available. Press Enter to close history."})
+			return false, nil
+		}
+		return false, errors.New("no authenticated CLI with available models")
+	}
+	a.coord = session.New(discovery.Models)
+	a.coord.Aliases = discovery.Aliases
+	restored := a.conversation.snapshot()
+	a.coord.Restore(&restored)
+	a.prepareWorktrees(ctx)
+	a.publishModels()
+	return true, nil
+}
+
+func (a *app) converse(ctx context.Context) error {
 	for ctx.Err() == nil {
-		text := strings.TrimSpace(ask(tui.Prompt{Kind: tui.Chat, Text: "> "}))
+		text := strings.TrimSpace(a.prompter.ask(tui.Prompt{Kind: tui.Chat, Text: "> "}))
 		if strings.HasPrefix(text+" ", "/exit ") || ctx.Err() != nil {
 			return nil
 		}

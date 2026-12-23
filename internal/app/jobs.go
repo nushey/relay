@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nushey/relay/internal/session"
+	"github.com/nushey/relay/internal/tui"
 )
 
 func (a *app) jobTitle(job session.Job) string {
@@ -46,4 +47,15 @@ func jobBody(j session.Job) string {
 		parts = append(parts, "Saved patch: "+j.PatchPath)
 	}
 	return strings.Join(parts, "\n")
+}
+
+func (a *app) jobsCommand() {
+	jobs := a.conversation.jobs()
+	if len(jobs) == 0 {
+		a.system("No delegations yet.")
+		return
+	}
+	for _, job := range jobs {
+		a.ui.Entry(tui.RoleSubagent, jobLabel(job), jobBody(job))
+	}
 }
