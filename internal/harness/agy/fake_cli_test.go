@@ -1,0 +1,353 @@
+package agy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nushey/relay/internal/harness/process"
+	"github.com/nushey/relay/internal/testkit"
+)
+
+func TestSurvivingChild(t *testing.T) { testkit.SurvivingChild() }
+
+func sent(t *testing.T, a *agent, request string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	p, err := process.Start[acpFrame](ctx, process.Spec{Name: "Antigravity", Command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$", "--", request)
+		cmd.Env = append(os.Environ(), "RELAY_TEST_AGY=record")
+		return cmd
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := make(chan acpFrame, 1)
+	a.Process, a.done, a.pending = p, make(chan struct{}), map[string]acpPending{`"recorded"`: {ch: recorded}}
+	go a.dispatch()
+	defer a.Close()
+	var stream string
+	if err := json.Unmarshal((<-recorded).Result, &stream); err != nil {
+		t.Fatal(err)
+	}
+	return stream
+}
+
+func recordReply(request string) {
+	fmt.Println(request)
+	var stream []byte
+	chunk := make([]byte, 4096)
+	for !bytes.Contains(stream, []byte("\n")) {
+		n, err := os.Stdin.Read(chunk)
+		if err != nil {
+			os.Exit(2)
+		}
+		stream = append(stream, chunk[:n]...)
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"id": "recorded", "result": string(stream)})
+	os.Exit(0)
+}
+
+func TestAgyProcess(t *testing.T) {
+	mode := os.Getenv("RELAY_TEST_AGY")
+	if mode == "" {
+		return
+	}
+	if mode == "record" {
+		recordReply(os.Args[3])
+	}
+	if strings.HasPrefix(mode, "usage-") {
+		switch mode {
+		case "usage-ok":
+			fmt.Println(`{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini","buckets":[{"window":"5h","name":"Five Hour","remaining_fraction":0.25,"reset_time":"2026-12-22T21:00:00Z"},{"window":"weekly","remaining_fraction":1.2,"reset_time":""},{"window":"skip","remaining_fraction":null}]},{"name":"Claude","buckets":[{"name":"Monthly","remaining_fraction":-0.1,"reset_time":"2026-12-31T00:00:00Z"}]}]}}}`)
+		case "usage-empty":
+			fmt.Println(`{"status":"SUCCESS","command":{"data":{"groups":[]}}}`)
+		case "usage-fail":
+			fmt.Println(`{"status":"ERROR","message":"not signed in"}`)
+		case "usage-stderr":
+			fmt.Fprintln(os.Stderr, "usage command failed")
+			os.Exit(2)
+		case "usage-invalid":
+			fmt.Println(`not-json`)
+		}
+		os.Exit(0)
+	}
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	if mode == "reply-and-exit" {
+		var request acpFrame
+		if err := in.Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		_ = out.Encode(map[string]any{"id": request.ID, "error": map[string]any{"code": -32603, "message": "RESOURCE_EXHAUSTED"}})
+		os.Exit(0)
+	}
+	read := func(method string) acpFrame {
+		t.Helper()
+		var f acpFrame
+		if err := in.Decode(&f); err != nil || f.Method != method {
+			t.Fatalf("expected %s, got %+v, %v", method, f, err)
+		}
+		return f
+	}
+	send := func(message map[string]any) {
+		t.Helper()
+		message["jsonrpc"] = "2.0"
+		if err := out.Encode(message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply := func(f acpFrame, result string) {
+		t.Helper()
+		send(map[string]any{"id": f.ID, "result": json.RawMessage(result)})
+	}
+	if mode == "unsupported" {
+		reply(read("initialize"), `{"protocolVersion":1,"agentCapabilities":{}}`)
+		return
+	}
+	reply(read("initialize"), `{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}`)
+	method := "session/new"
+	if mode == "resume" || mode == "load" || mode == "missing" || mode == "mismatch" {
+		method = "session/resume"
+	}
+	session := read(method)
+	if mode == "load" || mode == "missing" {
+		send(map[string]any{"id": session.ID, "error": map[string]any{"code": -32603, "message": "Failed to read session; retry, or load it with session/load"}})
+		session = read("session/load")
+	}
+	if mode == "missing" {
+		send(map[string]any{"id": session.ID, "error": map[string]any{"code": -32002, "message": "Session not found"}})
+		os.Exit(0)
+	}
+	if mode == "authentication" {
+		send(map[string]any{"id": session.ID, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
+		os.Exit(0)
+	}
+	var params struct {
+		SessionID string `json:"sessionId"`
+		CWD       string `json:"cwd"`
+		Servers   []struct {
+			Command string              `json:"command"`
+			Args    []string            `json:"args"`
+			Env     []map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(session.Params, &params); err != nil || params.CWD == "" || params.Servers == nil {
+		t.Fatalf("invalid session params: %s (%v)", session.Params, err)
+	}
+	if mode == "orchestrator" || mode == "resume" || mode == "load" {
+		if len(params.Servers) != 1 || params.Servers[0].Command != "relay" ||
+			!reflect.DeepEqual(params.Servers[0].Args, []string{"mcp"}) ||
+			len(params.Servers[0].Env) != 2 || params.Servers[0].Env[0]["value"] != "localhost:8080" ||
+			params.Servers[0].Env[1]["value"] != "sensitive" {
+			t.Fatalf("invalid MCP config: %s", session.Params)
+		}
+	} else if len(params.Servers) != 0 {
+		t.Fatalf("worker got MCP config: %s", session.Params)
+	}
+	if cwd, _ := os.Getwd(); params.CWD != cwd {
+		t.Fatalf("session cwd = %q, process cwd = %q", params.CWD, cwd)
+	}
+	if (mode == "resume" || mode == "load") && params.SessionID != "native-session" {
+		t.Fatalf("unexpected session to resume: %q", params.SessionID)
+	}
+	sessionID := `"sessionId":"native-session",`
+	if mode == "load" {
+		sessionID = ""
+	}
+	selected, _ := strings.CutPrefix(mode, "mode:")
+	if selected == "default" || selected == "auto" || selected == "reject-set" || strings.HasPrefix(mode, "live-mode") {
+		sessionID += `"modes":{"currentModeId":"plan","availableModes":[{"id":"default"},{"id":"auto"}]},`
+	}
+	reply(session, `{`+sessionID+`"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"default","options":[{"value":"default"},{"group":"favorites","options":[{"value":"chosen"}]}]}]}`)
+	if mode == "commands" {
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"plan","description":"Plan\n  task"},{"name":"build","description":"Build\tapp"},{"name":"build","description":"Duplicate"},{"name":"","description":"Empty"}]}}`)})
+		_, _ = os.Stdin.Read(make([]byte, 16))
+		os.Exit(0)
+	}
+	if mode == "no-commands" {
+		_, _ = os.Stdin.Read(make([]byte, 16))
+		os.Exit(0)
+	}
+	if selected == "default" || selected == "auto" || selected == "reject-set" || strings.HasPrefix(mode, "live-mode") {
+		change := read("session/set_mode")
+		if selected == "reject-set" {
+			send(map[string]any{"id": change.ID, "error": map[string]any{"code": -32602, "message": "mode denied"}})
+			os.Exit(0)
+		}
+		if !strings.HasPrefix(mode, "live-mode") && string(change.Params) != `{"modeId":"`+selected+`","sessionId":"native-session"}` {
+			t.Fatalf("unexpected mode request: %s", change.Params)
+		}
+		reply(change, `{}`)
+	}
+	model := read("session/set_config_option")
+	if !strings.Contains(string(model.Params), `"value":"chosen"`) {
+		t.Fatalf("unexpected model request: %s", model.Params)
+	}
+	reply(model, `{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"chosen"}]}`)
+	if mode == "blocked" {
+		_, _ = os.Stdin.Read(make([]byte, 1))
+		testkit.HangWithChild()
+	}
+	prompt := read("session/prompt")
+	if os.Getenv("RELAY_TEST_GUARD") != "" && !strings.Contains(string(prompt.Params), "strictly read-only") {
+		t.Fatalf("missing read-only guard: %s", prompt.Params)
+	}
+	if mode == "live-mode" {
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"lm1","title":"running sensitive","status":"in_progress"}}`)})
+		var modes []string
+		for range 2 {
+			req := read("session/set_mode")
+			var p struct {
+				ModeID string `json:"modeId"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			modes = append(modes, p.ModeID)
+			reply(req, `{}`)
+		}
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call_update","toolCallId":"lm1","status":"completed"}}`)})
+		send(map[string]any{"method": "session/update", "params": map[string]any{
+			"sessionId": "native-session",
+			"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": strings.Join(modes, ",")}},
+		}})
+		reply(prompt, `{"stopReason":"end_turn"}`)
+		os.Exit(0)
+	}
+	if mode == "live-mode-reject" {
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"lmr1","title":"waiting","status":"in_progress"}}`)})
+		req := read("session/set_mode")
+		send(map[string]any{"id": req.ID, "error": map[string]any{"code": -32602, "message": "mode switch refused"}})
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call_update","toolCallId":"lmr1","status":"completed"}}`)})
+		reply(prompt, `{"stopReason":"end_turn"}`)
+		os.Exit(0)
+	}
+	if mode == "live-mode-late-ack" || mode == "live-mode-late-reject" || mode == "live-mode-no-ack" {
+		started := func(id string) {
+			send(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": "native-session",
+				"update":    map[string]any{"sessionUpdate": "tool_call", "toolCallId": id, "title": id, "status": "in_progress"},
+			}})
+		}
+		started("prompt-read")
+		change := read("session/set_mode")
+		started("set-mode-read")
+		read("session/cancel")
+		switch mode {
+		case "live-mode-late-ack":
+			reply(change, `{}`)
+		case "live-mode-late-reject":
+			send(map[string]any{"id": change.ID, "error": map[string]any{"code": -32602, "message": "mode switch refused"}})
+		}
+		reply(prompt, `{"stopReason":"cancelled"}`)
+		_, _ = os.Stdin.Read(make([]byte, 16))
+		os.Exit(0)
+	}
+	if mode == "stuck" {
+		testkit.HangWithChild()
+	}
+	if mode == "late-cancel" || mode == "blocked-cancel" || mode == "late-permission" || mode == "pending-permission" {
+		started := map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"g1","title":"gate","status":"in_progress"}}`)}
+		ask := map[string]any{"id": "perm", "method": "session/request_permission", "params": json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"Late"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)}
+		done := `{"stopReason":"end_turn"}`
+		switch mode {
+		case "late-cancel":
+			send(started)
+			reply(prompt, done)
+			read("test/noise")
+			read("session/cancel")
+			reply(read("session/prompt"), done)
+		case "blocked-cancel":
+			send(started)
+			reply(prompt, done)
+			testkit.HangWithChild()
+		case "pending-permission":
+			send(ask)
+			reply(prompt, done)
+			read("")
+		case "late-permission":
+			reply(prompt, done)
+			read("test/noise")
+			send(ask)
+			answer := read("")
+			send(started)
+			reply(read("session/prompt"), done)
+			if !strings.Contains(string(answer.Result), `"optionId":"no"`) {
+				os.Exit(4)
+			}
+		}
+		_, _ = os.Stdin.Read(make([]byte, 16))
+		os.Exit(0)
+	}
+	if mode == "cancel" {
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"wait","status":"in_progress"}}`)})
+		if cancel := read("session/cancel"); len(cancel.ID) != 0 || string(cancel.Params) != `{"sessionId":"native-session"}` {
+			t.Fatalf("unexpected cancellation: %+v", cancel)
+		}
+		reply(prompt, `{"stopReason":"cancelled"}`)
+		prompt = read("session/prompt")
+	}
+	if mode == "exit" {
+		os.Stderr.WriteString("key sensitive")
+		os.Exit(3)
+	}
+	if mode == "malformed-permission" {
+		send(map[string]any{"id": "bad-perm", "method": "session/request_permission", "params": json.RawMessage(`"not-an-object"`)})
+		permReply := read("")
+		if string(permReply.ID) != `"bad-perm"` || permReply.Error == nil || permReply.Error.Code != -32602 || permReply.Error.Message != "Invalid Antigravity permission request" {
+			t.Fatalf("unexpected malformed permission reply: %+v", permReply)
+		}
+		send(map[string]any{"id": prompt.ID, "error": map[string]any{"code": -32602, "message": permReply.Error.Message}})
+		os.Exit(0)
+	}
+	if mode == "permission-exit" || mode == "permission-stuck" {
+		send(map[string]any{"id": "perm", "method": "session/request_permission", "params": json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"Wait test"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)})
+		if mode == "permission-stuck" {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+		}
+		os.Exit(3)
+	}
+	if mode == "close-waits-permission" {
+		send(map[string]any{"id": "perm", "method": "session/request_permission", "params": json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"Wait test"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)})
+		_, _ = os.Stdin.Read(make([]byte, 16))
+		os.Exit(0)
+	}
+	send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"go test sensitive","status":"in_progress"}}`)})
+	send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"tool output"}}]}}`)})
+	if mode == "quota" {
+		send(map[string]any{"method": "session/update", "params": map[string]any{
+			"sessionId": "native-session",
+			"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": "partial sensitive"}},
+		}})
+		send(map[string]any{"id": prompt.ID, "error": map[string]any{"code": -32603, "message": "RESOURCE_EXHAUSTED"}})
+		os.Exit(0)
+	}
+	options := `[{"optionId":"always","kind":"allow_always"},{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]`
+	if mode == "always" {
+		options = `[{"optionId":"never","kind":"reject_always"},{"optionId":"always","kind":"allow_always"}]`
+	}
+	send(map[string]any{"id": "permission", "method": "session/request_permission", "params": json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"Test sensitive"},"options":` + options + `}`)})
+	permission := read("")
+	want := map[string]string{"orchestrator": "yes", "always": "always", "mode:yolo": "yes"}[mode]
+	if want == "" {
+		want = "no"
+	}
+	if string(permission.ID) != `"permission"` || !strings.Contains(string(permission.Result), `"optionId":"`+want+`"`) {
+		t.Fatalf("unexpected permission response: %+v", permission)
+	}
+	for _, chunk := range []string{"hello ", "world"} {
+		send(map[string]any{"method": "session/update", "params": map[string]any{
+			"sessionId": "native-session",
+			"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": chunk}},
+		}})
+	}
+	reply(prompt, `{"stopReason":"end_turn"}`)
+	os.Exit(0)
+}

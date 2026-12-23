@@ -1,0 +1,178 @@
+package harnesstest
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nushey/relay/internal/harness"
+)
+
+type Conformance struct {
+	Name, Prompt, Secret             string
+	Approve                          bool
+	RedactsApproval, RedactsProgress bool
+
+	Open, Quota, FailWithSecret func(*testing.T, harness.Options) (harness.Agent, error)
+	MissingSession, RejectMode  func(*testing.T) (harness.Agent, error)
+	Cancel                      func(*testing.T, harness.Options) (harness.Agent, func(*testing.T, string), error)
+}
+
+func (c Conformance) Run(t *testing.T) {
+	t.Run("lifecycle model and permission", func(t *testing.T) {
+		var approved, leaked, approvalRedacted, progressRedacted bool
+		opts := harness.Options{
+			Secret: c.Secret,
+			Host: Host{
+				OnApprove: func(p harness.Permission) bool {
+					approved = true
+					if strings.Contains(p.Action, c.Secret) || strings.Contains(p.Detail, c.Secret) {
+						leaked = true
+					}
+					if strings.Contains(p.Action, "[redacted]") || strings.Contains(p.Detail, "[redacted]") {
+						approvalRedacted = true
+					}
+					return c.Approve
+				},
+				OnProgress: func(msg string) {
+					if strings.Contains(msg, c.Secret) {
+						leaked = true
+					}
+					if strings.Contains(msg, "[redacted]") {
+						progressRedacted = true
+					}
+				},
+			},
+		}
+		agent, err := c.Open(t, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !agent.Alive() {
+			t.Fatal("agent reported dead immediately after open")
+		}
+		if agent.ID() == "" {
+			t.Fatal("agent returned empty ID")
+		}
+		if _, err := agent.Turn(t.Context(), c.Prompt); err != nil {
+			agent.Close()
+			t.Fatal(err)
+		}
+		if agent.Model() == "" {
+			agent.Close()
+			t.Fatal("agent returned empty Model after turn")
+		}
+		if !approved {
+			agent.Close()
+			t.Fatal("permission callback was not invoked")
+		}
+		if leaked || (c.RedactsApproval && !approvalRedacted) || (c.RedactsProgress && !progressRedacted) {
+			agent.Close()
+			t.Fatalf("redaction check failed: leaked=%v approvalRedacted=%v progressRedacted=%v", leaked, approvalRedacted, progressRedacted)
+		}
+		agent.Close()
+		if agent.Alive() {
+			t.Fatal("agent reported alive after Close")
+		}
+	})
+
+	t.Run("quota error", func(t *testing.T) {
+		agent, err := c.Quota(t, harness.Options{Secret: c.Secret})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer agent.Close()
+		_, err = agent.Turn(t.Context(), c.Prompt)
+		var hErr *harness.Error
+		if !errors.Is(err, harness.ErrQuota) || !harness.Quota(err) || !errors.As(err, &hErr) || hErr.Harness != c.Name || hErr.Kind != harness.KindQuota {
+			t.Fatalf("quota turn error = %v", err)
+		}
+	})
+
+	t.Run("missing session", func(t *testing.T) {
+		agent, err := c.MissingSession(t)
+		if agent != nil {
+			agent.Close()
+		}
+		if !errors.Is(err, harness.ErrSessionNotFound) {
+			t.Fatalf("missing session error = %v", err)
+		}
+	})
+
+	t.Run("mode rejection", func(t *testing.T) {
+		agent, err := c.RejectMode(t)
+		if err == nil {
+			defer agent.Close()
+			_, err = agent.Turn(t.Context(), "hello")
+		}
+		if !errors.Is(err, harness.ErrModeRejected) {
+			t.Fatalf("mode rejection error = %v", err)
+		}
+	})
+
+	t.Run("mid-turn cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		agent, reached, err := c.Cancel(t, harness.Options{Host: Host{OnProgress: func(string) { cancel() }}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply string
+		result := make(chan error, 1)
+		go func() {
+			var err error
+			reply, err = agent.Turn(ctx, c.Prompt)
+			result <- err
+		}()
+		select {
+		case err = <-result:
+		case <-time.After(15 * time.Second):
+			t.Fatal("cancelled turn did not stop")
+		}
+		defer agent.Close()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled turn error = %v", err)
+		}
+		reached(t, reply)
+	})
+
+	t.Run("secret redaction in error", func(t *testing.T) {
+		var leaked, sawProgRedacted bool
+		agent, err := c.FailWithSecret(t, harness.Options{
+			Secret: c.Secret,
+			Host: Host{OnProgress: func(msg string) {
+				if strings.Contains(msg, c.Secret) {
+					leaked = true
+				}
+				if strings.Contains(msg, "[redacted]") {
+					sawProgRedacted = true
+				}
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer agent.Close()
+		_, err = agent.Turn(t.Context(), c.Prompt)
+		if err == nil || strings.Contains(err.Error(), c.Secret) || !strings.Contains(err.Error(), "[redacted]") || leaked || (c.RedactsProgress && !sawProgRedacted) {
+			t.Fatalf("secret redaction check failed: error=%v progressLeaked=%v sawProgRedacted=%v", err, leaked, sawProgRedacted)
+		}
+	})
+}
+
+func CheckApproval(t *testing.T, allow, deny string, answer func(*testing.T, harness.Options) string) {
+	t.Helper()
+	if reply := answer(t, harness.Options{Secret: "hidden"}); !strings.Contains(reply, deny) {
+		t.Fatalf("reply without a host = %s", reply)
+	}
+	var asked []harness.Permission
+	host := Host{OnApprove: func(p harness.Permission) bool { asked = append(asked, p); return true }}
+	if reply := answer(t, harness.Options{Secret: "hidden", Host: host}); !strings.Contains(reply, allow) {
+		t.Fatalf("approved reply = %s", reply)
+	}
+	if len(asked) != 1 || strings.Contains(asked[0].Action+asked[0].Detail, "hidden") || !strings.Contains(asked[0].Detail, "[redacted]") {
+		t.Fatalf("permissions = %+v", asked)
+	}
+}

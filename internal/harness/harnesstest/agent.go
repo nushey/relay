@@ -1,0 +1,39 @@
+package harnesstest
+
+import (
+	"context"
+
+	"github.com/nushey/relay/internal/harness"
+)
+
+type Agent struct {
+	NativeID, ModelName string
+	Closed              bool
+	OnTurn              func(context.Context, string) (string, error)
+	OnSetMode           func(context.Context, harness.Mode) error
+	OnSkills            func() []harness.Skill
+}
+
+func (a *Agent) Turn(ctx context.Context, input string) (string, error) { return a.OnTurn(ctx, input) }
+
+func (a *Agent) SetMode(ctx context.Context, mode harness.Mode) error {
+	if a.OnSetMode == nil {
+		return harness.ErrLiveModeUnsupported
+	}
+	return a.OnSetMode(ctx, mode)
+}
+
+func (a *Agent) Skills() []harness.Skill {
+	if a.OnSkills == nil {
+		return nil
+	}
+	return a.OnSkills()
+}
+
+func (a *Agent) Model() string { return a.ModelName }
+
+func (a *Agent) ID() string { return a.NativeID }
+
+func (a *Agent) Alive() bool { return !a.Closed }
+
+func (a *Agent) Close() { a.Closed = true }

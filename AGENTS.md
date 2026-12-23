@@ -12,6 +12,8 @@
 
 - Maintain a single Go binary for Windows and Linux using Bubble Tea v2 with `lipgloss` v2 for the TUI and `relay mcp` for the internal stdio MCP server.
 - Keep session state, target resolution, and turn serialization in `internal/session`. Route both terminal and MCP actions through the same coordinator. Isolate CLI commands, protocols, and capabilities inside `internal/harness`.
+- Keep the harness contract in `internal/harness`, which imports no Relay package. Each adapter (`claude`, `codex`, `agy`) imports only `harness` and `harness/process`, and requests approval only through `Options.Approve`. In production code, only `harness/registry` imports the adapters: open, discover, and query CLIs through it.
+- Keep session flow in `internal/app` and only process startup in `cmd/relay`. App state belongs to `conversation`, `modes`, `prompter`, and `activity`: use their operations, never their fields. Take locks in the order mode transition, save, state; never nest state locks; hold only the transition and prompt locks while waiting for a CLI or the user. `conversation` may call the coordinator under its state lock, so the coordinator must never call the app under its own.
 - Use authenticated local subscriptions for Claude Code, Codex, and Antigravity (`agy`). Preserve each CLI's native rules, skills, and MCP servers. Do not copy installations, store credentials, use API keys, or edit permanent CLI configs.
 - Apply the global `/mode` (`ask`, `auto`, `yolo`; `ask` by default) to the orchestrator and subagents through launch flags and protocol parameters only. Report a mode that a CLI does not apply, and never fall back to a more permissive one.
 - Discover models from each harness. Start plain `relay` with the saved global `/default` target when available (falling back to `codex → claude → agy`); resolve delegation targets as explicit request > orchestrator choice. Pause on quota exhaustion until the user decides how to continue.
@@ -20,5 +22,8 @@
 ## Verification
 
 - Test local behavior with simulated processes and temporary repositories. Reserve live subscriptions for end-to-end integration checks.
+- Place unit tests beside the code, in a test file named after the production file they cover. Put flows that cross packages in `test/integration`.
+- Take Git, config folder, and child-process test setup from `internal/testkit`, which imports only the standard library. Take the fake agent and the conformance suite from `internal/harness/harnesstest`; every adapter must pass that suite. Never import either package from production code.
+- Wait on signals in tests; use `time.Sleep` only where no observable signal exists.
 - Run targeted package tests for changes, and `go test ./...`, `go vet ./...`, and `go build ./cmd/relay` to validate the repo.
 - Record Windows and Linux results separately and explicitly note unverified integrations. Cross-compilation alone does not prove interactive terminal behavior on the target OS.

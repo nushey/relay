@@ -1,0 +1,146 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/nushey/relay/internal/changes"
+	"github.com/nushey/relay/internal/session"
+)
+
+func worktreeName(jobID string) string {
+	return jobID[:min(len(jobID), 12)]
+}
+
+func (a *app) prepareWorktrees(ctx context.Context) {
+	a.coord.WorktreesSupported = false
+	root, err := changes.Root(ctx)
+	if err != nil {
+		return
+	}
+	a.coord.WorktreesSupported = changes.CheckMergeTreeSupport(ctx) == nil
+	sessions, _, err := a.store.List()
+	if err != nil {
+		a.fail("Warning: could not prune worktrees: " + err.Error())
+		return
+	}
+	var keep []string
+	for _, h := range append(sessions, a.conversation.snapshot()) {
+		for _, job := range h.Jobs {
+			if job.State == session.StateIntegrating {
+				keep = append(keep, worktreeName(job.ID))
+			}
+			if job.WorktreePath != "" {
+				keep = append(keep, filepath.Base(job.WorktreePath))
+			}
+		}
+	}
+	if err := changes.PruneWorktrees(ctx, root, a.store.WorktreesDir(), keep); err != nil {
+		a.fail("Warning: could not prune worktrees: " + err.Error())
+	}
+}
+
+func (a *app) recoverWorktrees(h *session.History) {
+	for i, job := range h.Jobs {
+		if job.State != session.StateIntegrating {
+			continue
+		}
+		if job.WorktreePath != "" {
+			continue
+		}
+		dir := filepath.Join(a.store.WorktreesDir(), worktreeName(job.ID))
+		if info, err := os.Lstat(dir); err == nil && info.IsDir() {
+			h.Jobs[i].WorktreePath = dir
+		}
+	}
+}
+
+func (a *app) preservedWorktrees() []string {
+	entries, err := os.ReadDir(a.store.WorktreesDir())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		a.fail("Warning: could not list worktrees: " + err.Error())
+	}
+	var dirs []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			dirs = append(dirs, filepath.Join(a.store.WorktreesDir(), entry.Name()))
+		}
+	}
+	return dirs
+}
+
+func (a *app) cleanableWorktrees() []string {
+	sessions, skipped, err := a.store.ListProject()
+	if err != nil || len(skipped) > 0 {
+		reason := strings.Join(skipped, ", ")
+		if err != nil {
+			reason = err.Error()
+		}
+		a.fail("Warning: kept orphaned worktrees because saved sessions could not be read: " + reason)
+		return a.sessionWorktrees()
+	}
+	activeID := a.conversation.id()
+	var dirs, names []string
+	for _, h := range sessions {
+		if h.ID == activeID {
+			continue
+		}
+		for _, job := range h.Jobs {
+			if job.WorktreePath != "" {
+				dirs = append(dirs, job.WorktreePath)
+			}
+			if job.State == session.StateIntegrating {
+				names = append(names, worktreeName(job.ID))
+			}
+		}
+	}
+	return slices.DeleteFunc(a.preservedWorktrees(), func(dir string) bool {
+		return slices.Contains(dirs, dir) || slices.Contains(names, filepath.Base(dir))
+	})
+}
+
+func (a *app) sessionWorktrees() []string {
+	var dirs []string
+	for _, job := range a.conversation.jobs() {
+		if job.WorktreePath == "" {
+			continue
+		}
+		if _, err := os.Lstat(job.WorktreePath); err == nil {
+			dirs = append(dirs, job.WorktreePath)
+		}
+	}
+	return dirs
+}
+
+func (a *app) removeWorktrees(ctx context.Context, dirs []string) int {
+	root := projectRoot(ctx)
+	removed := 0
+	for _, dir := range dirs {
+		if filepath.Dir(dir) != a.store.WorktreesDir() {
+			continue
+		}
+		if err := changes.RemoveWorktree(ctx, root, dir); err != nil {
+			a.fail("Warning: could not remove worktree " + dir + ": " + err.Error())
+			continue
+		}
+		removed++
+		a.conversation.dropWorktree(a.coord, dir)
+	}
+	return removed
+}
+
+func (a *app) cleanCommand(ctx context.Context) error {
+	removed := a.removeWorktrees(ctx, a.cleanableWorktrees())
+	if removed == 0 {
+		a.system("No preserved worktrees to clean.")
+		return nil
+	}
+	a.system(fmt.Sprintf("Removed %d preserved worktree(s).", removed))
+	a.activity.publish()
+	return a.saveStarted()
+}
