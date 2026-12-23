@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,9 +22,10 @@ var cancelGrace = 5 * time.Second
 
 func grace(ctx context.Context) (context.Context, func()) {
 	wait, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	limit := cancelGrace
 	stop := context.AfterFunc(ctx, func() {
 		select {
-		case <-time.After(cancelGrace):
+		case <-time.After(limit):
 			cancel()
 		case <-wait.Done():
 		}
@@ -87,9 +89,48 @@ type launched struct {
 	family *tree
 }
 
-func launch(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, name, executable string, args ...string) (launched, error) {
+func isolate(cmd *exec.Cmd, workDir string) {
+	if workDir == "" {
+		return
+	}
+	cmd.Dir = workDir
+	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}, strings.ToUpper(name))
+	})
+}
+
+func RunCommand(ctx context.Context, workDir, command string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := shellCommand(ctx, command)
+	isolate(cmd, workDir)
+	output := &stderrTail{}
+	cmd.Stdout, cmd.Stderr = output, output
+	cmd.WaitDelay = 5 * time.Second
+	family := trackTree(cmd)
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("start command: %w", err)
+	}
+	family.started()
+	err := cmd.Wait()
+	family.release()
+	switch {
+	case ctx.Err() != nil:
+		err = ctx.Err()
+	case errors.Is(err, exec.ErrWaitDelay):
+		err = nil
+	}
+	if err != nil {
+		return output.String(), fmt.Errorf("run command: %w", err)
+	}
+	return output.String(), nil
+}
+
+func launch(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, workDir, name, executable string, args ...string) (launched, error) {
 	stderr := &stderrTail{}
 	cmd := command(ctx, executable, args...)
+	isolate(cmd, workDir)
 	cmd.Stderr = stderr
 	cmd.WaitDelay = 5 * time.Second
 	stdin, err := cmd.StdinPipe()
@@ -125,9 +166,9 @@ type process[Frame any] struct {
 	done    chan struct{}
 }
 
-func startProcess[Frame any](ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, name, secret, executable string, args ...string) (*process[Frame], error) {
+func startProcess[Frame any](ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, workDir, name, secret, executable string, args ...string) (*process[Frame], error) {
 	ctx, cancel := context.WithCancel(ctx)
-	proc, err := launch(ctx, command, name, executable, args...)
+	proc, err := launch(ctx, command, workDir, name, executable, args...)
 	if err != nil {
 		cancel()
 		return nil, err

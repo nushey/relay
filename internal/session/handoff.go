@@ -11,6 +11,7 @@ const (
 	replyHead    = 200
 	replyTail    = 400
 	statusLimit  = 10
+	jobLimit     = 8
 )
 
 type exchange struct {
@@ -20,7 +21,9 @@ type exchange struct {
 
 func Handoff(h *History, gitStatus string) string {
 	var lines []string
-	if h.Paused != nil {
+	if len(h.PausedJobs) > 1 {
+		lines = append(lines, fmt.Sprintf("Pending: %d subagents paused on quota are waiting for retry.", len(h.PausedJobs)))
+	} else if len(h.PausedJobs) == 1 || h.Paused != nil {
 		lines = append(lines, "Pending: a subagent paused on quota is waiting for retry.")
 	}
 	if h.Principal != nil {
@@ -40,7 +43,7 @@ func Handoff(h *History, gitStatus string) string {
 		}
 	}
 	if len(h.Jobs) > 0 {
-		start := max(0, len(h.Jobs)-5)
+		start := max(0, len(h.Jobs)-jobLimit)
 		lines = append(lines, "Recent delegations:")
 		for _, j := range h.Jobs[start:] {
 			entry := fmt.Sprintf("- %s · %s/%s · %s", j.ID, j.Harness, j.Model, j.State)

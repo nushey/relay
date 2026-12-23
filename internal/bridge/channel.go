@@ -27,6 +27,7 @@ type delegateRequest struct {
 	Model   string `json:"model,omitempty"`
 	Task    string `json:"task"`
 	Context string `json:"context,omitempty"`
+	Access  string `json:"access,omitempty" jsonschema:"read for work that changes no files, write (default) otherwise"`
 }
 
 type query struct {
@@ -38,13 +39,17 @@ type catalog struct {
 }
 
 type delegation struct {
-	ID       string   `json:"id"`
-	Harness  string   `json:"harness"`
-	Model    string   `json:"model"`
-	Observed string   `json:"observed_model,omitempty"`
-	State    string   `json:"state"`
-	Result   string   `json:"result,omitempty"`
-	Denied   []string `json:"denied_actions,omitempty"`
+	ID            string   `json:"id"`
+	Harness       string   `json:"harness"`
+	Model         string   `json:"model"`
+	Observed      string   `json:"observed_model,omitempty"`
+	State         string   `json:"state"`
+	Result        string   `json:"result,omitempty"`
+	Denied        []string `json:"denied_actions,omitempty"`
+	Access        string   `json:"access,omitempty"`
+	ConflictFiles []string `json:"conflict_files,omitempty"`
+	WorktreePath  string   `json:"worktree_path,omitempty"`
+	PatchPath     string   `json:"patch_path,omitempty"`
 }
 
 func public(j session.Job, secret string) delegation {
@@ -56,15 +61,30 @@ func public(j session.Job, secret string) delegation {
 		}
 		return text
 	}
-	result := strings.TrimSpace(redact(j.Result))
-	var denied []string
-	for _, action := range j.Denied {
-		denied = append(denied, redact(action))
+	redactAll := func(list []string) []string {
+		var out []string
+		for _, text := range list {
+			out = append(out, redact(text))
+		}
+		return out
 	}
-	if j.Error != "" {
+	result := strings.TrimSpace(redact(j.Result))
+	if j.Error != "" && j.State != session.StateCompleted {
 		result = ""
 	}
-	return delegation{j.ID, j.Harness, j.Model, j.Observed, string(j.State), result, denied}
+	return delegation{
+		ID:            j.ID,
+		Harness:       redact(j.Harness),
+		Model:         redact(j.Model),
+		Observed:      redact(j.Observed),
+		State:         string(j.State),
+		Result:        result,
+		Denied:        redactAll(j.Denied),
+		Access:        redact(string(j.Access)),
+		ConflictFiles: redactAll(j.ConflictFiles),
+		WorktreePath:  redact(j.WorktreePath),
+		PatchPath:     redact(j.PatchPath),
+	}
 }
 
 func Listen(c *session.Coordinator) (Channel, func() error, error) {
@@ -94,6 +114,7 @@ func Listen(c *session.Coordinator) (Channel, func() error, error) {
 					Model:   req.Model,
 					Task:    req.Task,
 					Context: req.Context,
+					Access:  session.Access(req.Access),
 				})
 				response = public(job, channel.Secret)
 			}
@@ -103,7 +124,7 @@ func Listen(c *session.Coordinator) (Channel, func() error, error) {
 				var job session.Job
 				job, err = c.Lookup(q.ID)
 				if r.URL.Path == "/agent_status" {
-					job.Result, job.Error, job.Denied = "", "", nil
+					job.Result, job.Error, job.Denied, job.WorktreePath, job.PatchPath = "", "", nil, "", ""
 				}
 				response = public(job, channel.Secret)
 			}

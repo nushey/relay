@@ -70,7 +70,7 @@ func openCodex(ctx context.Context, command func(context.Context, string, ...str
 }
 
 func startCodex(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options Options) (*Codex, error) {
-	p, err := startProcess[codexMessage](ctx, command, "Codex", options.Secret, "codex", "app-server", "--stdio")
+	p, err := startProcess[codexMessage](ctx, command, options.WorkDir, "Codex", options.Secret, "codex", "app-server", "--stdio")
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +128,18 @@ func (c *Codex) openThread(ctx context.Context, executable, endpoint, model, res
 	if model != "" {
 		params["model"] = model
 	}
+	if c.options.WorkDir != "" {
+		params["cwd"] = c.options.WorkDir
+	}
 	policy, managed := codexPolicies[c.options.Mode]
+	if c.options.ReadOnly {
+		if c.options.Mode != ModeAsk {
+			policy.approval = "never"
+		} else {
+			policy.approval = "untrusted"
+		}
+		policy.reviewer, policy.sandbox, policy.applied, managed = "user", "read-only", "readOnly", true
+	}
 	if managed {
 		params["approvalPolicy"], params["approvalsReviewer"], params["sandbox"] = policy.approval, policy.reviewer, policy.sandbox
 	}
@@ -595,7 +606,8 @@ func (c *Codex) answerRequest(message codexMessage) error {
 			return err
 		}
 		decision := "decline"
-		if c.options.approve(request) {
+		writes := c.options.ReadOnly && message.Method == "item/fileChange/requestApproval"
+		if !writes && c.options.approve(request) {
 			decision = "accept"
 		}
 		reply["result"] = map[string]string{"decision": decision}
@@ -607,8 +619,11 @@ func (c *Codex) answerRequest(message codexMessage) error {
 		if err := json.Unmarshal(message.Params, &request); err != nil {
 			return fmt.Errorf("decode Codex permissions request: %w", err)
 		}
+		var scopes map[string]json.RawMessage
+		_ = json.Unmarshal(request.Permissions, &scopes)
+		writes := c.options.ReadOnly && scopes["fileSystem"] != nil && string(scopes["fileSystem"]) != "null"
 		granted := json.RawMessage(`{}`)
-		if len(request.Permissions) > 0 && c.options.approve(Permission{
+		if !writes && len(request.Permissions) > 0 && c.options.approve(Permission{
 			Action: "get additional permissions for this turn",
 			Detail: withReason(toolPermission("", request.Permissions).Detail, request.Reason),
 		}) {
@@ -706,7 +721,7 @@ func (c *Codex) permission(message codexMessage) (Permission, error) {
 	case request.Network != nil:
 		p = Permission{Action: "access the network", Detail: strings.TrimSpace(request.Network.Host + "\n" + request.Command)}
 	case request.Command != "" && (request.Kind == "" || request.Kind == "command"):
-		p = commandPermission(request.Command, "Codex", request.Directory)
+		p = commandPermission(request.Command, "Codex", grantDir(c.options.GrantRoot, request.Directory))
 		if inner := request.command(); strings.Contains(request.Command, inner) {
 			p.Detail = inner
 		}
