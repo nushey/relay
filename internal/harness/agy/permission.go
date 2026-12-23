@@ -45,7 +45,7 @@ func (a *agent) reply(frame acpFrame, late bool) map[string]any {
 	}
 	selected := reject
 	if !late && !writes && request.SessionID == a.ID() && allow != "" &&
-		(a.launchedYolo && kinds["allow_once"] != "" || a.options.Approve(permission)) {
+		(a.options.Mode == harness.ModeYolo && kinds["allow_once"] != "" || a.options.Approve(permission)) {
 		selected = allow
 	}
 	outcome := map[string]string{"outcome": "cancelled"}

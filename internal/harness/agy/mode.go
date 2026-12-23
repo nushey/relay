@@ -40,7 +40,7 @@ func (a *agent) SetMode(ctx context.Context, mode harness.Mode) error {
 	if !mode.Valid() {
 		return mode.Rejected("agy", "Antigravity", "invalid mode")
 	}
-	if a.launchedYolo || a.options.Mode == harness.ModeYolo || mode == harness.ModeYolo {
+	if a.options.Mode == harness.ModeYolo || mode == harness.ModeYolo {
 		return harness.ErrLiveModeUnsupported
 	}
 	target := map[harness.Mode]string{harness.ModeAsk: "default", harness.ModeAuto: "auto"}[mode]
