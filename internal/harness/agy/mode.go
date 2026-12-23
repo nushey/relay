@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/nushey/relay/internal/harness"
-	"github.com/nushey/relay/internal/harness/process"
 )
 
 func (a *agent) setMode(ctx context.Context, state acpModelState) error {
@@ -55,12 +54,9 @@ func (a *agent) SetMode(ctx context.Context, mode harness.Mode) error {
 	if !slices.Contains(offered, target) {
 		return mode.Rejected("agy", "Antigravity", "available: "+strings.Join(offered, ", "))
 	}
-	wait, done := process.Grace(ctx, a.grace)
+	wait, done := a.Grace(ctx, a.grace)
 	defer done()
 	if err := a.call(wait, "session/set_mode", map[string]string{"sessionId": sessionID, "modeId": target}, nil); err != nil {
-		if wait.Err() != nil {
-			a.Cancel()
-		}
 		if ctx.Err() != nil && !a.Alive() {
 			return ctx.Err()
 		}

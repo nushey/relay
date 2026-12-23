@@ -58,6 +58,10 @@ func TestClaudeProcess(t *testing.T) {
 			os.Exit(12)
 		}
 	}
+	if scenario == "blocked" {
+		_, _ = os.Stdin.Read(make([]byte, 1))
+		testkit.HangWithChild()
+	}
 	decoder := json.NewDecoder(os.Stdin)
 	var request frame
 	if decoder.Decode(&request) != nil {

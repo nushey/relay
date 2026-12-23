@@ -10,6 +10,7 @@ import (
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
+	"github.com/nushey/relay/internal/testkit"
 )
 
 func TestClaudeRejectsMismatchedSessionBeforeApproval(t *testing.T) {
@@ -73,4 +74,16 @@ func TestClaudeTurns(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClaudeCancelReleasesBlockedPrompt(t *testing.T) {
+	testkit.CancelWithChild(t, func(ctx context.Context) error {
+		agent, err := open(t.Context(), fakeClaude(t, "blocked"), harness.Options{}, "", "")
+		if err != nil {
+			return err
+		}
+		t.Cleanup(agent.Close)
+		_, err = agent.Turn(ctx, strings.Repeat("a", 4<<20))
+		return err
+	})
 }

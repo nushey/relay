@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/nushey/relay/internal/harness"
-	"github.com/nushey/relay/internal/harness/process"
 )
 
 type turnState struct {
@@ -23,7 +22,7 @@ func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	wait, done := process.Grace(ctx, c.grace)
+	wait, done := c.Grace(ctx, c.grace)
 	defer done()
 	text, err := c.turn(ctx, wait, input)
 	if ctx.Err() != nil {

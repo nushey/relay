@@ -237,6 +237,10 @@ func TestCodexProcess(t *testing.T) {
 	}
 	reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model"})
 
+	if mode == "blocked" {
+		_, _ = os.Stdin.Read(make([]byte, 1))
+		testkit.HangWithChild()
+	}
 	for i, text := range []string{"delegate", "read result"} {
 		start := read("turn/start")
 		var params struct {

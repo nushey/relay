@@ -184,6 +184,10 @@ func TestAgyProcess(t *testing.T) {
 		t.Fatalf("unexpected model request: %s", model.Params)
 	}
 	reply(model, `{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"chosen"}]}`)
+	if mode == "blocked" {
+		_, _ = os.Stdin.Read(make([]byte, 1))
+		testkit.HangWithChild()
+	}
 	prompt := read("session/prompt")
 	if os.Getenv("RELAY_TEST_GUARD") != "" && !strings.Contains(string(prompt.Params), "strictly read-only") {
 		t.Fatalf("missing read-only guard: %s", prompt.Params)

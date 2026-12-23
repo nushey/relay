@@ -13,21 +13,6 @@ import (
 
 const DefaultGrace = 5 * time.Second
 
-func Grace(ctx context.Context, limit time.Duration) (context.Context, func()) {
-	wait, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, func() {
-		select {
-		case <-time.After(limit):
-			cancel()
-		case <-wait.Done():
-		}
-	})
-	return wait, func() {
-		stop()
-		cancel()
-	}
-}
-
 type Process[Frame any] struct {
 	name    string
 	ctx     context.Context
@@ -100,6 +85,22 @@ func (p *Process[Frame]) Receive(ctx context.Context) (Frame, error) {
 	case <-ctx.Done():
 		var frame Frame
 		return frame, ctx.Err()
+	}
+}
+
+func (p *Process[Frame]) Grace(ctx context.Context, limit time.Duration) (context.Context, func()) {
+	wait, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-time.After(limit):
+			p.cancel()
+			cancel()
+		case <-wait.Done():
+		}
+	})
+	return wait, func() {
+		stop()
+		cancel()
 	}
 }
 

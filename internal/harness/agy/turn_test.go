@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +48,18 @@ func TestAgyCancel(t *testing.T) {
 		})
 		if agy.Alive() {
 			t.Fatal("stuck process reported alive")
+		}
+	})
+	t.Run("releases a blocked prompt", func(t *testing.T) {
+		var agy *agent
+		testkit.CancelWithChild(t, func(ctx context.Context) error {
+			agy = start(t, "blocked")
+			agy.grace = 200 * time.Millisecond
+			_, err := agy.Turn(ctx, strings.Repeat("a", 4<<20))
+			return err
+		})
+		if agy.Alive() {
+			t.Fatal("blocked process reported alive")
 		}
 	})
 }

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/nushey/relay/internal/harness"
-	"github.com/nushey/relay/internal/harness/process"
 )
 
 const readOnlyGuard = "This task is strictly read-only. Do not create, edit, move, or delete files, and do not run commands that modify the workspace.\n\n"
@@ -18,7 +17,7 @@ func (a *agent) Turn(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	wait, done := process.Grace(ctx, a.grace)
+	wait, done := a.Grace(ctx, a.grace)
 	defer done()
 	sessionID := a.ID()
 	if a.options.ReadOnly {
@@ -42,10 +41,10 @@ func (a *agent) Turn(ctx context.Context, input string) (string, error) {
 	a.answer = nil
 	text := answer.String()
 	a.answerMu.Unlock()
-	if wait.Err() != nil {
-		a.Close()
-	}
 	if ctx.Err() != nil {
+		if !a.Alive() {
+			a.Close()
+		}
 		return a.options.Redact(text), ctx.Err()
 	}
 	if err != nil {

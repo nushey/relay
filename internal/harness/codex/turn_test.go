@@ -229,6 +229,18 @@ func TestCodexAppServer(t *testing.T) {
 			})
 		})
 	}
+	t.Run("releases a blocked prompt", func(t *testing.T) {
+		testkit.CancelWithChild(t, func(ctx context.Context) error {
+			c, err := openTest(t, "blocked", harness.Options{})
+			if err != nil {
+				return err
+			}
+			t.Cleanup(c.Close)
+			c.grace = 200 * time.Millisecond
+			_, err = c.Turn(ctx, strings.Repeat("a", 4<<20))
+			return err
+		})
+	})
 	t.Run("cancels questions without a callback", func(t *testing.T) {
 		got := sent(t, harness.Options{}, `{"id":"q","method":"item/tool/requestUserInput","params":{"questions":[{"id":"a","question":"?"}]}}`)
 		if got != `{"error":{"code":-32800,"message":"The user cancelled the request"},"id":"q"}`+"\n" {
