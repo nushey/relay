@@ -4,7 +4,6 @@ import (
 	"context"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
@@ -29,15 +28,11 @@ func TestSaveOverlappingReopenKeepsCLIAndNativeID(t *testing.T) {
 	}
 	reopened := make(chan error, 1)
 	a.conversation.agent = identifyingAgent{&harnesstest.Agent{NativeID: "fake-thread", ModelName: "m"}, func() {
-		done := make(chan struct{})
-		go func() {
-			reopened <- a.open(t.Context(), "alt", "x", "")
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(100 * time.Millisecond):
+		if a.conversation.stateMu.TryLock() {
+			a.conversation.stateMu.Unlock()
+			t.Error("save reads the native ID without holding the state lock")
 		}
+		go func() { reopened <- a.open(t.Context(), "alt", "x", "") }()
 	}}
 	if err := a.save(); err != nil {
 		t.Fatal(err)

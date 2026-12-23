@@ -243,15 +243,15 @@ func TestQueuedQuestionsCancelledByTurn(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	queued := make(chan struct{})
-	var checks atomic.Int32
+	var asking atomic.Bool
 	p := prompter{
 		turn: func() context.Context { return ctx },
 		cancelled: func() bool {
-			if checks.Add(1) == 3 {
+			refused := ctx.Err() != nil
+			if asking.CompareAndSwap(true, false) {
 				close(queued)
-				return false
 			}
-			return ctx.Err() != nil
+			return refused
 		},
 	}
 	questions := []harness.Question{{ID: "q", Text: "Continue?"}}
@@ -259,6 +259,14 @@ func TestQueuedQuestionsCancelledByTurn(t *testing.T) {
 	asked := 0
 	p.ask = func(tui.Prompt) string {
 		asked++
+		if asked > 1 {
+			return ""
+		}
+		if p.promptMu.TryLock() {
+			p.promptMu.Unlock()
+			t.Error("question asked without holding the prompt lock")
+		}
+		asking.Store(true)
 		go func() {
 			_, ok := p.questions("j2", "Subagent", questions)
 			second <- ok

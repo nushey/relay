@@ -541,14 +541,14 @@ func TestModeCycleDuringRestartMatchesNewAgent(t *testing.T) {
 	var launched, shown, pending harness.Mode
 	a.principal = func(context.Context, string, string, string) (harness.Agent, error) {
 		once.Do(func() {
+			if a.modes.transitionMu.TryLock() {
+				a.modes.transitionMu.Unlock()
+				t.Error("restart opens the agent without holding the transition lock")
+			}
 			go func() {
 				a.modes.cycle(t.Context())
 				close(cycled)
 			}()
-			select {
-			case <-cycled:
-			case <-time.After(100 * time.Millisecond):
-			}
 		})
 		return &harnesstest.Agent{NativeID: "live", ModelName: "m", OnTurn: func(context.Context, string) (string, error) {
 			<-cycled
