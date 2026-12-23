@@ -9,9 +9,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
+	"github.com/nushey/relay/internal/harness/process"
 )
 
 func TestAgyModes(t *testing.T) {
@@ -160,6 +162,79 @@ func TestAgyLiveModeSwitching(t *testing.T) {
 		}
 		if turnErr := <-done; turnErr != nil {
 			t.Fatalf("turn err = %v", turnErr)
+		}
+	})
+}
+
+func TestAgyModeChangeCancellation(t *testing.T) {
+	start := func(t *testing.T, scenario string, opts harness.Options) *agent {
+		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
+			return cmd
+		}
+		agy, err := open(t.Context(), command, opts, "chosen", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(agy.Close)
+		return agy
+	}
+	cancelInFlight := func(t *testing.T, scenario string, grace time.Duration) (*agent, error) {
+		read := make(chan struct{}, 2)
+		agy := start(t, scenario, harness.Options{
+			Mode: harness.ModeAsk,
+			Host: harnesstest.Host{OnActivity: func(e harness.ActivityEvent) {
+				if !e.Done {
+					read <- struct{}{}
+				}
+			}},
+		})
+		agy.grace = grace
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		turn, set := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := agy.Turn(ctx, "hello")
+			turn <- err
+		}()
+		<-read
+		go func() { set <- agy.SetMode(ctx, harness.ModeAuto) }()
+		<-read
+		cancel()
+		if err := <-turn; !errors.Is(err, context.Canceled) {
+			t.Fatalf("turn = %v", err)
+		}
+		return agy, <-set
+	}
+
+	t.Run("reports a late acknowledgement", func(t *testing.T) {
+		agy, err := cancelInFlight(t, "live-mode-late-ack", process.DefaultGrace)
+		if err != nil || !agy.Alive() {
+			t.Fatalf("SetMode = %v, alive = %t", err, agy.Alive())
+		}
+	})
+	t.Run("reports a late rejection", func(t *testing.T) {
+		agy, err := cancelInFlight(t, "live-mode-late-reject", process.DefaultGrace)
+		if !errors.Is(err, harness.ErrModeRejected) || !agy.Alive() {
+			t.Fatalf("SetMode = %v, alive = %t", err, agy.Alive())
+		}
+	})
+	t.Run("ends the process without an acknowledgement", func(t *testing.T) {
+		agy, err := cancelInFlight(t, "live-mode-no-ack", 200*time.Millisecond)
+		if !errors.Is(err, context.Canceled) || agy.Alive() {
+			t.Fatalf("SetMode = %v, alive = %t", err, agy.Alive())
+		}
+	})
+	t.Run("sends nothing once cancelled", func(t *testing.T) {
+		agy := start(t, "mode:default", harness.Options{Mode: harness.ModeAsk})
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := agy.SetMode(ctx, harness.ModeAuto); !errors.Is(err, context.Canceled) || !agy.Alive() {
+			t.Fatalf("SetMode = %v, alive = %t", err, agy.Alive())
+		}
+		if answer, err := agy.Turn(t.Context(), "hello"); err != nil || answer != "hello world" {
+			t.Fatalf("turn = %q, %v", answer, err)
 		}
 	})
 }

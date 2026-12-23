@@ -155,7 +155,7 @@ func TestAgyProcess(t *testing.T) {
 		sessionID = ""
 	}
 	selected, _ := strings.CutPrefix(mode, "mode:")
-	if selected == "default" || selected == "auto" || selected == "reject-set" || mode == "live-mode" || mode == "live-mode-reject" {
+	if selected == "default" || selected == "auto" || selected == "reject-set" || strings.HasPrefix(mode, "live-mode") {
 		sessionID += `"modes":{"currentModeId":"plan","availableModes":[{"id":"default"},{"id":"auto"}]},`
 	}
 	reply(session, `{`+sessionID+`"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"default","options":[{"value":"default"},{"group":"favorites","options":[{"value":"chosen"}]}]}]}`)
@@ -168,13 +168,13 @@ func TestAgyProcess(t *testing.T) {
 		_, _ = os.Stdin.Read(make([]byte, 16))
 		os.Exit(0)
 	}
-	if selected == "default" || selected == "auto" || selected == "reject-set" || mode == "live-mode" || mode == "live-mode-reject" {
+	if selected == "default" || selected == "auto" || selected == "reject-set" || strings.HasPrefix(mode, "live-mode") {
 		change := read("session/set_mode")
 		if selected == "reject-set" {
 			send(map[string]any{"id": change.ID, "error": map[string]any{"code": -32602, "message": "mode denied"}})
 			os.Exit(0)
 		}
-		if mode != "live-mode" && mode != "live-mode-reject" && string(change.Params) != `{"modeId":"`+selected+`","sessionId":"native-session"}` {
+		if !strings.HasPrefix(mode, "live-mode") && string(change.Params) != `{"modeId":"`+selected+`","sessionId":"native-session"}` {
 			t.Fatalf("unexpected mode request: %s", change.Params)
 		}
 		reply(change, `{}`)
@@ -214,6 +214,27 @@ func TestAgyProcess(t *testing.T) {
 		send(map[string]any{"id": req.ID, "error": map[string]any{"code": -32602, "message": "mode switch refused"}})
 		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call_update","toolCallId":"lmr1","status":"completed"}}`)})
 		reply(prompt, `{"stopReason":"end_turn"}`)
+		os.Exit(0)
+	}
+	if mode == "live-mode-late-ack" || mode == "live-mode-late-reject" || mode == "live-mode-no-ack" {
+		started := func(id string) {
+			send(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": "native-session",
+				"update":    map[string]any{"sessionUpdate": "tool_call", "toolCallId": id, "title": id, "status": "in_progress"},
+			}})
+		}
+		started("prompt-read")
+		change := read("session/set_mode")
+		started("set-mode-read")
+		read("session/cancel")
+		switch mode {
+		case "live-mode-late-ack":
+			reply(change, `{}`)
+		case "live-mode-late-reject":
+			send(map[string]any{"id": change.ID, "error": map[string]any{"code": -32602, "message": "mode switch refused"}})
+		}
+		reply(prompt, `{"stopReason":"cancelled"}`)
+		_, _ = os.Stdin.Read(make([]byte, 16))
 		os.Exit(0)
 	}
 	if mode == "stuck" {
