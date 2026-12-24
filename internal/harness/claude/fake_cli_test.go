@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/testkit"
 )
 
@@ -61,6 +62,11 @@ func TestClaudeProcess(t *testing.T) {
 	if scenario == "blocked" {
 		_, _ = os.Stdin.Read(make([]byte, 1))
 		testkit.HangWithChild()
+	}
+	if scenario == "flood" {
+		for range harnesstest.FloodFrames {
+			fmt.Printf(`{"type":"system","subtype":"hook_started","output":%q}`+"\n", harnesstest.FloodPad)
+		}
 	}
 	decoder := json.NewDecoder(os.Stdin)
 	var request frame
@@ -126,6 +132,14 @@ func TestClaudeProcess(t *testing.T) {
 		}
 	}
 	switch scenario {
+	case "flood":
+		var content string
+		if json.Unmarshal(request.Message.Content, &content) != nil || len(content) != harnesstest.FloodInput {
+			os.Exit(42)
+		}
+		fmt.Printf(`{"type":"result","subtype":"success","result":%q,"session_id":%q}`+"\n", harnesstest.FloodReply, session)
+		finishTurn(decoder, scenario)
+		os.Exit(0)
 	case "hang":
 		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q}`+"\n", session)
 		child := testkit.StartChild()

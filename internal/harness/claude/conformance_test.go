@@ -20,6 +20,9 @@ func TestAgentConformance(t *testing.T) {
 			options.ReportContext = true
 			return open(t.Context(), fakeClaude(t, "deny"), options, "detected-provider-model", "")
 		},
+		Flood: func(t *testing.T, options harness.Options) (harness.Agent, error) {
+			return open(t.Context(), fakeClaude(t, "flood"), options, "detected-provider-model", "")
+		},
 		Quota: func(t *testing.T, options harness.Options) (harness.Agent, error) {
 			return open(t.Context(), fakeClaude(t, "quota"), options, "detected-provider-model", "")
 		},
