@@ -102,6 +102,10 @@ func (m *model) setStatus(msg statusMsg) {
 		Loading:       safeText(msg.Loading),
 		Mode:          safeText(msg.Mode),
 		PendingMode:   safeText(msg.PendingMode),
+		Context:       safeText(msg.Context),
+		ContextHigh:   msg.ContextHigh,
+		Quota:         safeText(msg.Quota),
+		QuotaLow:      msg.QuotaLow,
 	}
 }
 

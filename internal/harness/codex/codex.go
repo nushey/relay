@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nushey/relay/internal/harness"
@@ -46,6 +47,7 @@ type agent struct {
 	progress harness.Tracker
 	edits    map[string][]string
 	grace    time.Duration
+	usage    atomic.Value
 }
 
 func open(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options harness.Options, model, resume string) (*agent, error) {
@@ -107,6 +109,7 @@ func (c *agent) openThread(ctx context.Context, model, resume string) error {
 	if resume != "" {
 		method = "thread/resume"
 		params["threadId"] = resume
+		c.threadID = resume
 		params["excludeTurns"] = true
 	}
 	if c.options.Executable != "" {
@@ -169,6 +172,11 @@ func (c *agent) openThread(ctx context.Context, model, resume string) error {
 
 func (c *agent) ID() string {
 	return c.threadID
+}
+
+func (c *agent) Context() harness.ContextUsage {
+	usage, _ := c.usage.Load().(harness.ContextUsage)
+	return usage
 }
 
 func (c *agent) Model() string {

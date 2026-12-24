@@ -10,11 +10,12 @@ import (
 )
 
 const help = `/models · /model [CLI/model] · /default [CLI/model|-] · /new · /clear · /renew · /resume · /clean
-/mode [ask|auto|yolo] · /skill [filter] · /jobs · /diff [id] · /retry [[job-id] CLI/model] · /usage · /help · /exit`
+/mode [ask|auto|yolo] · /skill [filter] · /jobs · /diff [id] · /retry [[job-id] CLI/model] · /context · /usage · /help · /exit`
 
 var commandHints = []tui.CommandHint{
 	{Name: "/clean", Description: "Remove preserved conflict worktrees"},
 	{Name: "/clear", Description: "Start a new conversation on the current model"},
+	{Name: "/context", Description: "Show how full the conversation context is"},
 	{Name: "/default", Description: "View, set, or clear the default startup model"},
 	{Name: "/diff", Description: "Show Git diff for current state or a job"},
 	{Name: "/exit", Description: "Quit Relay"},
@@ -73,6 +74,8 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		return true, a.diffCommand(ctx, args)
 	case "/retry":
 		return false, nil
+	case "/context":
+		a.contextCommand()
 	case "/usage":
 		return true, a.usageCommand(ctx)
 	default:

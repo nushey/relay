@@ -134,6 +134,16 @@ func (a *agent) update(data json.RawMessage) error {
 			}
 			a.answerMu.Unlock()
 		}
+	case "usage_update":
+		var report struct {
+			Update struct {
+				Used   int `json:"used"`
+				Window int `json:"size"`
+			} `json:"update"`
+		}
+		if json.Unmarshal(data, &report) == nil && report.Update.Used > 0 {
+			a.usage.Store(harness.ContextUsage{Used: report.Update.Used, Window: report.Update.Window})
+		}
 	case "config_option_update":
 		_, current, _ := event.Update.modelOptions()
 		if current != "" {

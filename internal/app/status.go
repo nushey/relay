@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/tui"
@@ -48,7 +50,28 @@ func (a *app) updateStatus() {
 	if pendingMode != "" && pendingMode != mode {
 		pending = string(pendingMode)
 	}
-	a.ui.SetStatus(tui.Status{Target: a.conversation.target(), DefaultTarget: defaultTarget, Repo: a.repo, Branch: branch, State: state, Loading: loading, Mode: string(mode), PendingMode: pending})
+	status := tui.Status{Target: a.conversation.target(), DefaultTarget: defaultTarget, Repo: a.repo, Branch: branch, State: state, Loading: loading, Mode: string(mode), PendingMode: pending}
+	a.addFigures(&status)
+	a.ui.SetStatus(status)
+}
+
+func (a *app) addFigures(status *tui.Status) {
+	if _, u := a.conversation.contextUsage(); u.Used > 0 {
+		switch {
+		case u.Window > 0:
+			status.Context = fmt.Sprintf("ctx %d%%", u.Used*100/u.Window)
+		case u.Used >= 1000:
+			status.Context = fmt.Sprintf("ctx %dk", u.Used/1000)
+		default:
+			status.Context = fmt.Sprintf("ctx %d", u.Used)
+		}
+		status.ContextHigh = nearContextLimit(u)
+	}
+	name, _ := a.conversation.active()
+	if left, known := a.limits.lowest(name, time.Now()); known {
+		status.Quota = fmt.Sprintf("quota %d%% left", left)
+		status.QuotaLow = left <= quotaFloor
+	}
 }
 
 func (a *app) setLoading(label string) {

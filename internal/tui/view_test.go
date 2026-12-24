@@ -182,3 +182,71 @@ func TestEmptyViewActsAsLoaderUntilSetupFinishes(t *testing.T) {
 		}
 	}
 }
+
+func figuresModel(status Status) *model {
+	m := &model{width: 120, height: 24}
+	m.Update(statusMsg(status))
+	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, make(chan string, 1)})
+	return m
+}
+
+func TestHeaderFiguresOutrankBranchAndRepo(t *testing.T) {
+	m := figuresModel(Status{Target: "claude/claude-sonnet-5-6", Repo: "relay", Branch: "feat/usage-visibility", Mode: "ask", Context: "ctx 42%", Quota: "quota 60% left"})
+	for width, want := range map[int]string{
+		80:  "claude/claude-sonnet-5-6 · ctx 42% · quota 60% left",
+		100: "claude/claude-sonnet-5-6 · relay · ctx 42% · quota 60% left",
+		120: "claude/claude-sonnet-5-6 · relay (feat/usage-visibility) · ctx 42% · quota 60% left",
+	} {
+		header := ansi.Strip(m.renderHeader(width))
+		if !strings.Contains(header, "   "+want+"  ") || !strings.Contains(header, "ask  ● Ready") || lipgloss.Width(header) != width {
+			t.Fatalf("header at width %d = %q", width, header)
+		}
+	}
+}
+
+func TestHeaderFiguresFitIndependently(t *testing.T) {
+	for _, test := range []struct {
+		width            int
+		contextHigh, low bool
+		shown, hidden    string
+	}{
+		{width: 59, shown: "ctx 42%", hidden: "quota"},
+		{width: 59, low: true, shown: "ctx 42%", hidden: "quota"},
+		{width: 66, shown: "ctx 42%", hidden: "quota"},
+		{width: 66, low: true, shown: "quota 8% left", hidden: "ctx"},
+		{width: 66, contextHigh: true, low: true, shown: "ctx 42%", hidden: "quota"},
+	} {
+		m := figuresModel(Status{Target: "claude/claude-sonnet-5-6", Mode: "ask", Context: "ctx 42%", Quota: "quota 8% left", ContextHigh: test.contextHigh, QuotaLow: test.low})
+		header := ansi.Strip(m.renderHeader(test.width))
+		if !strings.Contains(header, test.shown) || strings.Contains(header, test.hidden) || lipgloss.Width(header) > test.width {
+			t.Fatalf("%+v: header = %q", test, header)
+		}
+	}
+}
+
+func TestHeaderWithoutRoomForFiguresIsUnchanged(t *testing.T) {
+	status := Status{Target: "claude/claude-sonnet-5-6", Repo: "relay", Branch: "feat/usage-visibility", Mode: "ask"}
+	plain := figuresModel(status)
+	status.Context, status.Quota = "ctx 42%", "quota 60% left"
+	m := figuresModel(status)
+	for width := 8; width <= 120; width++ {
+		header := m.renderHeader(width)
+		text := ansi.Strip(header)
+		if !strings.Contains(text, "ctx") && !strings.Contains(text, "quota") && header != plain.renderHeader(width) {
+			t.Fatalf("header at width %d = %q", width, text)
+		}
+	}
+}
+
+func TestHeaderHighlightsFiguresPastTheLimits(t *testing.T) {
+	status := Status{Target: "claude/claude-sonnet-5-6", Context: "ctx 85%", Quota: "quota 60% left", ContextHigh: true}
+	header := figuresModel(status).renderHeader(100)
+	if !strings.Contains(header, styleAmberBold.Render("ctx 85%")) || !strings.Contains(header, styleDim.Render("quota 60% left")) {
+		t.Fatalf("context highlight = %q", header)
+	}
+	status = Status{Target: "claude/claude-sonnet-5-6", Context: "ctx 42%", Quota: "quota 8% left", QuotaLow: true}
+	header = figuresModel(status).renderHeader(100)
+	if !strings.Contains(header, styleDim.Render("ctx 42%")) || !strings.Contains(header, styleAmberBold.Render("quota 8% left")) {
+		t.Fatalf("quota highlight = %q", header)
+	}
+}

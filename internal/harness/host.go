@@ -40,6 +40,7 @@ type Options struct {
 	Executable, Endpoint, Secret string
 	WorkDir, GrantRoot           string
 	ReadOnly                     bool
+	ReportContext                bool
 	Host                         Host
 }
 

@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+type ContextUsage struct {
+	Used, Window int
+}
+
 type UsageWindow struct {
 	Label       string
 	UsedPercent float64

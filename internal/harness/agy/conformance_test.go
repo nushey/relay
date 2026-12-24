@@ -21,6 +21,7 @@ func TestAgentConformance(t *testing.T) {
 	harnesstest.Conformance{
 		Name: "agy", Prompt: "hello", Secret: "sensitive",
 		Approve: true, RedactsApproval: true,
+		Context: harness.ContextUsage{Used: 1200, Window: 1000000},
 		Open: func(t *testing.T, options harness.Options) (harness.Agent, error) {
 			options.Executable, options.Endpoint = "relay", "localhost:8080"
 			return open(t.Context(), command("orchestrator"), options, "chosen", "")

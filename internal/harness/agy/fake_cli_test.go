@@ -342,6 +342,13 @@ func TestAgyProcess(t *testing.T) {
 	if string(permission.ID) != `"permission"` || !strings.Contains(string(permission.Result), `"optionId":"`+want+`"`) {
 		t.Fatalf("unexpected permission response: %+v", permission)
 	}
+	for _, used := range []int{1200, 0} {
+		send(map[string]any{"method": "session/update", "params": map[string]any{
+			"sessionId": "native-session",
+			"update":    map[string]any{"sessionUpdate": "usage_update", "used": used, "size": 1000000},
+		}})
+	}
+	send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"usage_update","used":"many"}}`)})
 	for _, chunk := range []string{"hello ", "world"} {
 		send(map[string]any{"method": "session/update", "params": map[string]any{
 			"sessionId": "native-session",

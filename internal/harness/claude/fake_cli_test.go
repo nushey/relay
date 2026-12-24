@@ -157,7 +157,7 @@ func TestClaudeProcess(t *testing.T) {
 		}
 		fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"m1","content":"ok"}]}}`)
 		fmt.Printf(`{"type":"result","subtype":"success","result":%q,"session_id":%q}`+"\n", strings.Join(seenModes, ","), session)
-		_, _ = io.Copy(io.Discard, os.Stdin)
+		finishTurn(decoder, scenario)
 		os.Exit(0)
 	case "bad-request", "bad-request-eof", "no-request-id", "no-request-id-eof":
 		id, subtype := "bad-1", "1"
@@ -188,7 +188,7 @@ func TestClaudeProcess(t *testing.T) {
 			os.Exit(33)
 		}
 		fmt.Printf(`{"type":"result","subtype":"success","result":"finished","session_id":%q}`+"\n", session)
-		_, _ = io.Copy(io.Discard, os.Stdin)
+		finishTurn(decoder, scenario)
 		os.Exit(0)
 	case "live-mode-reject":
 		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":"default"}`+"\n", session)
@@ -201,7 +201,7 @@ func TestClaudeProcess(t *testing.T) {
 		}
 		fmt.Printf(`{"type":"control_response","response":{"subtype":"error","request_id":%q,"error":"permission mode forbidden"}}`+"\n", req.RequestID)
 		fmt.Printf(`{"type":"result","subtype":"success","result":"finished","session_id":%q}`+"\n", session)
-		_, _ = io.Copy(io.Discard, os.Stdin)
+		finishTurn(decoder, scenario)
 		os.Exit(0)
 	case "orchestrator", "failed-turn", "failed-secret-result", "failed-secret-subtype":
 		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"model":"configured-only","permissionMode":%q}`+"\n", session, os.Getenv("RELAY_TEST_MODE"))
@@ -218,7 +218,7 @@ func TestClaudeProcess(t *testing.T) {
 		default:
 			fmt.Printf(`{"type":"result","subtype":"success","result":"finished","session_id":%q}`+"\n", session)
 		}
-		_, _ = io.Copy(io.Discard, os.Stdin)
+		finishTurn(decoder, scenario)
 		os.Exit(0)
 	case "question", "question-cancel", "question-secret":
 		questionProcess(decoder, scenario)
@@ -233,7 +233,7 @@ func TestClaudeProcess(t *testing.T) {
 			fmt.Println(`{"type":"assistant","error":"server_error","message":{"model":"observed-provider-model"}}`)
 		}
 		fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true}`)
-		_, _ = io.Copy(io.Discard, os.Stdin)
+		finishTurn(decoder, scenario)
 		os.Exit(0)
 	}
 	fmt.Println(`{"type":"control_request","request_id":"edit-1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"file.txt"}}}`)
@@ -264,12 +264,49 @@ func TestClaudeProcess(t *testing.T) {
 	}
 	fmt.Println(`{"type":"assistant","parent_tool_use_id":"child-use","message":{"model":"child-model"}}`)
 	fmt.Println(`{"type":"result","subtype":"success","result":"finished"}`)
-	_, _ = io.Copy(io.Discard, os.Stdin)
+	finishTurn(decoder, scenario)
 	if scenario == "failed-exit" {
 		fmt.Fprint(os.Stderr, strings.Repeat("old ", 1000)+"key bridge-secret\nlast diagnostic")
 		os.Exit(19)
 	}
 	os.Exit(0)
+}
+
+func finishTurn(decoder *json.Decoder, scenario string) {
+	var request frame
+	err := decoder.Decode(&request)
+	if scenario == "context-unasked" && err == nil {
+		os.Exit(41)
+	}
+	if err == nil && request.RequestID == "relay-context" {
+		reply := func(body string) {
+			fmt.Printf(`{"type":"control_response","response":{"request_id":"relay-context",%s}}`+"\n", body)
+		}
+		const usage = `"subtype":"success","response":{"totalTokens":1200,"rawMaxTokens":200000}`
+		switch scenario {
+		case "context-silent":
+		case "context-exit":
+			os.Exit(0)
+		case "context-error":
+			reply(`"subtype":"error","error":"unsupported"`)
+		case "context-malformed":
+			reply(`"subtype":"success","response":{"totalTokens":"many"}`)
+		case "context-garbage":
+			fmt.Println(`not-json`)
+		case "context-permission":
+			fmt.Println(`{"type":"control_request","request_id":"late-1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"file.txt"}}}`)
+			var answer struct {
+				Type string `json:"type"`
+			}
+			if decoder.Decode(&answer) != nil || answer.Type != "control_response" {
+				os.Exit(40)
+			}
+			reply(usage)
+		default:
+			reply(usage)
+		}
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
 func questionProcess(decoder *json.Decoder, scenario string) {
@@ -327,7 +364,7 @@ func questionProcess(decoder *json.Decoder, scenario string) {
 	}
 	fmt.Println(`{"type":"system","subtype":"init","session_id":"question-id"}`)
 	fmt.Println(`{"type":"result","subtype":"success","result":"finished","session_id":"question-id"}`)
-	_, _ = io.Copy(io.Discard, os.Stdin)
+	finishTurn(decoder, scenario)
 }
 
 func runTestTurn(ctx context.Context, command launcher, args []string, expected, task string, options harness.Options, server string) (string, string, string, error) {

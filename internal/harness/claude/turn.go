@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/nushey/relay/internal/harness"
 )
@@ -29,7 +30,7 @@ func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 			c.started = true
 		case errors.Is(err, harness.ErrSessionNotFound):
 			c.stateMu.Lock()
-			c.id = newSessionID()
+			c.id, c.usage = newSessionID(), harness.ContextUsage{}
 			c.stateMu.Unlock()
 		default:
 			return "", err
@@ -69,8 +70,12 @@ func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 			args = append(args, "--allowedTools="+strings.Join(allowed, ","))
 		}
 	}
+	var usage harness.ContextUsage
 	text, model, reportedID, err := runTurn(ctx, c.command, args, id, input, opts, c.server, func(active *activeTurn) {
 		c.stateMu.Lock()
+		if active == nil && c.active != nil {
+			usage = c.active.usage
+		}
 		c.active = active
 		c.stateMu.Unlock()
 	})
@@ -82,9 +87,16 @@ func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 	}
 	c.stateMu.Lock()
 	c.observed = model
+	if usage.Used > 0 {
+		c.usage = usage
+	}
 	c.stateMu.Unlock()
 	return text, err
 }
+
+const contextLimit = 2 * time.Second
+
+var errContextTimeout = errors.New("context usage request timed out")
 
 type turnReader struct {
 	options     harness.Options
@@ -120,6 +132,18 @@ func runTurn(ctx context.Context, command launcher, args []string, expected, tas
 			return err
 		}
 		reader.progress = harness.NewTracker(options)
+		answer := func(event frame, required bool) error {
+			request, err := decodeRequest(event)
+			if err != nil {
+				return err
+			}
+			go func() {
+				if err := answerDecodedRequest(active.write, event.RequestID, request, options, server); err != nil && required && !errors.Is(err, harness.ErrLiveModeUnsupported) {
+					abort(err)
+				}
+			}()
+			return nil
+		}
 		for {
 			var event frame
 			if err := out.Decode(&event); err != nil {
@@ -130,15 +154,9 @@ func runTurn(ctx context.Context, command launcher, args []string, expected, tas
 			}
 			switch event.Type {
 			case "control_request":
-				request, err := decodeRequest(event)
-				if err != nil {
+				if err := answer(event, true); err != nil {
 					return err
 				}
-				go func() {
-					if err := answerDecodedRequest(active.write, event.RequestID, request, options, server); err != nil && !errors.Is(err, harness.ErrLiveModeUnsupported) {
-						abort(err)
-					}
-				}()
 			case "control_response":
 				active.receive(event.Response)
 			case "system":
@@ -154,14 +172,61 @@ func runTurn(ctx context.Context, command launcher, args []string, expected, tas
 			case "assistant":
 				reader.assistant(event)
 			case "result":
-				return reader.result(event)
+				if err := reader.result(event); err != nil {
+					return err
+				}
+				if !options.ReportContext {
+					return nil
+				}
+				timer := time.AfterFunc(contextLimit, func() { abort(errContextTimeout) })
+				defer timer.Stop()
+				active.readContext(out, func(event frame) { _ = answer(event, false) })
+				return nil
 			}
 		}
 	})
 	if cause := context.Cause(streamCtx); cause != nil && ctx.Err() == nil {
-		err = fmt.Errorf("Claude Code stream: %w", cause)
+		if errors.Is(cause, errContextTimeout) {
+			err = nil
+		} else {
+			err = fmt.Errorf("Claude Code stream: %w", cause)
+		}
 	}
 	return reader.text, reader.model, reader.id, err
+}
+
+func (a *activeTurn) readContext(out *json.Decoder, answer func(frame)) {
+	const id = "relay-context"
+	if a.write(map[string]any{
+		"type": "control_request", "request_id": id,
+		"request": map[string]string{"subtype": "get_context_usage"},
+	}) != nil {
+		return
+	}
+	for {
+		var event frame
+		if out.Decode(&event) != nil {
+			return
+		}
+		switch event.Type {
+		case "control_request":
+			answer(event)
+		case "control_response":
+			var response controlResponse
+			if json.Unmarshal(event.Response, &response) != nil || response.RequestID != id {
+				a.receive(event.Response)
+				continue
+			}
+			var usage struct {
+				Used   int `json:"totalTokens"`
+				Window int `json:"rawMaxTokens"`
+			}
+			if response.Subtype == "success" && json.Unmarshal(response.Response, &usage) == nil {
+				a.usage = harness.ContextUsage{Used: usage.Used, Window: usage.Window}
+			}
+			return
+		}
+	}
 }
 
 func (r *turnReader) system(event frame) error {

@@ -28,6 +28,7 @@ type agent struct {
 	stateMu  sync.RWMutex
 	id       string
 	observed string
+	usage    harness.ContextUsage
 	mode     harness.Mode
 	active   *activeTurn
 }
@@ -152,6 +153,12 @@ func (c *agent) Model() string {
 	c.stateMu.RLock()
 	defer c.stateMu.RUnlock()
 	return c.observed
+}
+
+func (c *agent) Context() harness.ContextUsage {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.usage
 }
 
 func (c *agent) ID() string {

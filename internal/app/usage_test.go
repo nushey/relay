@@ -4,10 +4,13 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
+	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
@@ -156,4 +159,373 @@ func TestUsageCommand(t *testing.T) {
 			t.Fatalf("unexpected cancel output: %q", out.String())
 		}
 	})
+}
+
+func contextApp(t *testing.T, store *session.Store, out *strings.Builder) (*app, *harnesstest.Agent) {
+	t.Helper()
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	agent := a.conversation.agent.(*harnesstest.Agent)
+	agent.OnTurn = func(context.Context, string) (string, error) { return "done", nil }
+	a.setUI(captureUI(out))
+	return a, agent
+}
+
+func run(t *testing.T, a *app, command string) {
+	t.Helper()
+	if _, err := a.command(t.Context(), command); err != nil {
+		t.Fatal(command, err)
+	}
+}
+
+func TestContextCommand(t *testing.T) {
+	var out strings.Builder
+	a, agent := contextApp(t, tempStore(t, false), &out)
+	for _, step := range []struct {
+		usage harness.ContextUsage
+		want  string
+	}{
+		{harness.ContextUsage{}, "Context · fake/m · not reported by the CLI for this thread yet\n"},
+		{harness.ContextUsage{Used: 50_000, Window: 200_000}, "Context · fake/m · 50000 of 200000 tokens (25%)\n"},
+		{harness.ContextUsage{Used: 50_000}, "Context · fake/m · 50000 tokens (window size unknown)\n"},
+	} {
+		out.Reset()
+		agent.Usage = step.usage
+		run(t, a, "/context")
+		if out.String() != step.want {
+			t.Fatalf("/context = %q, want %q", out.String(), step.want)
+		}
+	}
+	for _, text := range []string{help, TUIConfig().Commands[2].Name} {
+		if !strings.Contains(text, "/context") {
+			t.Fatalf("/context missing from %q", text)
+		}
+	}
+}
+
+func TestContextWarningOncePerCrossing(t *testing.T) {
+	var out strings.Builder
+	a, agent := contextApp(t, tempStore(t, false), &out)
+	for i, step := range []struct {
+		usage harness.ContextUsage
+		warns bool
+	}{
+		{harness.ContextUsage{Used: 399_999}, false},
+		{harness.ContextUsage{Used: 400_000}, true},
+		{harness.ContextUsage{Used: 450_000}, false},
+		{harness.ContextUsage{}, false},
+		{harness.ContextUsage{Used: 450_000}, false},
+		{harness.ContextUsage{Used: 79, Window: 100}, false},
+		{harness.ContextUsage{Used: 80, Window: 100}, true},
+		{harness.ContextUsage{Used: 90, Window: 100}, false},
+		{harness.ContextUsage{Used: 10, Window: 100}, false},
+		{harness.ContextUsage{Used: 400_000, Window: 1_000_000}, true},
+	} {
+		out.Reset()
+		agent.Usage = step.usage
+		if err := a.chat(t.Context(), "go"); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(out.String(), "Use /renew"); got != map[bool]int{true: 1}[step.warns] {
+			t.Fatalf("step %d: %d warnings in %q", i, got, out.String())
+		}
+	}
+}
+
+func TestContextFigureNeverOutlivesItsThread(t *testing.T) {
+	for _, command := range []string{"/model fake/n", "/new", "/clear", "/renew", "/resume"} {
+		t.Run(command, func(t *testing.T) {
+			store := tempStore(t, false)
+			saved := session.History{Harness: "fake", Model: "m", NativeID: "old"}
+			if err := store.Save(&saved); err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			a, agent := contextApp(t, store, &out)
+			a.prompter.ask = func(tui.Prompt) string { return saved.ID }
+			a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+				return &harnesstest.Agent{NativeID: "next", ModelName: model}, nil
+			}
+			var shown []string
+			ui := captureUI(&out)
+			ui.Status = func(s tui.Status) { shown = append(shown, s.Context) }
+			a.setUI(ui)
+			agent.Usage = harness.ContextUsage{Used: 50, Window: 100}
+			if err := a.chat(t.Context(), "go"); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(shown, "ctx 50%") {
+				t.Fatalf("figure not shown before %s: %q", command, shown)
+			}
+			shown = nil
+			run(t, a, command)
+			out.Reset()
+			run(t, a, "/context")
+			if len(shown) == 0 || shown[len(shown)-1] != "" || !strings.Contains(out.String(), "not reported") {
+				t.Fatalf("after %s: header %q, /context %q", command, shown, out.String())
+			}
+		})
+	}
+}
+
+func TestContextFigureSurvivesAgentRestartOnSameThread(t *testing.T) {
+	var out strings.Builder
+	a, agent := contextApp(t, tempStore(t, false), &out)
+	agent.Usage = harness.ContextUsage{Used: 50, Window: 100}
+	a.updateStatus()
+	a.conversation.swap(&harnesstest.Agent{NativeID: agent.NativeID}, nil, "fake", "m", harness.ModeYolo, false)
+	run(t, a, "/context")
+	if !strings.Contains(out.String(), "50 of 100 tokens") {
+		t.Fatalf("/context = %q", out.String())
+	}
+}
+
+type quotaFake struct {
+	mu      sync.Mutex
+	calls   []string
+	results map[string]harness.ProviderUsage
+}
+
+func (f *quotaFake) query(_ context.Context, names []string) []harness.ProviderUsage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, names...)
+	results := make([]harness.ProviderUsage, len(names))
+	for i, name := range names {
+		results[i] = f.results[name]
+		results[i].Provider = name
+	}
+	return results
+}
+
+func expire(a *app, providers ...string) {
+	a.limits.mu.Lock()
+	defer a.limits.mu.Unlock()
+	for _, name := range providers {
+		delete(a.limits.checked, name)
+	}
+}
+
+func window(used float64, resets time.Time) harness.ProviderUsage {
+	return harness.ProviderUsage{Groups: []harness.UsageGroup{{Windows: []harness.UsageWindow{{Label: "5h", UsedPercent: used, ResetsAt: resets}}}}}
+}
+
+func TestQuotaWarningOncePerReset(t *testing.T) {
+	var out strings.Builder
+	a, _ := contextApp(t, tempStore(t, false), &out)
+	reset := time.Now().Add(time.Hour)
+	fake := &quotaFake{results: map[string]harness.ProviderUsage{}}
+	a.usage = fake.query
+	defer a.limits.start(t.Context())()
+	for i, step := range []struct {
+		usage harness.ProviderUsage
+		warns bool
+	}{
+		{window(89, reset), false},
+		{window(90, reset), true},
+		{window(99, reset.Add(time.Second)), false},
+		{harness.ProviderUsage{Err: "boom"}, false},
+		{window(95, reset.Add(5*time.Hour)), true},
+		{window(99, time.Now().Add(-time.Minute)), false},
+	} {
+		out.Reset()
+		fake.results["fake"] = step.usage
+		expire(a, "fake")
+		a.checkQuota("fake")
+		a.limits.checks.Wait()
+		if step.warns != (strings.Count(out.String(), "Use /model") == 1) || !step.warns && out.Len() != 0 {
+			t.Fatalf("step %d: output %q", i, out.String())
+		}
+		if step.warns && !strings.Contains(out.String(), "Warning: fake 5h quota has ") {
+			t.Fatalf("step %d: warning %q", i, out.String())
+		}
+		if step.warns && !strings.Contains(out.String(), "· resets ") {
+			t.Fatalf("step %d: warning without reset %q", i, out.String())
+		}
+	}
+}
+
+func TestQuotaChecksProvidersUsedByTheTurn(t *testing.T) {
+	var out strings.Builder
+	queued := false
+	a := fakeApp(t, tempStore(t, false), session.History{}, func(a *app, _ string) (string, error) {
+		if queued {
+			return "reported", nil
+		}
+		queued = true
+		_, err := a.coord.Delegate(session.Request{Harness: "alt", Model: "x", Task: "look", Access: session.AccessRead})
+		return "queued", err
+	}, func(string, string) (string, error) { return "seen", nil })
+	a.setUI(captureUI(&out))
+	fake := &quotaFake{}
+	a.usage = fake.query
+	defer a.limits.start(t.Context())()
+	for range 2 {
+		queued = false
+		if err := a.chat(t.Context(), "go"); err != nil {
+			t.Fatal(err)
+		}
+		a.limits.checks.Wait()
+	}
+	slices.Sort(fake.calls)
+	if !slices.Equal(fake.calls, []string{"alt", "fake"}) {
+		t.Fatalf("checks within the interval = %q", fake.calls)
+	}
+	expire(a, "fake")
+	a.checkQuota("fake", "alt")
+	a.limits.checks.Wait()
+	if !slices.Equal(fake.calls, []string{"alt", "fake", "fake"}) {
+		t.Fatalf("checks after the interval = %q", fake.calls)
+	}
+}
+
+func TestQuotaCheckDoesNotBlockAndStopsOnExit(t *testing.T) {
+	var out strings.Builder
+	calls := make(chan struct{}, 4)
+	stopped := make(chan struct{})
+	a := newApp(tempStore(t, false), nil, captureUI(&out))
+	a.discoverAll = func(context.Context) registry.Discovery {
+		return registry.Discovery{Models: map[string][]string{"codex": {"m"}}}
+	}
+	a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: "t1", ModelName: model, OnTurn: func(context.Context, string) (string, error) { return "answered", nil }}, nil
+	}
+	a.usage = func(ctx context.Context, names []string) []harness.ProviderUsage {
+		calls <- struct{}{}
+		<-ctx.Done()
+		close(stopped)
+		return []harness.ProviderUsage{window(99, time.Time{})}
+	}
+	inputs := []string{"hello", "/exit"}
+	a.prompter.ask = func(tui.Prompt) string {
+		if len(inputs) == 2 {
+			<-calls
+			expire(a, "codex")
+		}
+		next := inputs[0]
+		inputs = inputs[1:]
+		return next
+	}
+	if err := a.start(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("start returned before the check stopped")
+	}
+	if len(calls) != 0 || !strings.Contains(out.String(), "answered") || strings.Contains(out.String(), "Use /model to switch") {
+		t.Fatalf("extra checks = %d, output %q", len(calls), out.String())
+	}
+}
+
+func TestUsageResultsFeedTheHeaderAndCountAsACheck(t *testing.T) {
+	var out strings.Builder
+	a, _ := contextApp(t, tempStore(t, false), &out)
+	var status tui.Status
+	ui := captureUI(&out)
+	ui.Status = func(s tui.Status) { status = s }
+	a.setUI(ui)
+	reset := time.Now().Add(time.Hour)
+	fake := &quotaFake{results: map[string]harness.ProviderUsage{"fake": window(40, reset), "alt": window(20, reset)}}
+	a.usage = fake.query
+	defer a.limits.start(t.Context())()
+	run(t, a, "/usage")
+	if status.Quota != "quota 60% left" || status.QuotaLow {
+		t.Fatalf("status = %+v", status)
+	}
+	fake.results["fake"] = harness.ProviderUsage{Err: "boom"}
+	run(t, a, "/usage")
+	if status.Quota != "quota 60% left" {
+		t.Fatalf("status after a failed query = %+v", status)
+	}
+	fake.results["fake"] = window(95, reset)
+	out.Reset()
+	run(t, a, "/usage")
+	if status.Quota != "quota 5% left" || !status.QuotaLow || strings.Contains(out.String(), "Use /model") {
+		t.Fatalf("status = %+v, output %q", status, out.String())
+	}
+	fake.calls = nil
+	a.checkQuota("fake", "alt")
+	a.limits.checks.Wait()
+	if len(fake.calls) != 0 {
+		t.Fatalf("checked again within the interval: %q", fake.calls)
+	}
+	out.Reset()
+	expire(a, "fake")
+	a.checkQuota("fake")
+	a.limits.checks.Wait()
+	if len(fake.calls) != 1 || out.Len() != 0 {
+		t.Fatalf("calls = %q, output %q", fake.calls, out.String())
+	}
+}
+
+func TestModelAndResumeCheckQuota(t *testing.T) {
+	store := tempStore(t, false)
+	saved := session.History{Harness: "fake", Model: "m", NativeID: "old"}
+	if err := store.Save(&saved); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	a, _ := contextApp(t, store, &out)
+	a.prompter.ask = func(tui.Prompt) string { return saved.ID }
+	a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: "next", ModelName: model}, nil
+	}
+	fake := &quotaFake{}
+	a.usage = fake.query
+	defer a.limits.start(t.Context())()
+	for _, step := range []struct {
+		command string
+		calls   []string
+	}{
+		{"/model alt/x", []string{"alt"}},
+		{"/model alt/x", []string{"alt"}},
+		{"/resume", []string{"alt", "fake"}},
+	} {
+		run(t, a, step.command)
+		a.limits.checks.Wait()
+		if !slices.Equal(fake.calls, step.calls) {
+			t.Fatalf("checks after %s = %q", step.command, fake.calls)
+		}
+	}
+}
+
+func TestOnlyTheOrchestratorReportsContext(t *testing.T) {
+	var out strings.Builder
+	a := newApp(tempStore(t, false), nil, captureUI(&out))
+	a.discoverAll = func(context.Context) registry.Discovery {
+		return registry.Discovery{Models: map[string][]string{"codex": {"m"}}}
+	}
+	opened, queued := 0, false
+	a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+		opened++
+		return &harnesstest.Agent{NativeID: "t1", ModelName: model, OnTurn: func(context.Context, string) (string, error) {
+			if queued {
+				return "reported", nil
+			}
+			queued = true
+			_, err := a.coord.Delegate(session.Request{Harness: "codex", Model: "m", Task: "look", Access: session.AccessRead})
+			return "queued", err
+		}}, nil
+	}
+	var subagents []bool
+	a.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
+		subagents = append(subagents, options.ReportContext)
+		return &harnesstest.Agent{NativeID: "s1", ModelName: model, OnTurn: func(context.Context, string) (string, error) { return "seen", nil }}, nil
+	}
+	inputs := []string{"go", "/mode yolo", "again", "/exit"}
+	a.prompter.ask = func(tui.Prompt) string {
+		if !a.options.ReportContext {
+			t.Errorf("orchestrator options before %q do not report context", inputs[0])
+		}
+		next := inputs[0]
+		inputs = inputs[1:]
+		return next
+	}
+	if err := a.start(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if opened != 2 || !slices.Equal(subagents, []bool{false}) {
+		t.Fatalf("orchestrator opens = %d, subagent options = %v, output %q", opened, subagents, out.String())
+	}
 }

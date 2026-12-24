@@ -1,18 +1,243 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/tui"
 )
+
+const (
+	contextLimit  = 400_000
+	contextShare  = 80
+	quotaFloor    = 10
+	quotaInterval = 5 * time.Minute
+)
+
+type limits struct {
+	mu      sync.Mutex
+	ctx     context.Context
+	checks  sync.WaitGroup
+	busy    map[string]bool
+	checked map[string]time.Time
+	windows map[string][]harness.UsageWindow
+	warned  map[string]time.Time
+	full    map[string]bool
+	used    map[string]bool
+}
+
+func (l *limits) start(ctx context.Context) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	l.mu.Lock()
+	l.ctx = ctx
+	l.mu.Unlock()
+	return func() {
+		l.mu.Lock()
+		l.ctx = nil
+		l.mu.Unlock()
+		cancel()
+		l.checks.Wait()
+	}
+}
+
+func (l *limits) check(provider string, query func(context.Context)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ctx := l.ctx
+	if ctx == nil || l.busy[provider] || time.Since(l.checked[provider]) < quotaInterval {
+		return
+	}
+	if l.busy == nil {
+		l.busy = map[string]bool{}
+	}
+	l.busy[provider] = true
+	l.markLocked(provider)
+	l.checks.Go(func() {
+		defer func() {
+			l.mu.Lock()
+			l.busy[provider] = false
+			l.mu.Unlock()
+		}()
+		query(ctx)
+	})
+}
+
+func (l *limits) mark(provider string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.markLocked(provider)
+}
+
+func (l *limits) markLocked(provider string) {
+	if l.checked == nil {
+		l.checked = map[string]time.Time{}
+	}
+	l.checked[provider] = time.Now()
+}
+
+func (l *limits) record(provider string, groups []harness.UsageGroup, now time.Time) (warnings []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.windows == nil {
+		l.windows, l.warned = map[string][]harness.UsageWindow{}, map[string]time.Time{}
+	}
+	var windows []harness.UsageWindow
+	for _, g := range groups {
+		for _, w := range g.Windows {
+			windows = append(windows, w)
+			key := provider + "/" + g.Name + "/" + w.Label
+			if expired(w, now) {
+				continue
+			}
+			left := percentLeft(w)
+			if left > quotaFloor {
+				if w.ResetsAt.IsZero() {
+					delete(l.warned, key)
+				}
+				continue
+			}
+			if at, ok := l.warned[key]; ok && w.ResetsAt.Sub(at).Abs() < time.Minute {
+				continue
+			}
+			l.warned[key] = w.ResetsAt
+			name := strings.Join(strings.Fields(provider+" "+g.Name+" "+w.Label), " ")
+			warning := fmt.Sprintf("Warning: %s quota has %d%% left", name, left)
+			if !w.ResetsAt.IsZero() {
+				warning += " · resets " + formatReset(w.ResetsAt, now)
+			}
+			warnings = append(warnings, warning+". Use /model to switch.")
+		}
+	}
+	l.windows[provider] = windows
+	return warnings
+}
+
+func (l *limits) lowest(provider string, now time.Time) (left int, known bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, w := range l.windows[provider] {
+		if expired(w, now) {
+			continue
+		}
+		if current := percentLeft(w); !known || current < left {
+			left, known = current, true
+		}
+	}
+	return left, known
+}
+
+func (l *limits) crossed(thread string, full bool) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !full {
+		delete(l.full, thread)
+		return false
+	}
+	if l.full[thread] {
+		return false
+	}
+	if l.full == nil {
+		l.full = map[string]bool{}
+	}
+	l.full[thread] = true
+	return true
+}
+
+func (l *limits) use(provider string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.used == nil {
+		l.used = map[string]bool{}
+	}
+	l.used[provider] = true
+}
+
+func (l *limits) takeUsed() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	used := slices.Sorted(maps.Keys(l.used))
+	l.used = nil
+	return used
+}
+
+func (a *app) checkQuota(providers ...string) {
+	usageFn := a.usage
+	if usageFn == nil {
+		return
+	}
+	for _, name := range providers {
+		a.limits.check(name, func(ctx context.Context) {
+			results := usageFn(ctx, []string{name})
+			if ctx.Err() != nil {
+				return
+			}
+			for _, u := range results {
+				if u.Err != "" {
+					continue
+				}
+				for _, warning := range a.limits.record(name, u.Groups, time.Now()) {
+					a.system(warning)
+				}
+			}
+			a.updateStatus()
+		})
+	}
+}
+
+func expired(w harness.UsageWindow, now time.Time) bool {
+	return !w.ResetsAt.IsZero() && !w.ResetsAt.After(now)
+}
+
+func (a *app) recordUsage(results []harness.ProviderUsage) {
+	for _, u := range results {
+		a.limits.mark(u.Provider)
+		if u.Err == "" {
+			a.limits.record(u.Provider, u.Groups, time.Now())
+		}
+	}
+	a.updateStatus()
+}
+
+func nearContextLimit(u harness.ContextUsage) bool {
+	return u.Used >= contextLimit || u.Window > 0 && u.Used*100 >= u.Window*contextShare
+}
+
+func formatContext(u harness.ContextUsage) string {
+	if u.Window <= 0 {
+		return fmt.Sprintf("%d tokens", u.Used)
+	}
+	return fmt.Sprintf("%d of %d tokens (%d%%)", u.Used, u.Window, u.Used*100/u.Window)
+}
+
+func (a *app) contextCommand() {
+	line := "Context · " + cmp.Or(a.conversation.target(), "no active thread") + " · "
+	_, u := a.conversation.contextUsage()
+	switch {
+	case u.Used <= 0:
+		line += "not reported by the CLI for this thread yet"
+	case u.Window <= 0:
+		line += formatContext(u) + " (window size unknown)"
+	default:
+		line += formatContext(u)
+	}
+	a.system(line)
+}
+
+func (a *app) warnContext() {
+	thread, u := a.conversation.contextUsage()
+	if u.Used > 0 && a.limits.crossed(thread, nearContextLimit(u)) {
+		a.system("Warning: context is at " + formatContext(u) + ". Use /renew to continue in a clean chat.")
+	}
+}
 
 func (a *app) usageCommand(ctx context.Context) error {
 	models := a.coord.Models()
@@ -47,6 +272,7 @@ func (a *app) usageCommand(ctx context.Context) error {
 		return nil
 	}
 	a.system(formatUsage(results, time.Now()))
+	a.recordUsage(results)
 	return nil
 }
 
@@ -82,25 +308,27 @@ func formatUsage(results []harness.ProviderUsage, now time.Time) string {
 	return strings.Join(blocks, "\n\n")
 }
 
-func formatUsageWindow(w harness.UsageWindow, now time.Time) string {
-	used := int(math.Round(w.UsedPercent))
-	if used < 0 {
-		used = 0
-	} else if used > 100 {
-		used = 100
+func percentLeft(w harness.UsageWindow) int {
+	return 100 - int(math.Round(harness.ClampPercent(w.UsedPercent)))
+}
+
+func formatReset(at, now time.Time) string {
+	r, n := at.Local(), now.Local()
+	layout := "Jan 2 15:04"
+	if r.Year() == n.Year() && r.YearDay() == n.YearDay() {
+		layout = "15:04"
 	}
-	left := 100 - used
-	s := fmt.Sprintf("%d%% used (%d%% left)", used, left)
+	return r.Format(layout)
+}
+
+func formatUsageWindow(w harness.UsageWindow, now time.Time) string {
+	left := percentLeft(w)
+	s := fmt.Sprintf("%d%% used (%d%% left)", 100-left, left)
 	if w.Label != "" {
 		s = w.Label + ": " + s
 	}
 	if !w.ResetsAt.IsZero() {
-		r, n := w.ResetsAt.Local(), now.Local()
-		layout := "Jan 2 15:04"
-		if r.Year() == n.Year() && r.YearDay() == n.YearDay() {
-			layout = "15:04"
-		}
-		s += " · resets " + r.Format(layout)
+		s += " · resets " + formatReset(w.ResetsAt, now)
 	}
 	return s
 }

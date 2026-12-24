@@ -111,6 +111,7 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 	a.conversation.close()
 	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model, Carried: carried})
 	a.coord.Handoff = handoff
+	a.updateStatus()
 	a.resetSessionState()
 	a.ui.Clear()
 	a.activity.publish()
@@ -213,6 +214,9 @@ func (a *app) resumeSession(ctx context.Context) error {
 	a.prepareWorktrees(ctx)
 	a.activity.publish()
 	a.openSession(ctx)
+	if name, _ := a.conversation.active(); len(a.coord.Models()[name]) > 0 {
+		a.checkQuota(name)
+	}
 	a.refreshBranch(ctx)
 	a.setLoading("")
 	a.publishSkills()

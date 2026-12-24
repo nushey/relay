@@ -5,7 +5,9 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/testkit"
 	"github.com/nushey/relay/internal/tui"
@@ -88,5 +90,38 @@ func TestStatusPublicationsArriveInOrder(t *testing.T) {
 	<-newer
 	if !slices.Equal(shown, []string{"ask", "auto"}) {
 		t.Fatalf("published modes = %q", shown)
+	}
+}
+
+func TestStatusFigures(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	agent := a.conversation.agent.(*harnesstest.Agent)
+	var status tui.Status
+	a.setUI(tui.UI{Status: func(s tui.Status) { status = s }})
+	later := time.Now().Add(time.Hour)
+	for _, step := range []struct {
+		usage          harness.ContextUsage
+		used           []float64
+		context, quota string
+		high, low      bool
+	}{
+		{},
+		{usage: harness.ContextUsage{Used: 79, Window: 100}, used: []float64{20, 40}, context: "ctx 79%", quota: "quota 60% left"},
+		{usage: harness.ContextUsage{Used: 80, Window: 100}, used: []float64{95, 40}, context: "ctx 80%", quota: "quota 5% left", high: true, low: true},
+		{usage: harness.ContextUsage{Used: 12_500}, context: "ctx 12k"},
+		{usage: harness.ContextUsage{Used: 400_000}, context: "ctx 400k", high: true},
+	} {
+		agent.Usage = step.usage
+		var windows []harness.UsageWindow
+		for _, used := range step.used {
+			windows = append(windows, harness.UsageWindow{UsedPercent: used, ResetsAt: later})
+		}
+		windows = append(windows, harness.UsageWindow{UsedPercent: 100, ResetsAt: time.Now().Add(-time.Minute)})
+		a.limits.record("fake", []harness.UsageGroup{{Windows: windows}}, time.Now())
+		a.limits.record("alt", []harness.UsageGroup{{Windows: []harness.UsageWindow{{UsedPercent: 99}}}}, time.Now())
+		a.updateStatus()
+		if status.Context != step.context || status.Quota != step.quota || status.ContextHigh != step.high || status.QuotaLow != step.low {
+			t.Fatalf("%+v: status = %+v", step, status)
+		}
 	}
 }

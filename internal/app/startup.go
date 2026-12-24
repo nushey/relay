@@ -42,6 +42,7 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 	}
 	defer release()
 	a := newApp(store, ask, ui)
+	a.usage = registry.UsageAll
 	if !resuming {
 		a.loading = "Starting…"
 	}
@@ -118,9 +119,10 @@ func (a *app) start(ctx context.Context, args []string) error {
 		return err
 	}
 	defer stop()
-	a.options = harness.Options{Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, GrantRoot: projectRoot(ctx), Host: orchestratorHost{a}}
+	a.options = harness.Options{Executable: path, Endpoint: channel.Endpoint, Secret: channel.Secret, GrantRoot: projectRoot(ctx), Host: orchestratorHost{a}, ReportContext: true}
 	a.openSession(ctx)
 	defer a.modes.close()
+	defer a.limits.start(ctx)()
 	if flush != nil {
 		flush()
 	}
@@ -130,6 +132,9 @@ func (a *app) start(ctx context.Context, args []string) error {
 		a.system(help)
 	}
 	a.announcePause()
+	if name, _ := a.conversation.active(); len(a.coord.Models()[name]) > 0 {
+		a.checkQuota(name)
+	}
 	a.ui.SetCycleMode(func() { a.modes.cycle(ctx) })
 	return a.converse(ctx)
 }
