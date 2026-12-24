@@ -104,3 +104,58 @@ func TestClaudeMalformedControlRequestEndsTheTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeContextReportNeverAffectsTheTurn(t *testing.T) {
+	for scenario, want := range map[string]harness.ContextUsage{
+		"context-ok":         {Used: 1200, Window: 200000},
+		"context-permission": {Used: 1200, Window: 200000},
+		"context-silent":     {},
+		"context-exit":       {},
+		"context-error":      {},
+		"context-malformed":  {},
+		"context-garbage":    {},
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			agent, err := open(t.Context(), fakeClaude(t, scenario), harness.Options{Host: harnesstest.Host{}, ReportContext: true}, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer agent.Close()
+			result, err := agent.Turn(t.Context(), "work")
+			if err != nil || result != "finished" || agent.Context() != want {
+				t.Fatalf("result = %q, context = %+v, err = %v", result, agent.Context(), err)
+			}
+		})
+	}
+}
+
+func TestClaudeAsksForContextOnlyWhenRequested(t *testing.T) {
+	agent, err := open(t.Context(), fakeClaude(t, "context-unasked"), harness.Options{Host: harnesstest.Host{}}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	result, err := agent.Turn(t.Context(), "work")
+	if err != nil || result != "finished" || agent.Context() != (harness.ContextUsage{}) {
+		t.Fatalf("result = %q, context = %+v, err = %v", result, agent.Context(), err)
+	}
+}
+
+func TestClaudeCancelWhileWaitingForContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	approvals := 0
+	agent, err := open(t.Context(), fakeClaude(t, "context-permission"), harness.Options{ReportContext: true, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool {
+		if approvals++; approvals == 2 {
+			cancel()
+		}
+		return false
+	}}}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	if _, err := agent.Turn(ctx, "work"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled turn error = %v", err)
+	}
+}

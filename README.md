@@ -13,7 +13,7 @@ Relay is a terminal chat for **Codex**, **Claude Code**, and **Antigravity**. Sw
 ## How it works
 
 - **Native local CLIs:** Relay talks directly to your installed `codex`, `claude`, and `agy` CLIs using your local subscriptions—no API keys or copied config.
-- **One conversation across models:** Switch the active model anytime with `F2` or `/model`. When you switch providers or retry a paused task on another model, Relay passes a short summary of the conversation and Git status—keep secrets out of chat.
+- **One conversation across models:** Switch the active model anytime with `F2` or `/model`. When you switch providers or retry a paused task on another model, Relay sends your messages, model replies, recent delegations, and Git status to the new provider, up to a size limit—keep secrets out of chat.
 - **Single and parallel delegation:** Ask the active model to delegate one or more tasks. Read-only tasks run directly in your project directory. Parallel editing tasks each run in a temporary Git worktree starting from your current files (including uncommitted changes) and merge back as unstaged changes. Conflicting worktrees are kept so you can inspect them (`F3`, `/diff <id>`) and clean them up with `/clean`.
 - **Local storage:** Conversations, diffs, patches, and temporary worktrees are stored outside your project in `%APPDATA%\relay` (Windows) or `$XDG_CONFIG_HOME/relay` / `~/.config/relay` (Linux).
 
@@ -63,13 +63,24 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 | `/skill [filter]` | Search and insert a skill from the active CLI. |
 | `/jobs` | View delegated task status and results. |
 | `/diff [id]` | Show Git changes for the project or a specific job. |
+| `/context` | Show how full the conversation context is. |
 | `/usage` | Check provider usage limits and reset times. |
 | `/retry [[job-id] CLI/model]` | Continue a conversation or delegated task paused by a limit. |
 | `/clean` | Remove preserved and orphaned worktrees. |
 | `/resume` | Reopen a saved conversation for this directory. |
 | `/new`, `/clear` | Start a fresh conversation on the current model. |
+| `/renew` | Start a clean chat on the current model that receives the previous context. |
 | `/help` | List available commands. |
 | `/exit` | Quit Relay. |
+
+### Context and quota warnings
+
+The header shows how full the active conversation is and the quota left for the active CLI, once the CLI reports them: the lowest 5-hour and weekly values (`5h 61% wk 87% left`), or only the lowest named limit (`wk 8% left`) when both do not fit or a low limit is neither of those. Narrow terminals drop the branch first, then the repository, then these figures. If only one figure fits, a highlighted one wins, otherwise context.
+
+- **Context:** when a turn leaves the conversation at 400,000 tokens or more, or at 80% of the model's window, Relay suggests `/renew`. If the CLI does not report the window size, only the token limit applies.
+- **Quota:** Relay checks quota in the background at startup and after turns, at most every 5 minutes per CLI. When a window has 10% or less left, it suggests `/model`. Some windows apply to a single model, so check the window name.
+
+Relay only warns; it never switches or renews on its own. A failed check is silent; `/usage` shows the error.
 
 ### Shortcuts
 

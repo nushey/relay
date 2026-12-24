@@ -180,3 +180,24 @@ func TestAgyCancel(t *testing.T) {
 		}
 	})
 }
+
+func TestContextUsageFromSessionUpdates(t *testing.T) {
+	a := &agent{id: "s1"}
+	for _, step := range []struct {
+		params string
+		want   harness.ContextUsage
+	}{
+		{`{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":0,"size":100}}`, harness.ContextUsage{}},
+		{`{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":10,"size":100}}`, harness.ContextUsage{Used: 10, Window: 100}},
+		{`{"sessionId":"other","update":{"sessionUpdate":"usage_update","used":90,"size":100}}`, harness.ContextUsage{Used: 10, Window: 100}},
+		{`{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":"many","size":100}}`, harness.ContextUsage{Used: 10, Window: 100}},
+		{`{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":20}}`, harness.ContextUsage{Used: 20}},
+	} {
+		if err := a.update(json.RawMessage(step.params)); err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Context(); got != step.want {
+			t.Fatalf("context after %s = %+v, want %+v", step.params, got, step.want)
+		}
+	}
+}

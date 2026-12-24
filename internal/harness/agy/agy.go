@@ -43,6 +43,7 @@ type agent struct {
 	commandsOnce  sync.Once
 
 	model    atomic.Value
+	usage    atomic.Value
 	nextID   atomic.Int64
 	models   []string
 	progress harness.Tracker
@@ -114,6 +115,11 @@ func (a *agent) Skills() []harness.Skill {
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()
 	return slices.Clone(a.skills)
+}
+
+func (a *agent) Context() harness.ContextUsage {
+	usage, _ := a.usage.Load().(harness.ContextUsage)
+	return usage
 }
 
 func (a *agent) Model() string { return a.model.Load().(string) }

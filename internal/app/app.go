@@ -13,6 +13,7 @@ import (
 type app struct {
 	prompter      prompter
 	activity      activity
+	limits        limits
 	conversation  conversation
 	modes         modes
 	ui            tui.UI

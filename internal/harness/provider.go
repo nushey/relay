@@ -28,6 +28,7 @@ type Agent interface {
 	SetMode(context.Context, Mode) error
 	Skills() []Skill
 	Model() string
+	Context() ContextUsage
 	ID() string
 	Alive() bool
 	Close()

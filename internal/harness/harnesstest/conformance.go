@@ -14,6 +14,7 @@ type Conformance struct {
 	Name, Prompt, Secret             string
 	Approve                          bool
 	RedactsApproval, RedactsProgress bool
+	Context                          harness.ContextUsage
 
 	Open, Quota, FailWithSecret func(*testing.T, harness.Options) (harness.Agent, error)
 	MissingSession, RejectMode  func(*testing.T) (harness.Agent, error)
@@ -63,6 +64,10 @@ func (c Conformance) Run(t *testing.T) {
 		if agent.Model() == "" {
 			agent.Close()
 			t.Fatal("agent returned empty Model after turn")
+		}
+		if got := agent.Context(); got.Used <= 0 || got != c.Context {
+			agent.Close()
+			t.Fatalf("context after turn = %+v, want %+v", got, c.Context)
 		}
 		if !approved {
 			agent.Close()

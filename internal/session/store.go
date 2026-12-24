@@ -49,6 +49,7 @@ type History struct {
 	Batch                    []string `json:",omitempty"`
 	Principal                *Pause
 	Handoff                  string
+	Carried                  string `json:",omitempty"`
 }
 
 type Store struct {

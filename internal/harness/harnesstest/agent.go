@@ -9,6 +9,7 @@ import (
 type Agent struct {
 	NativeID, ModelName string
 	Closed              bool
+	Usage               harness.ContextUsage
 	OnTurn              func(context.Context, string) (string, error)
 	OnSetMode           func(context.Context, harness.Mode) error
 	OnSkills            func() []harness.Skill
@@ -31,6 +32,8 @@ func (a *Agent) Skills() []harness.Skill {
 }
 
 func (a *Agent) Model() string { return a.ModelName }
+
+func (a *Agent) Context() harness.ContextUsage { return a.Usage }
 
 func (a *Agent) ID() string { return a.NativeID }
 

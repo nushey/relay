@@ -74,6 +74,11 @@ type Status struct {
 	Loading       string
 	Mode          string
 	PendingMode   string
+	Context       string
+	ContextHigh   bool
+	Quota         string
+	QuotaShort    string
+	QuotaLow      bool
 }
 
 type Skill struct {

@@ -121,11 +121,16 @@ func (m *model) renderHeader(width int) string {
 	} else if m.status.Branch != "" {
 		repoLabel = m.status.Branch
 	}
+	figures, figuresWidth := "", 0
+	if m.status.Target != "" {
+		figures, figuresWidth = m.figures(avail - 4 - cells(m.status.Target))
+	}
+	room := avail - figuresWidth
 	switch {
-	case m.status.Target != "" && repoLabel != "" && avail >= cells(m.status.Target)+cells(repoLabel)+7:
+	case m.status.Target != "" && repoLabel != "" && room >= cells(m.status.Target)+cells(repoLabel)+7:
 		meta = "   " + stylePrimary.Render(m.status.Target) + styleDim.Render(" · "+repoLabel)
 		metaWidth = 3 + cells(m.status.Target) + 3 + cells(repoLabel)
-	case m.status.Target != "" && m.status.Repo != "" && avail >= cells(m.status.Target)+cells(m.status.Repo)+7:
+	case m.status.Target != "" && m.status.Repo != "" && room >= cells(m.status.Target)+cells(m.status.Repo)+7:
 		meta = "   " + stylePrimary.Render(m.status.Target) + styleDim.Render(" · "+m.status.Repo)
 		metaWidth = 3 + cells(m.status.Target) + 3 + cells(m.status.Repo)
 	case m.status.Target != "" && avail >= 6:
@@ -138,8 +143,42 @@ func (m *model) renderHeader(width int) string {
 		metaWidth = 3 + cells(repo)
 	}
 
+	meta += figures
+	metaWidth += figuresWidth
+
 	gap := max(1, width-leftWidth-metaWidth-badgeWidth)
 	return left + meta + strings.Repeat(" ", gap) + right
+}
+
+func (m *model) figures(budget int) (styled string, width int) {
+	quota := m.status.Quota
+	contextWidth := 0
+	if m.status.Context != "" {
+		contextWidth = 3 + cells(m.status.Context)
+	}
+	bothFitShort := contextWidth > 0 && contextWidth+3+cells(m.status.QuotaShort) <= budget
+	if 3+cells(quota) > budget || bothFitShort && contextWidth+3+cells(quota) > budget {
+		quota = m.status.QuotaShort
+	}
+	texts := [2]string{m.status.Context, quota}
+	high := [2]bool{m.status.ContextHigh, m.status.QuotaLow}
+	order := [2]int{0, 1}
+	if high[1] && !high[0] {
+		order = [2]int{1, 0}
+	}
+	var shown [2]string
+	for _, i := range order {
+		if texts[i] == "" || width+3+cells(texts[i]) > budget {
+			continue
+		}
+		style := styleDim
+		if high[i] {
+			style = styleAmberBold
+		}
+		width += 3 + cells(texts[i])
+		shown[i] = styleDim.Render(" · ") + style.Render(texts[i])
+	}
+	return shown[0] + shown[1], width
 }
 
 func modeStyle(mode string) lipgloss.Style {

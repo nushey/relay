@@ -47,6 +47,7 @@ type activeTurn struct {
 	pendingMu   sync.Mutex
 	pending     map[string]chan controlResponse
 	done        chan struct{}
+	usage       harness.ContextUsage
 }
 
 func (a *activeTurn) write(msg any) error {

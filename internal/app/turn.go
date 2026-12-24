@@ -67,6 +67,8 @@ func (a *app) chat(ctx context.Context, text string) error {
 			return ctx.Err()
 		}
 	}
+	a.warnContext()
+	a.checkQuota(a.limits.takeUsed()...)
 	return a.save()
 }
 
@@ -127,10 +129,11 @@ func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
 	if err := t.modes.prepareAgent(t.ctx); err != nil {
 		return "", err
 	}
-	_, agent := t.conversation.active()
+	name, agent := t.conversation.active()
 	if agent == nil {
 		return "", nil
 	}
+	t.limits.use(name)
 	t.activity.working("Orchestrator · " + t.conversation.target())
 	text, err := t.conversation.turn(t.turnCtx, agent, input)
 	t.observe()
@@ -146,6 +149,9 @@ func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
 func (t *turnRun) show(j session.Job) {
 	if t.ctx.Err() != nil {
 		return
+	}
+	if j.State != session.StateQueued {
+		t.limits.use(j.Harness)
 	}
 	t.conversation.record(j)
 	t.activity.publish()
