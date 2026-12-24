@@ -42,8 +42,6 @@ type History struct {
 	Entries                  []Entry
 	Goals                    []string
 	Jobs                     []Job
-	Diffs                    map[string]string
-	TurnDiff                 string
 	Paused                   *Pause
 	PausedJobs               []Pause  `json:",omitempty"`
 	Batch                    []string `json:",omitempty"`
@@ -173,6 +171,38 @@ func (s *Store) Mode() (string, error) {
 
 func (s *Store) SaveMode(mode string) error {
 	return writeJSON(filepath.Join(s.root, "mode.json"), map[string]string{"mode": mode})
+}
+
+func (s *Store) baseFile() string { return filepath.Join(s.project, "settings", "base.json") }
+
+func (s *Store) BaseBranch() (string, error) {
+	var saved struct {
+		Branch string `json:"branch"`
+	}
+	raw, err := os.ReadFile(s.baseFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return "", err
+	}
+	return saved.Branch, nil
+}
+
+func (s *Store) SaveBaseBranch(branch string) error {
+	if branch == "" {
+		if err := os.Remove(s.baseFile()); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.baseFile()), 0700); err != nil {
+		return err
+	}
+	return writeJSON(s.baseFile(), map[string]string{"branch": branch})
 }
 
 func (s *Store) Save(h *History) error {

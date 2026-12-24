@@ -14,7 +14,7 @@ func TestCaptureCommit(t *testing.T) {
 	root := seedRepo(t, map[string]string{"a.txt": "a\n", "gone.txt": "g\n"})
 	base := snapshot(t, root, "").SHA
 	wt := prepare(t, root, base, WorktreeConfig{})
-	if result := capture(t, wt); result.Changed || result.Diff != "" {
+	if result := capture(t, wt); result.Changed || len(result.Patch) != 0 {
 		t.Fatalf("unchanged = %+v", result)
 	}
 	put(t, wt.Dir, "a.txt", "committed\n")
@@ -26,7 +26,7 @@ func TestCaptureCommit(t *testing.T) {
 	t.Setenv("GIT_WORK_TREE", root)
 	t.Setenv("GIT_DIR", filepath.Join(root, ".git"))
 	result := capture(t, wt)
-	if !result.Changed || result.Blocked != "" || !strings.Contains(result.Diff, "+committed") || !bytes.Contains(result.Patch, []byte("GIT binary patch")) {
+	if !result.Changed || result.Blocked != "" || !bytes.Contains(result.Patch, []byte("+committed")) || !bytes.Contains(result.Patch, []byte("GIT binary patch")) {
 		t.Fatalf("capture = %+v", result)
 	}
 	if got := strings.TrimSpace(testkit.Git(t, "rev-parse", result.CommitSHA+"^", result.CommitSHA+"^{tree}")); got != base+"\n"+result.TreeSHA {

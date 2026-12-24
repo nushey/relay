@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"crypto/rand"
-	"maps"
 	"slices"
 	"sync"
 
@@ -26,9 +25,6 @@ type conversation struct {
 }
 
 func (c *conversation) load(h session.History) {
-	if h.Diffs == nil {
-		h.Diffs = map[string]string{}
-	}
 	c.stateMu.Lock()
 	c.history = h
 	c.stateMu.Unlock()
@@ -45,7 +41,6 @@ func (c *conversation) snapshotLocked() session.History {
 	h.Entries = slices.Clone(h.Entries)
 	h.Goals = slices.Clone(h.Goals)
 	h.Jobs = slices.Clone(h.Jobs)
-	h.Diffs = maps.Clone(h.Diffs)
 	return h
 }
 
@@ -224,18 +219,6 @@ func (c *conversation) addInput(text string, goal bool) {
 func (c *conversation) addEntry(entry session.Entry) {
 	c.stateMu.Lock()
 	c.history.Entries = append(c.history.Entries, entry)
-	c.stateMu.Unlock()
-}
-
-func (c *conversation) setDiff(jobID, diff string) {
-	c.stateMu.Lock()
-	c.history.Diffs[jobID] = diff
-	c.stateMu.Unlock()
-}
-
-func (c *conversation) setTurnDiff(diff string) {
-	c.stateMu.Lock()
-	c.history.TurnDiff = diff
 	c.stateMu.Unlock()
 }
 

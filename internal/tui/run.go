@@ -38,7 +38,8 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 				cycleFn = fn
 				cycleMu.Unlock()
 			},
-			Reset: func() { emit(clearMsg{}) },
+			Reset:    func() { emit(clearMsg{}) },
+			OpenDiff: func(viewCtx context.Context, v DiffViewer) { awaitDiff(ctx, viewCtx, emit, v) },
 		}
 		err := run(ctx, ask, ui)
 		done <- err
@@ -87,6 +88,20 @@ func awaitAnswer(ctx context.Context, emit func(tea.Msg), prompt Prompt) string 
 		return ""
 	case <-ctx.Done():
 		return ""
+	}
+}
+
+func awaitDiff(ctx, viewCtx context.Context, emit func(tea.Msg), viewer DiffViewer) {
+	if viewCtx.Err() != nil {
+		return
+	}
+	closed := make(chan struct{})
+	emit(openDiffMsg{viewer, closed})
+	select {
+	case <-closed:
+	case <-viewCtx.Done():
+		emit(closeDiffMsg{closed})
+	case <-ctx.Done():
 	}
 }
 

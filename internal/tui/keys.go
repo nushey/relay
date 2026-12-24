@@ -8,6 +8,11 @@ import (
 )
 
 func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
+	if m.viewingDiff() {
+		m.quitArmed = false
+		m.diffKey(key)
+		return nil
+	}
 	if key.String() == "ctrl+c" {
 		return m.interrupt()
 	}

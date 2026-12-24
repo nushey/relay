@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,8 +30,8 @@ func TestParallelReadFanOut(t *testing.T) {
 	a.run(t, "review")
 	for _, task := range []string{"a", "b", "c"} {
 		job := a.job(t, task)
-		if job.State != session.StateCompleted || job.Result != "done "+task || a.conversation.history.Diffs[job.ID] != "Read-only job." {
-			t.Fatalf("job = %+v diff = %q", job, a.conversation.history.Diffs[job.ID])
+		if job.State != session.StateCompleted || job.Result != "done "+task {
+			t.Fatalf("job = %+v", job)
 		}
 		if len(a.returns) != 1 || !strings.Contains(a.returns[0], job.ID) {
 			t.Fatalf("return prompt = %q", a.returns)
@@ -40,7 +41,7 @@ func TestParallelReadFanOut(t *testing.T) {
 		t.Fatal(a.log())
 	}
 	saved, _, err := a.store.List()
-	if err != nil || len(saved) != 1 || len(saved[0].Jobs) != 3 || len(saved[0].Diffs) != 3 {
+	if err != nil || len(saved) != 1 || len(saved[0].Jobs) != 3 || slices.ContainsFunc(saved[0].Jobs, func(job session.Job) bool { return job.Result == "" }) {
 		t.Fatalf("saved = %+v err=%v", saved, err)
 	}
 }

@@ -36,14 +36,9 @@ func (a *app) capture(ctx context.Context, r *writerResult) {
 		return
 	}
 	r.capture = capture
-	diff := capture.Diff
 	if capture.Blocked != "" {
 		r.reject(capture.Blocked, nil)
-		if diff == "" {
-			diff = "Diff unavailable: " + capture.Blocked
-		}
 	}
-	a.conversation.setDiff(r.job.ID, describe(diff, nil))
 	if len(capture.Patch) == 0 {
 		return
 	}

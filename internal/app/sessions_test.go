@@ -294,43 +294,54 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	}
 }
 
-func TestInterruptedSessionSavedOnResume(t *testing.T) {
-	for name, test := range map[string]struct {
-		want   string
-		resume func(*app) error
-	}{
-		"command": {"{}", func(a *app) error { return a.resumeSession(t.Context()) }},
-		"startup": {"null", func(a *app) error { _, err := a.resumeAtStartup(t.Context()); return err }},
+func TestInterruptedLegacySessionSavedOnResume(t *testing.T) {
+	for name, resume := range map[string]func(*app) error{
+		"command": func(a *app) error { return a.resumeSession(t.Context()) },
+		"startup": func(a *app) error { _, err := a.resumeAtStartup(t.Context()); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := tempStore(t, false)
-			h := session.History{Harness: "fake", Model: "m", Jobs: []session.Job{{ID: "j", State: session.StateRunning}}}
+			h := session.History{
+				Harness: "fake",
+				Model:   "m",
+				Entries: []session.Entry{{Role: session.RoleUser, Text: "legacy message"}},
+				Jobs:    []session.Job{{ID: "j", State: session.StateRunning, Result: "partial"}},
+			}
 			if err := store.Save(&h); err != nil {
 				t.Fatal(err)
 			}
-			a := fakeApp(t, store, session.History{}, nil, nil)
-			a.prompter.ask = func(tui.Prompt) string { return h.ID }
-			var saved struct {
-				Diffs json.RawMessage
-				Jobs  []session.Job
-			}
-			a.setUI(tui.UI{Emit: func(tui.Entry) {
-				if saved.Diffs != nil {
-					return
-				}
-				data, err := os.ReadFile(filepath.Join(filepath.Dir(store.WorktreesDir()), h.ID+".json"))
+			path := filepath.Join(filepath.Dir(store.WorktreesDir()), h.ID+".json")
+			read := func() (saved map[string]json.RawMessage) {
+				data, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if err := json.Unmarshal(data, &saved); err != nil {
 					t.Fatal(err)
 				}
-			}})
-			if err := test.resume(a); err != nil {
+				return saved
+			}
+			legacy := read()
+			legacy["Diffs"] = json.RawMessage(`{"j":"old diff"}`)
+			data, err := json.Marshal(legacy)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if string(saved.Diffs) != test.want || len(saved.Jobs) != 1 || saved.Jobs[0].State != session.StateInterrupted {
-				t.Fatalf("saved diffs = %s, want %s; jobs = %+v", saved.Diffs, test.want, saved.Jobs)
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			a := fakeApp(t, store, session.History{}, nil, nil)
+			a.prompter.ask = func(tui.Prompt) string { return h.ID }
+			if err := resume(a); err != nil {
+				t.Fatal(err)
+			}
+			got := a.conversation.snapshot()
+			if count(got.Entries, "legacy message") != 1 || len(got.Jobs) != 1 || got.Jobs[0].State != session.StateInterrupted || got.Jobs[0].Result != "partial" {
+				t.Fatalf("resumed = %+v", got)
+			}
+			saved := read()
+			if _, ok := saved["Diffs"]; ok || !strings.Contains(string(saved["Jobs"]), string(session.StateInterrupted)) {
+				t.Fatalf("saved = %s", saved)
 			}
 		})
 	}
