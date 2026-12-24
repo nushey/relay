@@ -70,6 +70,8 @@ func TestDiffLexerResolution(t *testing.T) {
 		{name: "run", first: "#!/usr/bin/env bash", want: "Bash"},
 		{name: "run", first: "#!/usr/bin/python3", want: "Python"},
 		{name: "run", first: "#!/usr/bin/env -S python3 -u", want: "Python"},
+		{name: "run", first: "#!/usr/bin/env -S VAR=1 HOME=/tmp python3", want: "Python"},
+		{name: "run", first: "#!/usr/bin/env python3 " + strings.Repeat("漢", 1500), want: "Python"},
 		{name: "a.unknownext", first: "#!/bin/bash"},
 		{name: "notes", first: "just words"},
 	} {
@@ -80,6 +82,41 @@ func TestDiffLexerResolution(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("%s %s %q: lexer = %q, want %q", tc.name, tc.oldName, tc.first, got, tc.want)
+		}
+	}
+}
+
+func TestHighlightDiffFallsBackToOldContent(t *testing.T) {
+	old, updated := highlightDiff("run", "", []string{"#!/usr/bin/env bash", "echo hi"}, []string{"echo hi"})
+	for _, spans := range [][]diffSpan{old[1], updated[0]} {
+		if got := spanKind(spans, "echo"); got != syntaxFunction {
+			t.Errorf("echo kind = %d in %v", got, spans)
+		}
+	}
+}
+
+func TestHighlightDiffOtherLanguages(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		want  map[string]syntaxKind
+	}{
+		{"a.ts", []string{`const n: number = 42 // note`}, map[string]syntaxKind{"const": syntaxKeyword, "42": syntaxNumber, "note": syntaxComment}},
+		{"a.py", []string{`def greet(): return "hi" # note`}, map[string]syntaxKind{"def": syntaxKeyword, "greet": syntaxFunction, "hi": syntaxString, "note": syntaxComment}},
+		{"Makefile", []string{"# note", "build:", "\tgo build"}, map[string]syntaxKind{"note": syntaxComment, "build": syntaxFunction}},
+	} {
+		lines := sanitizeLines(tc.lines)
+		old, updated := highlightDiff(tc.name, "", lines, lines)
+		for _, side := range [][][]diffSpan{old, updated} {
+			if !slices.Equal(joinedSpans(side), lines) {
+				t.Errorf("%s: text changed: %q", tc.name, joinedSpans(side))
+			}
+			all := slices.Concat(side...)
+			for text, want := range tc.want {
+				if got := spanKind(all, text); got != want {
+					t.Errorf("%s: %q kind = %d, want %d", tc.name, text, got, want)
+				}
+			}
 		}
 	}
 }

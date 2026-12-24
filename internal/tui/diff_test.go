@@ -652,6 +652,23 @@ func TestDiffShadesOnlyChangedCells(t *testing.T) {
 	}
 }
 
+func TestDiffOversizedFileKeepsRowTintOnly(t *testing.T) {
+	filler := slices.Repeat([]string{strings.Repeat("a", 1000)}, diffMaxBytes/1000)
+	m := styledViewer(t, DiffFileContent{
+		Path:     "a.go",
+		OldLines: append([]string{"x := 1"}, filler...),
+		NewLines: append([]string{"x := 2"}, filler...),
+		Hunks:    []DiffHunk{{OldStart: 1, OldCount: 1, NewStart: 1, NewCount: 1}},
+	})
+	row := renderedRows(m)[0]
+	left, right := splitColumns(m.width)
+	digits := m.diff.file.digits()
+	before, after, _ := strings.Cut(row, styleBorderDim.Render("│"))
+	assertContains(t, before, painted("x := 1"+strings.Repeat(" ", left-digits-3-6), syntaxPlain, colorDiffDelRow))
+	assertContains(t, after, painted("x := 2"+strings.Repeat(" ", right-digits-3-6), syntaxPlain, colorDiffAddRow))
+	assertOmits(t, row, "48;2;31;82;54", "48;2;107;42;51")
+}
+
 func TestDiffStyledPanningStaysContained(t *testing.T) {
 	line := `s := "` + strings.Repeat("漢字😀✅é\t", 30) + `END"`
 	m := styledViewer(t, DiffFileContent{
@@ -704,9 +721,10 @@ func TestDiffHighlightingFallbacks(t *testing.T) {
 			Hunks:    []DiffHunk{{OldStart: len(tc.lines) + 1, NewStart: len(tc.lines) + 1, NewCount: 1}},
 		})
 		view := strings.Join(renderedRows(m), "\n")
+		_, right := splitColumns(m.width)
 		if got := strings.Contains(view, keyword); got != tc.highlighted {
 			t.Errorf("%s: highlighted = %v", tc.name, got)
 		}
-		assertContains(t, view, painted("added"+strings.Repeat(" ", 50-4-5), syntaxPlain, colorDiffAddRow))
+		assertContains(t, view, painted("added"+strings.Repeat(" ", right-4-5), syntaxPlain, colorDiffAddRow))
 	}
 }

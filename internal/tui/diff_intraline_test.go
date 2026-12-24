@@ -28,6 +28,9 @@ func TestIntralineRanges(t *testing.T) {
 		{"identical", "same", "same", nil, nil},
 		{"unrelated", "for _, row := range rows {", `log.Printf("done")`, nil, nil},
 		{"blank", "   ", "  ", nil, nil},
+		{"ascii parity", "x a", "y a", []string{"x"}, []string{"y"}},
+		{"non-ascii parity", "漢 a", "字 a", []string{"漢"}, []string{"字"}},
+		{"over cell budget", "a " + strings.Repeat("+-", 150), "a " + strings.Repeat("-+", 150), nil, nil},
 		{"too long", strings.Repeat("a ", diffMaxIntralineRunes) + "1", strings.Repeat("a ", diffMaxIntralineRunes) + "2", nil, nil},
 	} {
 		old, updated := intralineRanges(tc.old, tc.updated)
@@ -37,5 +40,12 @@ func TestIntralineRanges(t *testing.T) {
 		if got := rangeTexts(tc.updated, updated); !slices.Equal(got, tc.wantUpdated) {
 			t.Errorf("%s: new = %q, want %q", tc.name, got, tc.wantUpdated)
 		}
+	}
+}
+
+func TestIntralineRangesWithinCellBudget(t *testing.T) {
+	old, updated := intralineRanges("a "+strings.Repeat("+-", 100), "a "+strings.Repeat("-+", 100))
+	if len(old) == 0 || len(updated) == 0 {
+		t.Fatalf("ranges = %v, %v", old, updated)
 	}
 }

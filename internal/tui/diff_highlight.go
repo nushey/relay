@@ -70,11 +70,10 @@ func canHighlight(lines []string) bool {
 func highlightDiff(name, oldName string, oldLines, newLines []string) ([][]diffSpan, [][]diffSpan) {
 	var lexer chroma.Lexer
 	if canHighlight(oldLines) && canHighlight(newLines) {
-		sample := newLines
-		if len(sample) == 0 {
-			sample = oldLines
+		lexer = diffLexer(name, oldName, newLines)
+		if lexer == nil {
+			lexer = diffLexer(name, oldName, oldLines)
 		}
-		lexer = diffLexer(name, oldName, sample)
 	}
 	return highlightLines(lexer, oldLines), highlightLines(lexer, newLines)
 }
@@ -94,6 +93,13 @@ func diffLexer(name, oldName string, lines []string) chroma.Lexer {
 	var prefix strings.Builder
 	for _, line := range lines {
 		if prefix.Len()+len(line) >= diffAnalyseBytes {
+			if prefix.Len() == 0 {
+				cut := min(len(line), diffAnalyseBytes)
+				for cut < len(line) && !utf8.RuneStart(line[cut]) {
+					cut--
+				}
+				prefix.WriteString(line[:cut])
+			}
 			break
 		}
 		prefix.WriteString(line)
@@ -114,7 +120,7 @@ func shebangLexer(text string) chroma.Lexer {
 	}
 	for _, field := range strings.Fields(command) {
 		name := path.Base(field)
-		if name == "env" || strings.HasPrefix(name, "-") {
+		if name == "env" || strings.HasPrefix(name, "-") || strings.Contains(field, "=") {
 			continue
 		}
 		return lexers.Get(name)

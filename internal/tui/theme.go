@@ -36,7 +36,7 @@ var (
 		syntaxFunction:    colorIce,
 		syntaxString:      lipgloss.Color("#E8D49A"),
 		syntaxNumber:      lipgloss.Color("#F5B480"),
-		syntaxComment:     lipgloss.Color("#93A4B8"),
+		syntaxComment:     lipgloss.Color("#ABB9CA"),
 		syntaxOperator:    lipgloss.Color("#A5E4F3"),
 		syntaxPunctuation: lipgloss.Color("#B6C2CF"),
 	}

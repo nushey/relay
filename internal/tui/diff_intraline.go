@@ -9,6 +9,7 @@ import (
 
 const (
 	diffMaxIntralineRunes = 512
+	diffMaxIntralineCells = 64 << 10
 	diffMinSimilarity     = 0.4
 )
 
@@ -22,19 +23,22 @@ func intralineRanges(old, updated string) ([]textRange, []textRange) {
 		return nil, nil
 	}
 	a, b := diffWords(old), diffWords(updated)
-	keptA, keptB := commonWords(a, b)
+	keptA, keptB, ok := commonWords(a, b)
+	if !ok {
+		return nil, nil
+	}
 	shared, total := 0, 0
 	for i, word := range a {
 		if !isSpaceWord(word) {
-			total += len(word)
+			total += utf8.RuneCountInString(word)
 			if keptA[i] {
-				shared += 2 * len(word)
+				shared += 2 * utf8.RuneCountInString(word)
 			}
 		}
 	}
 	for _, word := range b {
 		if !isSpaceWord(word) {
-			total += len(word)
+			total += utf8.RuneCountInString(word)
 		}
 	}
 	if total == 0 || float64(shared) < diffMinSimilarity*float64(total) {
@@ -75,7 +79,7 @@ func wordClass(cluster string) int {
 
 func isSpaceWord(word string) bool { return wordClass(word) == 2 }
 
-func commonWords(a, b []string) ([]bool, []bool) {
+func commonWords(a, b []string) ([]bool, []bool, bool) {
 	keptA, keptB := make([]bool, len(a)), make([]bool, len(b))
 	start, endA, endB := 0, len(a), len(b)
 	for start < endA && start < endB && a[start] == b[start] {
@@ -88,7 +92,10 @@ func commonWords(a, b []string) ([]bool, []bool) {
 		keptA[endA], keptB[endB] = true, true
 	}
 	rows, cols := endA-start, endB-start
-	length := make([]int, (rows+1)*(cols+1))
+	if rows*cols > diffMaxIntralineCells {
+		return nil, nil, false
+	}
+	length := make([]uint16, (rows+1)*(cols+1))
 	at := func(i, j int) int { return i*(cols+1) + j }
 	for i := rows - 1; i >= 0; i-- {
 		for j := cols - 1; j >= 0; j-- {
@@ -111,7 +118,7 @@ func commonWords(a, b []string) ([]bool, []bool) {
 			j++
 		}
 	}
-	return keptA, keptB
+	return keptA, keptB, true
 }
 
 func changedRanges(words []string, kept []bool) []textRange {
