@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
+	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
@@ -47,9 +49,31 @@ func (a *app) resetSessionState() {
 }
 
 func (a *app) resetSession(ctx context.Context) error {
+	return a.startSession(ctx, false)
+}
+
+func (a *app) startSession(ctx context.Context, renew bool) error {
 	defer a.modes.hold()()
 	if err := a.coord.Idle(); err != nil {
 		return err
+	}
+	var carried, handoff string
+	if renew {
+		if a.coord.IsPaused() {
+			a.system("Paused on quota. Use /retry or /model CLI/model first.")
+			return nil
+		}
+		h := a.conversation.snapshot()
+		h.Paused, h.PausedJobs, h.Principal = nil, nil, nil
+		chat := h
+		chat.Jobs = nil
+		carried = session.Handoff(&chat, "")
+		if carried == session.Handoff(&session.History{Carried: h.Carried}, "") {
+			a.system("Nothing to renew yet.")
+			return nil
+		}
+		gitStatus, _ := changes.Status(ctx)
+		handoff = session.Handoff(&h, gitStatus)
 	}
 	a.setLoading("Starting session…")
 	cleared := false
@@ -59,10 +83,14 @@ func (a *app) resetSession(ctx context.Context) error {
 		}
 	}()
 	dirs := a.sessionWorktrees()
-	if len(dirs) > 0 {
+	if renew || len(dirs) > 0 {
 		if err := a.saveStarted(); err != nil {
 			return err
 		}
+	}
+	var kept []string
+	if renew {
+		kept, dirs = dirs, nil
 	}
 	cleaned, warnings := a.removeWorktrees(ctx, dirs)
 	if cleaned > 0 {
@@ -81,13 +109,15 @@ func (a *app) resetSession(ctx context.Context) error {
 		return err
 	}
 	a.conversation.close()
-	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model})
+	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model, Carried: carried})
+	a.coord.Handoff = handoff
 	a.resetSessionState()
 	a.ui.Clear()
 	a.activity.publish()
 	a.prepareWorktrees(ctx)
-	if err := a.openOrchestrator(ctx, h.Harness, h.Model, "", !a.interactive()); err != nil {
-		a.fail(err.Error() + " · Use /model to start another thread.")
+	openErr := a.openOrchestrator(ctx, h.Harness, h.Model, "", !a.interactive())
+	if openErr != nil {
+		a.fail(openErr.Error() + " · Use /model to start another thread.")
 	}
 	a.refreshBranch(ctx)
 	for _, w := range warnings {
@@ -99,7 +129,17 @@ func (a *app) resetSession(ctx context.Context) error {
 	cleared = true
 	a.setLoading("")
 	a.publishSkills()
-	if !a.interactive() {
+	switch {
+	case renew:
+		message := "Conversation renewed. The previous one is saved; use /resume to go back."
+		if openErr != nil {
+			message = "The previous conversation is saved; use /resume to go back."
+		}
+		if len(kept) > 0 {
+			message += "\nKept conflict worktrees:\n" + strings.Join(kept, "\n")
+		}
+		a.systemMessage(message)
+	case !a.interactive():
 		a.system("Started a new session.")
 	}
 	return nil

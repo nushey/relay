@@ -8,15 +8,18 @@ import (
 )
 
 const (
-	handoffLimit  = 24000
-	itemHead      = 2000
-	itemTail      = 4000
-	statusLimit   = 10
-	statusWidth   = 200
-	jobLimit      = 8
-	handoffHeader = "Relay handoff from a previous thread:"
-	replyOmitted  = "  Orchestrator: [reply omitted]"
-	messagesGap   = "[messages omitted: %d]"
+	handoffLimit   = 24000
+	itemHead       = 2000
+	itemTail       = 4000
+	statusLimit    = 10
+	statusWidth    = 200
+	jobLimit       = 8
+	handoffHeader  = "Relay handoff from a previous thread:"
+	carriedTitle   = "Context carried from an earlier chat:"
+	carriedOmitted = "[context from an earlier chat omitted]"
+	replyOmitted   = "  Orchestrator: [reply omitted]"
+	messagesGap    = "[messages omitted: %d]"
+	cutMarker      = "\n[… cut …]\n"
 )
 
 type exchange struct {
@@ -70,7 +73,7 @@ func Handoff(h *History, gitStatus string) string {
 	for _, line := range lines {
 		budget -= cost(line)
 	}
-	lines = slices.Insert(lines, pending, conversationLines(list, budget)...)
+	lines = slices.Insert(lines, pending, conversationLines(h.Carried, list, budget)...)
 	if len(lines) == 0 {
 		return ""
 	}
@@ -94,9 +97,26 @@ func exchanges(entries []Entry) []exchange {
 	return list
 }
 
-func conversationLines(list []exchange, budget int) []string {
+func carriedContext(handoff string, free int) string {
+	if handoff == "" {
+		return ""
+	}
+	text := strings.TrimPrefix(handoff, handoffHeader+"\n")
+	text = strings.TrimPrefix(text, carriedTitle+"\n")
+	room := max(itemHead+itemTail, free-cost(carriedTitle)-1)
+	if utf8.RuneCountInString(text) > room {
+		keep := room - utf8.RuneCountInString(cutMarker)
+		text = headTail(text, keep/3, keep-keep/3)
+	}
+	return carriedTitle + "\n" + text
+}
+
+func conversationLines(carried string, list []exchange, budget int) []string {
 	if len(list) == 0 {
-		return nil
+		if carried == "" {
+			return nil
+		}
+		return []string{carriedContext(carried, budget)}
 	}
 	const title = "Conversation:"
 	messages := make([]string, len(list))
@@ -109,10 +129,15 @@ func conversationLines(list []exchange, budget int) []string {
 		}
 		full += cost(messages[i]) + cost(replies[i])
 	}
-	shownMessages, shownReplies := messages, replies
+	carried = carriedContext(carried, budget-full)
+	full += cost(carried)
+	shownCarried, shownMessages, shownReplies := carried, messages, replies
 	if full > budget {
 		shownMessages, shownReplies = make([]string, len(list)), make([]string, len(list))
-		used := cost(title) + cost(fmt.Sprintf(messagesGap, len(list)))
+		if carried != "" {
+			shownCarried = carriedOmitted
+		}
+		used := cost(shownCarried) + cost(title) + cost(fmt.Sprintf(messagesGap, len(list)))
 		admitMessage := func(i int) bool {
 			size := cost(messages[i])
 			if replies[i] != "" {
@@ -146,12 +171,19 @@ func conversationLines(list []exchange, budget int) []string {
 			admitMessage(latest)
 		}
 		admitReply(latest)
+		if size := cost(carried) - cost(shownCarried); used+size <= budget {
+			used += size
+			shownCarried = carried
+		}
 		for i := latest - 1; i > 0 && admitMessage(i); i-- {
 		}
 		for i := latest - 1; i >= 0 && admitReply(i); i-- {
 		}
 	}
 	lines := []string{title}
+	if shownCarried != "" {
+		lines = []string{shownCarried, title}
+	}
 	omitted := 0
 	for i, message := range shownMessages {
 		if message == "" {
@@ -185,7 +217,7 @@ func headTail(text string, head, tail int) string {
 	if len(runes) <= head+tail {
 		return string(runes)
 	}
-	return string(runes[:head]) + "\n[… cut …]\n" + string(runes[len(runes)-tail:])
+	return string(runes[:head]) + cutMarker + string(runes[len(runes)-tail:])
 }
 
 func snippet(text string, limit int) string {

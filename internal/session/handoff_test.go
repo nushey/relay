@@ -181,11 +181,12 @@ func TestHandoffTotalLimit(t *testing.T) {
 			h := conversation(append(pairs, "LATEST", "ANSWER")...)
 			h.Principal = &Pause{}
 			h.Jobs = []Job{{ID: "J1", State: StateFailed}}
+			h.Carried = strings.Repeat("前", 2*handoffLimit)
 			got := Handoff(h, " M file.go")
 			if n := utf8.RuneCountInString(got); n > handoffLimit {
 				t.Fatal(n)
 			}
-			for _, want := range []string{"Pending:", "[messages omitted: ", "- User: LATEST\n  Orchestrator: ANSWER", "J1", " M file.go"} {
+			for _, want := range []string{"Pending:", carriedTitle, "[messages omitted: ", "- User: LATEST\n  Orchestrator: ANSWER", "J1", " M file.go"} {
 				if !strings.Contains(got, want) {
 					t.Errorf("missing %q", want)
 				}
@@ -239,5 +240,95 @@ func TestHandoffAddsFirstRequestMissingFromEntries(t *testing.T) {
 	want := handoffHeader + "\nConversation:\n- User: first\n- User: later\n  Orchestrator: ok"
 	if got := Handoff(h, ""); got != want {
 		t.Fatalf("got:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestHandoffCarriesEarlierContext(t *testing.T) {
+	first := Handoff(conversation("origin", "ok"), "")
+	alone := Handoff(&History{Carried: first}, "")
+	want := handoffHeader + "\n" + carriedTitle + "\nConversation:\n- User: origin\n  Orchestrator: ok"
+	if alone != want {
+		t.Fatalf("got:\n%q\nwant:\n%q", alone, want)
+	}
+	h := conversation("second", "done")
+	h.Carried = alone
+	want += "\nConversation:\n- User: second\n  Orchestrator: done"
+	if got := Handoff(h, ""); got != want {
+		t.Fatalf("got:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestHandoffChainStaysBounded(t *testing.T) {
+	var carried string
+	for range 20 {
+		h := conversation(strings.Repeat("é", 3000), strings.Repeat("ü", 3000))
+		h.Carried = carried
+		carried = Handoff(h, "")
+	}
+	if strings.Count(carried, handoffHeader) != 1 || strings.Count(carried, carriedTitle) != 1 || !strings.Contains(carried, "[… cut …]") {
+		t.Fatal(carried)
+	}
+	if n := utf8.RuneCountInString(carried); n > handoffLimit {
+		t.Fatal(n)
+	}
+}
+
+func TestHandoffAdmitsCarriedBeforeOlderMessages(t *testing.T) {
+	item := func(r string) string { return strings.Repeat(r, itemHead+itemTail) }
+	h := conversation(item("a"), "", item("b"), "", item("c"), "", item("d"), "")
+	h.Carried = item("z")
+	got := Handoff(h, "")
+	for _, want := range []string{carriedTitle + "\n" + item("z"), "- User: " + item("a"), "- User: " + item("d"), "[messages omitted: 2]"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %.60q", want)
+		}
+	}
+	if utf8.RuneCountInString(got) > handoffLimit || strings.Contains(got, item("c")) {
+		t.Fatal(utf8.RuneCountInString(got))
+	}
+}
+
+func TestHandoffMarksOmittedCarriedContext(t *testing.T) {
+	item := func(r string) string { return strings.Repeat(r, itemHead+itemTail+1) }
+	cut := func(r string) string {
+		return strings.Repeat(r, itemHead) + "\n[… cut …]\n" + strings.Repeat(r, itemTail)
+	}
+	h := conversation(item("a"), "", item("e"), item("f"))
+	h.Carried = item("z")
+	for range jobLimit {
+		h.Jobs = append(h.Jobs, Job{
+			ID: strings.Repeat("I", 26), Harness: "claude", Model: strings.Repeat("m", 64), State: StateCompleted,
+			Task: strings.Repeat("t", 500), Result: strings.Repeat("r", 500),
+		})
+	}
+	got := Handoff(h, strings.Repeat(" M "+strings.Repeat("ñ", 4000)+"\n", statusLimit+2))
+	for _, want := range []string{carriedOmitted + "\nConversation:", "- User: " + cut("a"), "- User: " + cut("e") + "\n  Orchestrator: " + cut("f")} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %.60q", want)
+		}
+	}
+	if n := utf8.RuneCountInString(got); n > handoffLimit {
+		t.Fatal(n)
+	}
+}
+
+func TestHandoffCarriedUsesFreeBudget(t *testing.T) {
+	long := "HEAD" + strings.Repeat("é", 2*handoffLimit) + "TAIL"
+	for _, h := range []*History{{}, conversation("short", "ok")} {
+		h.Carried = long
+		got := Handoff(h, "")
+		if n := utf8.RuneCountInString(got); n != handoffLimit {
+			t.Fatal(n)
+		}
+		kept := got[strings.Index(got, "HEAD"):strings.Index(got, "TAIL")]
+		head, tail, cut := strings.Cut(kept, cutMarker)
+		if a, b := utf8.RuneCountInString(head), utf8.RuneCountInString(tail)+len("TAIL"); !cut || b < 2*a || b > 2*a+2 {
+			t.Fatal(cut, a, b)
+		}
+	}
+	overhead := utf8.RuneCountInString(handoffHeader + "\n" + carriedTitle + "\n")
+	exact := strings.Repeat("é", handoffLimit-overhead)
+	if got := Handoff(&History{Carried: exact}, ""); !strings.HasSuffix(got, "\n"+exact) {
+		t.Fatal("carried context at the limit was cut")
 	}
 }

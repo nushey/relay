@@ -68,6 +68,7 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 | `/clean` | Remove preserved and orphaned worktrees. |
 | `/resume` | Reopen a saved conversation for this directory. |
 | `/new`, `/clear` | Start a fresh conversation on the current model. |
+| `/renew` | Start a clean chat on the current model that receives the previous context. |
 | `/help` | List available commands. |
 | `/exit` | Quit Relay. |
 

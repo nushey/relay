@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -539,4 +540,333 @@ func TestResetInteractiveWorktreeCleanupAndWarnings(t *testing.T) {
 			t.Fatalf("cleared=%d finalLoading=%q", cleared, status.Loading)
 		}
 	})
+}
+
+func renewable(t *testing.T) (*app, *recorder, *strings.Builder) {
+	t.Helper()
+	a := fakeApp(t, tempStore(t, false), session.History{}, func(*app, string) (string, error) { return "old reply", nil }, nil)
+	if err := a.chat(t.Context(), "build the parser"); err != nil {
+		t.Fatal(err)
+	}
+	r := &recorder{inputs: map[string][]string{}}
+	a.principal = r.open
+	output := &strings.Builder{}
+	a.setUI(captureUI(output))
+	return a, r, output
+}
+
+func renew(t *testing.T, a *app) {
+	t.Helper()
+	if handled, err := a.command(t.Context(), "/renew"); !handled || err != nil {
+		t.Fatal(handled, err)
+	}
+}
+
+func expectCarriedOnce(t *testing.T, input string, texts ...string) {
+	t.Helper()
+	for _, text := range append(texts, "Relay handoff") {
+		if strings.Count(input, text) != 1 {
+			t.Fatalf("%q not exactly once in:\n%s", text, input)
+		}
+	}
+}
+
+func TestRenewStartsCleanChatWithContext(t *testing.T) {
+	a, r, output := renewable(t)
+	previous := a.conversation.id()
+	old := a.conversation.agent.(*harnesstest.Agent)
+	cleared := 0
+	ui := a.ui
+	ui.Reset = func() { cleared++ }
+	a.setUI(ui)
+	var resumes []string
+	a.principal = func(ctx context.Context, name, model, resume string) (harness.Agent, error) {
+		resumes = append(resumes, resume)
+		return r.open(ctx, name, model, resume)
+	}
+
+	renew(t, a)
+
+	if !slices.Equal(resumes, []string{""}) {
+		t.Fatalf("resume IDs = %q", resumes)
+	}
+	h := a.conversation.snapshot()
+	if !old.Closed || cleared != 1 || len(r.agents) != 1 || h.ID != "" || h.Harness != "fake" || h.Model != "m" || h.NativeID != "thread-1" || len(h.Goals) != 0 || len(h.Entries) != 1 {
+		t.Fatalf("closed=%v cleared=%d history=%+v", old.Closed, cleared, h)
+	}
+	if want := "Conversation renewed. The previous one is saved; use /resume to go back."; !strings.Contains(output.String(), want) || strings.Contains(output.String(), "Kept conflict") {
+		t.Fatal(output.String())
+	}
+	if strings.Contains(output.String(), "Relay handoff") {
+		t.Fatal("handoff shown in chat", output.String())
+	}
+	saved := onlySaved(t, a.store)
+	if saved.ID != previous || count(saved.Entries, "build the parser") != 1 {
+		t.Fatalf("previous session = %+v", saved)
+	}
+	for _, text := range []string{"next", "more"} {
+		if err := a.chat(t.Context(), text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := r.inputs["thread-1"]
+	expectCarriedOnce(t, got[0], "build the parser", "old reply")
+	if !strings.HasSuffix(got[0], "\n\n"+instructions+"next") || got[1] != instructions+"more" {
+		t.Fatal(got)
+	}
+	if a.conversation.id() == previous || count(a.conversation.history.Entries, h.Carried) != 0 {
+		t.Fatalf("new session = %+v", a.conversation.history)
+	}
+}
+
+func TestRenewedContextSurvivesLaterSwitches(t *testing.T) {
+	for _, commands := range [][]string{
+		{"/renew"},
+		{"/model alt/x"},
+		{"/model alt/x", "/model fake/n"},
+		{"/renew", "/renew"},
+		{"/renew", "/model alt/x"},
+	} {
+		for _, delivered := range []bool{false, true} {
+			t.Run(fmt.Sprint(commands, delivered), func(t *testing.T) {
+				a, r, _ := renewable(t)
+				renew(t, a)
+				texts := []string{"build the parser"}
+				if delivered {
+					if err := a.chat(t.Context(), "add tests"); err != nil {
+						t.Fatal(err)
+					}
+					texts = append(texts, "add tests")
+				}
+				for i, command := range commands {
+					if command == "/renew" {
+						text := fmt.Sprintf("step %d", i)
+						if err := a.chat(t.Context(), text); err != nil {
+							t.Fatal(err)
+						}
+						texts = append(texts, text)
+					}
+					if _, err := a.command(t.Context(), command); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, text := range []string{"next", "more"} {
+					if err := a.chat(t.Context(), text); err != nil {
+						t.Fatal(err)
+					}
+				}
+				got := r.inputs[fmt.Sprintf("thread-%d", len(r.agents))]
+				expectCarriedOnce(t, got[len(got)-2], texts...)
+				if strings.Contains(got[len(got)-1], "Relay handoff") {
+					t.Fatal(got)
+				}
+			})
+		}
+	}
+}
+
+func TestRenewedContextReachesRetriedDelegation(t *testing.T) {
+	var retried string
+	queued := false
+	a := fakeApp(t, tempStore(t, false), session.History{Carried: "Relay handoff from a previous thread:\nbuild the parser"}, func(a *app, _ string) (string, error) {
+		if queued {
+			return "reported", nil
+		}
+		queued = true
+		_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "review"})
+		return "queued", err
+	}, func(_, task string) (string, error) {
+		if retried == "" {
+			retried = "quota"
+			return "", harness.ErrQuota
+		}
+		retried = task
+		return "done", nil
+	})
+	for _, text := range []string{"delegate", "/retry fake/n"} {
+		if err := a.chat(t.Context(), text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expectCarriedOnce(t, retried, "build the parser")
+}
+
+func TestRenewRefusedWithoutNewMessages(t *testing.T) {
+	a, r, output := renewable(t)
+	renew(t, a)
+	before, state, agent := a.conversation.snapshot(), a.coord.Snapshot(), a.conversation.agent
+	renew(t, a)
+	if !strings.Contains(output.String(), "Nothing to renew yet.") || len(r.agents) != 1 || a.conversation.agent != agent {
+		t.Fatal(output.String())
+	}
+	if !reflect.DeepEqual(a.conversation.snapshot(), before) || !reflect.DeepEqual(a.coord.Snapshot(), state) || a.coord.Handoff == "" {
+		t.Fatal("session changed")
+	}
+	onlySaved(t, a.store)
+}
+
+func TestRenewRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		history    session.History
+	}{
+		{"principal paused", "Use /retry or /model CLI/model first.", session.History{Principal: &session.Pause{Input: "go"}, Entries: []session.Entry{{Role: session.RoleUser, Text: "go"}}}},
+		{"delegation paused", "Use /retry or /model CLI/model first.", session.History{PausedJobs: []session.Pause{{Job: "j1"}}, Jobs: []session.Job{{ID: "j1", State: session.StatePaused}}, Entries: []session.Entry{{Role: session.RoleUser, Text: "go"}}}},
+		{"no conversation", "Nothing to renew yet.", session.History{}},
+		{"only notices", "Nothing to renew yet.", session.History{Entries: []session.Entry{{Role: session.RoleSystem, Text: "notice"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := fakeApp(t, tempStore(t, false), tc.history, nil, nil)
+			agent := a.conversation.agent.(*harnesstest.Agent)
+			before, state := a.conversation.snapshot(), a.coord.Snapshot()
+			cleared := 0
+			var output strings.Builder
+			ui := captureUI(&output)
+			ui.Reset = func() { cleared++ }
+			a.setUI(ui)
+			renew(t, a)
+			if !strings.Contains(output.String(), tc.want) || cleared != 0 || agent.Closed || a.conversation.agent != agent {
+				t.Fatalf("cleared=%d closed=%v out=%q", cleared, agent.Closed, output.String())
+			}
+			if !reflect.DeepEqual(a.conversation.snapshot(), before) || !reflect.DeepEqual(a.coord.Snapshot(), state) {
+				t.Fatal("session changed")
+			}
+			if saved, _, err := a.store.List(); err != nil || len(saved) != 0 {
+				t.Fatal(saved, err)
+			}
+		})
+	}
+}
+
+func TestRenewOpenFailureKeepsContext(t *testing.T) {
+	a, r, output := renewable(t)
+	var long []string
+	for i := range 3 {
+		text := fmt.Sprintf("request %d %s", i, strings.Repeat("é", 4000))
+		a.conversation.addEntry(session.Entry{Role: session.RoleUser, Text: text})
+		long = append(long, text)
+	}
+	r.fail = true
+	renew(t, a)
+	if !strings.Contains(output.String(), "cannot start · Use /model to start another thread.") || a.conversation.agent != nil {
+		t.Fatal(output.String())
+	}
+	if !strings.Contains(output.String(), "The previous conversation is saved; use /resume to go back.") || strings.Contains(output.String(), "Conversation renewed") {
+		t.Fatal(output.String())
+	}
+	if !strings.Contains(a.conversation.history.Carried, "build the parser") || a.coord.Handoff != a.conversation.history.Carried {
+		t.Fatalf("history=%+v handoff=%q", a.conversation.history, a.coord.Handoff)
+	}
+	r.fail = false
+	if _, err := a.command(t.Context(), "/model alt/x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.chat(t.Context(), "next"); err != nil {
+		t.Fatal(err)
+	}
+	expectCarriedOnce(t, r.inputs["thread-1"][0], append(long, "build the parser")...)
+	if strings.Contains(r.inputs["thread-1"][0], "[… cut …]") {
+		t.Fatal("carried context cut with budget free")
+	}
+}
+
+func TestRenewKeepsConflictWorktrees(t *testing.T) {
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		return "done", put(options.WorkDir, "base.txt", taskName(task)+"\n")
+	}, []string{"a", "b"})
+	r.run(t, "go")
+	r.expectWorktrees(t, 1)
+	previous := r.conversation.id()
+	dirs := r.sessionWorktrees()
+	r.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: "fresh", ModelName: "m"}, nil
+	}
+
+	renew(t, r.app)
+	if _, err := r.command(t.Context(), "/clean"); err != nil {
+		t.Fatal(err)
+	}
+
+	r.expectWorktrees(t, 1)
+	if want := "Kept conflict worktrees:\n" + dirs[0]; !strings.Contains(r.log(), want) {
+		t.Fatal(r.log())
+	}
+	saved := onlySaved(t, r.store)
+	if saved.ID != previous || !slices.ContainsFunc(saved.Jobs, func(j session.Job) bool { return j.WorktreePath == dirs[0] }) {
+		t.Fatalf("previous session = %+v", saved)
+	}
+}
+
+func TestRenewChainKeepsLatestExchangeAndOneGitStatus(t *testing.T) {
+	store := tempStore(t, true)
+	if err := put(".", "dirty.txt", "x\n"); err != nil {
+		t.Fatal(err)
+	}
+	history := session.History{}
+	for i := range 8 {
+		history.Jobs = append(history.Jobs, session.Job{ID: fmt.Sprintf("job-%d", i), State: session.StateCompleted, Task: strings.Repeat("t", 500), Result: strings.Repeat("r", 500)})
+		history.Entries = append(history.Entries,
+			session.Entry{Role: session.RoleUser, Text: strings.Repeat("u", 3000)},
+			session.Entry{Role: session.RoleOrchestrator, Text: strings.Repeat("o", 3000)})
+	}
+	history.Entries = append(history.Entries,
+		session.Entry{Role: session.RoleUser, Text: "LATEST QUESTION"},
+		session.Entry{Role: session.RoleOrchestrator, Text: "LATEST ANSWER"})
+	a := fakeApp(t, store, history, nil, nil)
+	r := &recorder{inputs: map[string][]string{}}
+	a.principal = r.open
+	a.setUI(captureUI(&strings.Builder{}))
+
+	renew(t, a)
+	for _, want := range []string{"Recent delegations:", "Git status:", "dirty.txt"} {
+		if !strings.Contains(a.coord.Handoff, want) || strings.Contains(a.conversation.history.Carried, want) {
+			t.Fatalf("%q: handoff=%q", want, a.coord.Handoff)
+		}
+	}
+	if err := a.chat(t.Context(), "second chat"); err != nil {
+		t.Fatal(err)
+	}
+	renew(t, a)
+	if err := a.chat(t.Context(), "third chat"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := r.inputs["thread-2"][0]
+	expectCarriedOnce(t, got, "LATEST QUESTION", "LATEST ANSWER", "second chat", "Git status:", "dirty.txt")
+}
+
+func TestResumeAfterRenewDropsRenewedContext(t *testing.T) {
+	a, r, _ := renewable(t)
+	previous := a.conversation.id()
+	renew(t, a)
+	a.prompter.ask = func(tui.Prompt) string { return previous }
+	if _, err := a.command(t.Context(), "/resume"); err != nil {
+		t.Fatal(err)
+	}
+	if a.conversation.id() != previous || a.coord.Handoff != "" || a.conversation.history.Carried != "" {
+		t.Fatalf("history=%+v handoff=%q", a.conversation.history, a.coord.Handoff)
+	}
+	if err := a.chat(t.Context(), "next"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.inputs[fmt.Sprintf("thread-%d", len(r.agents))]; len(got) != 1 || strings.Contains(got[0], "Relay handoff") {
+		t.Fatal(got)
+	}
+}
+
+func TestRenewSaveFailureChangesNothing(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{ID: "../invalid", Handoff: "pending", Entries: []session.Entry{{Role: session.RoleUser, Text: "go"}}}, nil, nil)
+	agent := a.conversation.agent.(*harnesstest.Agent)
+	before, state := a.conversation.snapshot(), a.coord.Snapshot()
+	cleared := 0
+	a.setUI(tui.UI{Reset: func() { cleared++ }})
+	if handled, err := a.command(t.Context(), "/renew"); !handled || err == nil {
+		t.Fatal(handled, err)
+	}
+	if cleared != 0 || agent.Closed || a.conversation.agent != agent || !reflect.DeepEqual(a.coord.Snapshot(), state) || a.coord.Handoff != "pending" {
+		t.Fatal("session changed")
+	}
+	if h := a.conversation.snapshot(); h.ID != before.ID || h.Carried != before.Carried || !reflect.DeepEqual(h.Entries, before.Entries) {
+		t.Fatalf("history = %+v", h)
+	}
 }

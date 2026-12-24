@@ -9,7 +9,7 @@ import (
 	"github.com/nushey/relay/internal/tui"
 )
 
-const help = `/models · /model [CLI/model] · /default [CLI/model|-] · /new · /clear · /resume · /clean
+const help = `/models · /model [CLI/model] · /default [CLI/model|-] · /new · /clear · /renew · /resume · /clean
 /mode [ask|auto|yolo] · /skill [filter] · /jobs · /diff [id] · /retry [[job-id] CLI/model] · /usage · /help · /exit`
 
 var commandHints = []tui.CommandHint{
@@ -24,6 +24,7 @@ var commandHints = []tui.CommandHint{
 	{Name: "/model", Description: "Show or switch orchestrator model"},
 	{Name: "/models", Description: "List available models"},
 	{Name: "/new", Description: "Start a new conversation on the current model"},
+	{Name: "/renew", Description: "Start a clean chat that keeps the context"},
 	{Name: "/resume", Description: "Resume a saved session for this directory"},
 	{Name: "/retry", Description: "Retry a paused turn or delegation"},
 	{Name: "/skill", Description: "List or insert a skill for the active CLI"},
@@ -58,6 +59,8 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		return true, a.defaultCommand(args)
 	case "/new", "/clear":
 		return true, a.resetSession(ctx)
+	case "/renew":
+		return true, a.startSession(ctx, true)
 	case "/resume":
 		return true, a.resumeSession(ctx)
 	case "/clean":
