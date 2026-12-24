@@ -10,14 +10,15 @@ import (
 )
 
 const help = `/models · /model [CLI/model] · /default [CLI/model|-] · /new · /clear · /renew · /resume · /clean
-/mode [ask|auto|yolo] · /skill [filter] · /jobs · /diff [id] · /retry [[job-id] CLI/model] · /context · /usage · /help · /exit`
+/mode [ask|auto|yolo] · /skill [filter] · /jobs · /base [branch|-] · /diff · /retry [[job-id] CLI/model] · /context · /usage · /help · /exit`
 
 var commandHints = []tui.CommandHint{
+	{Name: "/base", Description: "View, set, or reset the /diff base branch"},
 	{Name: "/clean", Description: "Remove preserved conflict worktrees"},
 	{Name: "/clear", Description: "Start a new conversation on the current model"},
 	{Name: "/context", Description: "Show how full the conversation context is"},
 	{Name: "/default", Description: "View, set, or clear the default startup model"},
-	{Name: "/diff", Description: "Show Git diff for current state or a job"},
+	{Name: "/diff", Description: "Review branch changes file by file"},
 	{Name: "/exit", Description: "Quit Relay"},
 	{Name: "/help", Description: "Show available commands"},
 	{Name: "/jobs", Description: "List delegated jobs"},
@@ -70,8 +71,10 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		a.skillCommand(args)
 	case "/jobs":
 		a.jobsCommand()
+	case "/base":
+		return true, a.baseCommand(ctx, args)
 	case "/diff":
-		return true, a.diffCommand(ctx, args)
+		return true, a.diffCommand(ctx)
 	case "/retry":
 		return false, nil
 	case "/context":

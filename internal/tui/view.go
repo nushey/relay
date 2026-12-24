@@ -10,6 +10,10 @@ import (
 func (m *model) View() tea.View {
 	width := max(1, m.width)
 	height := max(1, m.height)
+	if m.viewingDiff() {
+		m.jobBarRow, m.jobSpans = -1, nil
+		return fullScreen(m.diffScreen(width, height), height)
+	}
 
 	panel, hints, cursorX, cursorRow := m.renderPanel(width, height)
 	jobIdx := m.selectedJobIdx()
@@ -75,14 +79,19 @@ func (m *model) View() tea.View {
 	screen = append(screen, panel...)
 	screen = append(screen, styleDim.Render(clip(" "+hints, width)))
 
+	view := fullScreen(screen, height)
+	if cursorRow >= 0 && panelTop+cursorRow < height {
+		view.Cursor = tea.NewCursor(cursorX, panelTop+cursorRow)
+	}
+	return view
+}
+
+func fullScreen(screen []string, height int) tea.View {
 	view := tea.NewView(strings.Join(screen[:min(height, len(screen))], "\n"))
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeCellMotion
 	view.BackgroundColor = bgCanvas
 	view.ForegroundColor = fgCanvas
-	if cursorRow >= 0 && panelTop+cursorRow < height {
-		view.Cursor = tea.NewCursor(cursorX, panelTop+cursorRow)
-	}
 	return view
 }
 

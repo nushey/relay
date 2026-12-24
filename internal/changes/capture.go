@@ -12,7 +12,6 @@ type CaptureResult struct {
 	CommitSHA string
 	TreeSHA   string
 	Changed   bool
-	Diff      string
 	Patch     []byte
 	Blocked   string
 }
@@ -67,9 +66,6 @@ func CaptureCommit(ctx context.Context, wt Worktree) (CaptureResult, error) {
 		if result.Blocked, err = dirtySubmodule(ctx, run, wt.Dir); err != nil {
 			return CaptureResult{}, err
 		}
-	}
-	if result.Diff, err = run(nil, "diff-tree", "-p", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv", wt.BaseSHA, result.CommitSHA); err != nil {
-		return CaptureResult{}, err
 	}
 	patch, err := run(nil, patchArgs(wt.BaseSHA, result.CommitSHA)...)
 	result.Patch = []byte(patch)

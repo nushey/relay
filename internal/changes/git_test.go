@@ -12,20 +12,13 @@ import (
 	"github.com/nushey/relay/internal/testkit"
 )
 
-func TestDiffFromReportsStatusCommitsAndDiff(t *testing.T) {
+func TestStatusReportsWorkingTreeChanges(t *testing.T) {
 	t.Chdir(testkit.InitRepo(t))
 	writePath(t, "shared.txt", "initial\n")
 	writePath(t, "deleted.txt", "before deletion\n")
 	testkit.Git(t, "add", ".")
 	testkit.Git(t, "commit", "-m", "baseline commit")
 
-	baseHead, err := Head(t.Context())
-	if err != nil || baseHead == "" {
-		t.Fatalf("Head() = %q, %v", baseHead, err)
-	}
-
-	writePath(t, "shared.txt", "committed change\n")
-	testkit.Git(t, "commit", "-am", "turn commit")
 	writePath(t, "shared.txt", "working tree change\n")
 	writePath(t, "new file.txt", "untracked content\n")
 	if err := os.Remove("deleted.txt"); err != nil {
@@ -37,61 +30,21 @@ func TestDiffFromReportsStatusCommitsAndDiff(t *testing.T) {
 		t.Fatalf("Status() = %q, %v", status, err)
 	}
 
-	output, err := DiffFrom(t.Context(), baseHead)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"Status",
-		"new file.txt",
-		"Commits",
-		"turn commit",
-		"Diff",
-		"-initial",
-		"+working tree change",
-		"-before deletion",
-	} {
-		if !strings.Contains(output, want) {
-			t.Errorf("DiffFrom missing %q:\n%s", want, output)
-		}
-	}
-	if strings.Contains(output, "baseline commit") {
-		t.Errorf("DiffFrom included baseline commit:\n%s", output)
-	}
 }
 
-func TestDiffBeforeFirstCommit(t *testing.T) {
+func TestHeadBeforeFirstCommit(t *testing.T) {
 	t.Chdir(testkit.InitRepo(t))
-	baseHead, err := Head(t.Context())
-	if err != nil || baseHead != "" {
-		t.Fatalf("unborn Head() = %q, %v", baseHead, err)
-	}
-	empty, err := DiffFrom(t.Context(), "")
-	if err != nil || empty != "" {
-		t.Fatalf("empty DiffFrom = %q, %v", empty, err)
-	}
-	writePath(t, "first.txt", "hello\n")
-	testkit.Git(t, "add", "first.txt")
-	staged, err := DiffFrom(t.Context(), "")
-	if err != nil || !strings.Contains(staged, "Status") || !strings.Contains(staged, "+hello") {
-		t.Fatalf("staged DiffFrom = %q, %v", staged, err)
-	}
-	testkit.Git(t, "commit", "-m", "first commit")
-	committed, err := DiffFrom(t.Context(), "")
-	if err != nil || !strings.Contains(committed, "first commit") {
-		t.Fatalf("committed DiffFrom = %q, %v", committed, err)
+	if head, err := Head(t.Context()); err != nil || head != "" {
+		t.Fatalf("unborn Head() = %q, %v", head, err)
 	}
 }
 
-func TestDiffIncludesUntrackedContent(t *testing.T) {
+func TestBranchPatchIncludesUntrackedContent(t *testing.T) {
 	t.Chdir(testkit.InitRepo(t))
 	writePath(t, ".gitignore", "ignored.txt\n")
 	testkit.Git(t, "add", ".")
 	testkit.Git(t, "commit", "-m", "baseline")
-	baseHead, err := Head(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testkit.Git(t, "branch", "dev")
 	if err := os.Mkdir("sub", 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -101,25 +54,20 @@ func TestDiffIncludesUntrackedContent(t *testing.T) {
 	writePath(t, "image.bin", "binary\x00content")
 	writePath(t, "large.txt", strings.Repeat("large content\n", maxUntrackedFile/10))
 	t.Chdir("sub")
-	for _, base := range []string{baseHead, ""} {
-		output, err := DiffFrom(t.Context(), base)
-		if err != nil {
-			t.Fatal(err)
+	output := branchPatch(t, resolve(t, "dev"))
+	for _, want := range []string{
+		"diff --git a/sub/new file.txt b/sub/new file.txt\nnew file\n--- /dev/null\n+++ b/sub/new file.txt\n@@ -0,0 +1,2 @@\n+first\n+second\n\\ No newline at end of file",
+		"diff --git a/empty.txt b/empty.txt",
+		"image.bin (binary, 14 bytes)",
+		"large.txt (too large, ",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q:\n%.2000s", want, output)
 		}
-		for _, want := range []string{
-			"diff --git a/sub/new file.txt b/sub/new file.txt\nnew file\n--- /dev/null\n+++ b/sub/new file.txt\n@@ -0,0 +1,2 @@\n+first\n+second\n\\ No newline at end of file",
-			"diff --git a/empty.txt b/empty.txt",
-			"image.bin (binary, 14 bytes)",
-			"large.txt (too large, ",
-		} {
-			if !strings.Contains(output, want) {
-				t.Errorf("missing %q:\n%.2000s", want, output)
-			}
-		}
-		for _, unwanted := range []string{"hidden content", "large content", "\x00"} {
-			if strings.Contains(output, unwanted) {
-				t.Errorf("included %q", unwanted)
-			}
+	}
+	for _, unwanted := range []string{"hidden content", "large content", "\x00"} {
+		if strings.Contains(output, unwanted) {
+			t.Errorf("included %q", unwanted)
 		}
 	}
 }
@@ -134,9 +82,6 @@ func TestOutsideRepository(t *testing.T) {
 	}
 	if _, err := Status(t.Context()); !errors.Is(err, ErrOutsideRepository) {
 		t.Fatalf("Status err = %v", err)
-	}
-	if _, err := DiffFrom(t.Context(), ""); !errors.Is(err, ErrOutsideRepository) {
-		t.Fatalf("DiffFrom err = %v", err)
 	}
 }
 

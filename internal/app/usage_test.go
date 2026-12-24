@@ -195,7 +195,7 @@ func TestContextCommand(t *testing.T) {
 			t.Fatalf("/context = %q, want %q", out.String(), step.want)
 		}
 	}
-	for _, text := range []string{help, TUIConfig().Commands[2].Name} {
+	for _, text := range []string{help, TUIConfig().Commands[3].Name} {
 		if !strings.Contains(text, "/context") {
 			t.Fatalf("/context missing from %q", text)
 		}
