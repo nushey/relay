@@ -107,8 +107,8 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 		t.Fatalf("work shown for %q", agents)
 	}
 	job := a.conversation.history.Jobs[0]
-	if job.State != session.StateCancelled || job.Native != "worker" || a.conversation.history.Diffs[job.ID] != "No changes." || count(a.conversation.history.Entries, "queued") != 1 || count(a.conversation.history.Entries, turnCancelled) != 2 {
-		t.Fatal(a.conversation.history.Jobs, a.conversation.history.Diffs, a.conversation.history.Entries)
+	if job.State != session.StateCancelled || job.Native != "worker" || count(a.conversation.history.Entries, "queued") != 1 || count(a.conversation.history.Entries, turnCancelled) != 2 {
+		t.Fatal(a.conversation.history.Jobs, a.conversation.history.Entries)
 	}
 	entries, _, err := store.List()
 	if err != nil || entries[0].Jobs[0].State != session.StateCancelled {

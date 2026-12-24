@@ -14,8 +14,8 @@ Relay is a terminal chat for **Codex**, **Claude Code**, and **Antigravity**. Sw
 
 - **Native local CLIs:** Relay talks directly to your installed `codex`, `claude`, and `agy` CLIs using your local subscriptions—no API keys or copied config.
 - **One conversation across models:** Switch the active model anytime with `F2` or `/model`. When you switch providers or retry a paused task on another model, Relay sends your messages, model replies, recent delegations, and Git status to the new provider, up to a size limit—keep secrets out of chat.
-- **Single and parallel delegation:** Ask the active model to delegate one or more tasks. Read-only tasks run directly in your project directory. Parallel editing tasks each run in a temporary Git worktree starting from your current files (including uncommitted changes) and merge back as unstaged changes. Conflicting worktrees are kept so you can inspect them (`F3`, `/diff <id>`) and clean them up with `/clean`.
-- **Local storage:** Conversations, diffs, patches, and temporary worktrees are stored outside your project in `%APPDATA%\relay` (Windows) or `$XDG_CONFIG_HOME/relay` / `~/.config/relay` (Linux).
+- **Single and parallel delegation:** Ask the active model to delegate one or more tasks. Read-only tasks run directly in your project directory. Parallel editing tasks each run in a temporary Git worktree starting from your current files (including uncommitted changes) and merge back as unstaged changes. Conflicting worktrees are kept so you can inspect them (`F3`) and clean them up with `/clean`.
+- **Local storage:** Conversations, base branch settings, patches, and temporary worktrees are stored outside your project in `%APPDATA%\relay` (Windows) or `$XDG_CONFIG_HOME/relay` / `~/.config/relay` (Linux).
 
 ## Installation
 
@@ -62,7 +62,8 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 | `/mode [ask\|auto\|yolo]` | Show or change the permission mode. |
 | `/skill [filter]` | Search and insert a skill from the active CLI. |
 | `/jobs` | View delegated task status and results. |
-| `/diff [id]` | Show Git changes for the project or a specific job. |
+| `/base [branch\|-]` | Show, set, or reset the base branch for `/diff`. |
+| `/diff` | Review the current branch's changes file by file. |
 | `/context` | Show how full the conversation context is. |
 | `/usage` | Check provider usage limits and reset times. |
 | `/retry [[job-id] CLI/model]` | Continue a conversation or delegated task paused by a limit. |
@@ -72,6 +73,24 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 | `/renew` | Start a clean chat on the current model that receives the previous context. |
 | `/help` | List available commands. |
 | `/exit` | Quit Relay. |
+
+### Reviewing changes
+
+`/diff` compares the working tree with the point where your branch split from its base, so committed, staged, unstaged, and non-ignored untracked changes appear together. Commits made only on the base branch are left out.
+
+Relay detects the base from the remote's default branch. `/base dev` or `/base origin/dev` overrides it for this repository and is remembered across sessions, `/base` shows the current base, and `/base -` restores detection. Before the first commit, `/diff` shows the initial files.
+
+Pick a file in the tree with the arrow keys and `Enter`. It opens side by side, old on the left and new on the right.
+
+| Key | Action |
+| --- | --- |
+| `f` | In the side-by-side view, switch between the changed sections and both complete files, keeping the same edit in view. |
+| `Tab` | Change the view: side by side, complete new file, complete old file, then side by side again. |
+| `↑` / `↓` | Scroll; side by side, both columns move together. |
+| `←` / `→` | In the tree, collapse or expand a directory. In a file, scroll long lines horizontally; side by side, both columns move together. |
+| `Esc` | Return from the file to the tree, then to the chat. |
+
+When output is piped, `/diff` prints the same comparison as a plain-text patch.
 
 ### Context and quota warnings
 

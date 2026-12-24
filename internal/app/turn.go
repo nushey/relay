@@ -38,7 +38,6 @@ func (a *app) chat(ctx context.Context, text string) error {
 		return nil
 	}
 	a.conversation.addInput(text, !r.resume && !r.retry)
-	baseHead, headErr := changes.Head(ctx)
 	if err := a.save(); err != nil {
 		return err
 	}
@@ -53,7 +52,6 @@ func (a *app) chat(ctx context.Context, text string) error {
 	if run.persistErr != nil {
 		return run.persistErr
 	}
-	a.conversation.setTurnDiff(recordDiff(ctx, baseHead, headErr))
 	a.refreshBranch(ctx)
 	a.updateStatus()
 	a.publishSkills()

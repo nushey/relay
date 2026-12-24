@@ -47,6 +47,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.clampScroll()
+		if m.diff != nil {
+			m.clampDiff()
+		}
+	case openDiffMsg:
+		m.diff = newDiffView(msg)
+		return m, m.next()
+	case closeDiffMsg:
+		if m.diff != nil && m.diff.closed == msg.closed {
+			m.closeDiff()
+		}
+		return m, m.next()
 	case entryMsg:
 		m.addEntry(Entry(msg))
 		return m, m.next()
@@ -81,9 +92,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case finishedMsg:
 		return m, tea.Quit
 	case tea.MouseWheelMsg:
-		m.wheel(msg)
+		if m.viewingDiff() {
+			m.diffWheel(msg)
+		} else {
+			m.wheel(msg)
+		}
 	case tea.MouseClickMsg:
-		m.click(msg)
+		if !m.viewingDiff() {
+			m.click(msg)
+		}
 	case tea.KeyPressMsg:
 		return m, m.key(msg)
 	case tea.PasteMsg:
@@ -182,6 +199,9 @@ func (m *model) wheel(msg tea.MouseWheelMsg) {
 }
 
 func (m *model) paste(content string) {
+	if m.viewingDiff() {
+		return
+	}
 	if m.picking || m.pickingDefault || m.pickingSkill || m.selecting() {
 		m.filter.insert(strings.ReplaceAll(safeText(content), "\n", " "))
 		m.selection = 0

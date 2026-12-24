@@ -69,11 +69,15 @@ func Branch(ctx context.Context) string {
 
 func headAt(ctx context.Context, root string) (string, error) {
 	out, err := git(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD")
-	var exit *exec.ExitError
-	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+	if err != nil && !exitedOne(err) {
 		return "", err
 	}
 	return strings.TrimSpace(out), nil
+}
+
+func exitedOne(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == 1
 }
 
 func Status(ctx context.Context) (string, error) {
@@ -142,15 +146,7 @@ func TreeSHA(ctx context.Context) (string, error) {
 }
 
 func writeTree(ctx context.Context, root string) (string, error) {
-	out, err := git(ctx, root, "rev-parse", "--git-path", "index")
-	if err != nil {
-		return "", err
-	}
-	index := strings.TrimRight(out, "\r\n")
-	if !filepath.IsAbs(index) {
-		index = filepath.Join(root, index)
-	}
-	env, cleanup, err := tempIndex(index)
+	env, cleanup, err := repoTempIndex(ctx, root)
 	if err != nil {
 		return "", err
 	}
@@ -160,6 +156,18 @@ func writeTree(ctx context.Context, root string) (string, error) {
 	}
 	tree, err := gitEnv(ctx, root, env, "write-tree")
 	return strings.TrimSpace(tree), err
+}
+
+func repoTempIndex(ctx context.Context, root string) ([]string, func(), error) {
+	out, err := git(ctx, root, "rev-parse", "--git-path", "index")
+	if err != nil {
+		return nil, nil, err
+	}
+	index := strings.TrimRight(out, "\r\n")
+	if !filepath.IsAbs(index) {
+		index = filepath.Join(root, index)
+	}
+	return tempIndex(index)
 }
 
 func tempIndex(index string) ([]string, func(), error) {
@@ -201,96 +209,48 @@ func copyIndex(from, to string) error {
 	return os.Chtimes(to, info.ModTime(), info.ModTime())
 }
 
-func DiffFrom(ctx context.Context, baseHead string) (string, error) {
-	root, err := Root(ctx)
-	if err != nil {
-		return "", err
-	}
-	status, err := statusAt(ctx, root)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	section(&b, "Status", status)
-
-	head, err := headAt(ctx, root)
-	if err != nil {
-		return "", err
-	}
-
-	if baseHead != "" && head != "" && head != baseHead {
-		log, err := git(ctx, root, "log", "--oneline", baseHead+"..HEAD")
-		if err != nil {
-			return "", err
-		}
-		section(&b, "Commits", strings.TrimRight(log, "\r\n"))
-	} else if baseHead == "" && head != "" {
-		log, err := git(ctx, root, "log", "--oneline")
-		if err != nil {
-			return "", err
-		}
-		section(&b, "Commits", strings.TrimRight(log, "\r\n"))
-	}
-
-	if baseHead != "" {
-		diff, err := git(ctx, root, "diff", "--no-color", baseHead)
-		if err != nil {
-			return "", err
-		}
-		section(&b, "Diff", strings.TrimRight(diff, "\r\n"))
-	} else {
-		diff, err := git(ctx, root, "diff", "--no-color")
-		if err != nil {
-			return "", err
-		}
-		section(&b, "Diff", strings.TrimRight(diff, "\r\n"))
-		staged, err := git(ctx, root, "diff", "--no-color", "--cached")
-		if err != nil {
-			return "", err
-		}
-		section(&b, "Staged", strings.TrimRight(staged, "\r\n"))
-	}
-	files, err := git(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return "", err
-	}
-	section(&b, "Untracked", untracked(root, files))
-	return strings.TrimRight(b.String(), "\n"), nil
-}
-
 func untracked(root, files string) string {
 	var entries []string
 	total := 0
-	for _, name := range strings.Split(strings.TrimRight(files, "\x00"), "\x00") {
-		if name == "" {
-			continue
+	for _, name := range splitNUL(files) {
+		file, ok := previewUntracked(root, name, &total)
+		switch {
+		case !ok:
+		case file.note != "":
+			entries = append(entries, fmt.Sprintf("%s (%s)", name, file.note))
+		default:
+			entries = append(entries, newFile(name, file.content))
 		}
-		path := filepath.Join(root, name)
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil || !info.Mode().IsRegular() {
-			entries = append(entries, name+" (not a readable file)")
-			continue
-		}
-		if info.Size() > maxUntrackedFile || total+int(info.Size()) > maxUntrackedTotal {
-			entries = append(entries, fmt.Sprintf("%s (too large, %d bytes)", name, info.Size()))
-			continue
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			entries = append(entries, name+" (not a readable file)")
-			continue
-		}
-		if bytes.IndexByte(data, 0) >= 0 {
-			entries = append(entries, fmt.Sprintf("%s (binary, %d bytes)", name, len(data)))
-			continue
-		}
-		total += len(data)
-		entries = append(entries, newFile(name, string(data)))
 	}
 	return strings.Join(entries, "\n")
+}
+
+type preview struct {
+	content, note string
+	binary        bool
+}
+
+func previewUntracked(root, name string, total *int) (preview, bool) {
+	path := filepath.Join(root, name)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return preview{}, false
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return preview{note: "not a readable file"}, true
+	}
+	if info.Size() > maxUntrackedFile || *total+int(info.Size()) > maxUntrackedTotal {
+		return preview{note: fmt.Sprintf("too large, %d bytes", info.Size())}, true
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return preview{note: "not a readable file"}, true
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return preview{note: fmt.Sprintf("binary, %d bytes", len(data)), binary: true}, true
+	}
+	*total += len(data)
+	return preview{content: string(data)}, true
 }
 
 func newFile(name, content string) string {
@@ -342,14 +302,6 @@ func gitRun(ctx context.Context, dir string, env []string, stdin []byte, args ..
 		return string(out), fmt.Errorf("git %s: %s: %w", name, detail, err)
 	}
 	return string(out), nil
-}
-
-func section(b *strings.Builder, title, value string) {
-	if value != "" {
-		fmt.Fprintln(b, title)
-		fmt.Fprintln(b, value)
-		fmt.Fprintln(b)
-	}
 }
 
 func splitNUL(out string) []string {

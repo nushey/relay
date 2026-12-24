@@ -62,12 +62,10 @@ func TestWorktreeParallelWritersMerge(t *testing.T) {
 	r.expectPatch(t, a, "gone.txt")
 	r.expectPatch(t, b, "GIT binary patch")
 	r.expectWorktrees(t, 0)
-	if diff := r.conversation.history.Diffs[a.ID]; !strings.Contains(diff, "base.txt") || strings.Contains(diff, "new.txt") {
-		t.Fatalf("diff is not isolated: %q", diff)
+	if data, err := os.ReadFile(a.PatchPath); err != nil || strings.Contains(string(data), "new.txt") || !strings.Contains(string(data), "base.txt") {
+		t.Fatalf("patch is not isolated: %q %v", data, err)
 	}
-	if _, err := r.command(t.Context(), "/diff "+b.ID); err != nil || !strings.Contains(r.log(), "new.txt") {
-		t.Fatal(err, r.log())
-	}
+	r.expectPatch(t, b, "new.txt")
 	if after, err := changes.Head(t.Context()); err != nil || after != head {
 		t.Fatal("HEAD moved", after, err)
 	}

@@ -24,6 +24,23 @@ var (
 	colorDim      = lipgloss.Color("#64748B")
 	colorBorder   = lipgloss.Color("#2A3441")
 
+	colorDiffAddRow  = lipgloss.Color("#132A1F")
+	colorDiffDelRow  = lipgloss.Color("#321A1F")
+	colorDiffAddWord = lipgloss.Color("#1F5236")
+	colorDiffDelWord = lipgloss.Color("#6B2A33")
+
+	syntaxColors = [syntaxCount]color.Color{
+		syntaxPlain:       colorPrimary,
+		syntaxKeyword:     colorViolet,
+		syntaxType:        lipgloss.Color("#7DE3D0"),
+		syntaxFunction:    colorIce,
+		syntaxString:      lipgloss.Color("#E8D49A"),
+		syntaxNumber:      lipgloss.Color("#F5B480"),
+		syntaxComment:     lipgloss.Color("#ABB9CA"),
+		syntaxOperator:    lipgloss.Color("#A5E4F3"),
+		syntaxPunctuation: lipgloss.Color("#B6C2CF"),
+	}
+
 	styleBrand        = lipgloss.NewStyle().Foreground(colorLime).Bold(true)
 	styleUserLabel    = lipgloss.NewStyle().Foreground(colorLime).Bold(true)
 	styleOrchLabel    = lipgloss.NewStyle().Foreground(colorIce).Bold(true)
@@ -47,3 +64,27 @@ var (
 	styleBorderIce    = lipgloss.NewStyle().Foreground(colorIce)
 	stylePickerActive = lipgloss.NewStyle().Foreground(colorLime).Bold(true)
 )
+
+type diffTone struct {
+	marker, row, word color.Color
+}
+
+var (
+	diffRemoved = diffTone{marker: colorDiffDel, row: colorDiffDelRow, word: colorDiffDelWord}
+	diffAdded   = diffTone{marker: colorDiffAdd, row: colorDiffAddRow, word: colorDiffAddWord}
+)
+
+func diffTextStyle(kind syntaxKind, background color.Color) lipgloss.Style {
+	style := lipgloss.NewStyle().Foreground(syntaxColors[kind])
+	if background != nil {
+		style = style.Background(background)
+	}
+	return style
+}
+
+func diffGutterStyle(tone diffTone) lipgloss.Style {
+	if tone.row == nil {
+		return stylePrimary
+	}
+	return lipgloss.NewStyle().Foreground(tone.marker).Background(tone.row).Bold(true)
+}

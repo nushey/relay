@@ -46,6 +46,7 @@ type model struct {
 	history        []string
 	recalled       int
 	unsent         input
+	diff           *diffView
 }
 
 func (m *model) elapsed() string {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/session"
@@ -12,21 +11,6 @@ import (
 
 func (a *app) worker(ctx context.Context, job session.Job, task string, tree *writerTree) (string, string, error) {
 	readOnly := job.Access == session.AccessRead
-	var baseHead string
-	var headErr error
-	if !readOnly && tree == nil {
-		baseHead, headErr = changes.Head(ctx)
-	}
-	defer func() {
-		if ctx.Err() != nil || tree != nil {
-			return
-		}
-		diff := "Read-only job."
-		if !readOnly {
-			diff = recordDiff(ctx, baseHead, headErr)
-		}
-		a.conversation.setDiff(job.ID, diff)
-	}()
 	root, workDir := projectRoot(ctx), ""
 	if tree != nil {
 		root, workDir = tree.wt.Dir, tree.workDir

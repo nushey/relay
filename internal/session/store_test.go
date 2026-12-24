@@ -275,3 +275,39 @@ func TestCarriedContextSavedAndOptional(t *testing.T) {
 		t.Fatal(carried)
 	}
 }
+
+func TestBaseBranchSharedAcrossRepository(t *testing.T) {
+	testkit.IsolateConfig(t)
+	repo, other := project(t, true), project(t, true)
+	sub := filepath.Join(repo, "sub")
+	s := open(t, sub)
+	if branch, err := s.BaseBranch(); err != nil || branch != "" {
+		t.Fatal(branch, err)
+	}
+	if err := s.SaveBaseBranch(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveBaseBranch("dev"); err != nil {
+		t.Fatal(err)
+	}
+	root := open(t, repo)
+	if branch, err := root.BaseBranch(); err != nil || branch != "dev" {
+		t.Fatal(branch, err)
+	}
+	if branch, err := open(t, other).BaseBranch(); err != nil || branch != "" {
+		t.Fatal("leaked to another repository", branch, err)
+	}
+	for _, store := range []*Store{s, root} {
+		for _, list := range []func() ([]History, []string, error){store.List, store.ListProject} {
+			if entries, skipped, err := list(); err != nil || len(entries) != 0 || len(skipped) != 0 {
+				t.Fatal(entries, skipped, err)
+			}
+		}
+	}
+	if err := root.SaveBaseBranch(""); err != nil {
+		t.Fatal(err)
+	}
+	if branch, err := s.BaseBranch(); err != nil || branch != "" {
+		t.Fatal("not cleared", branch, err)
+	}
+}
