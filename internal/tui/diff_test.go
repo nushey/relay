@@ -670,7 +670,7 @@ func TestDiffOversizedFileKeepsRowTintOnly(t *testing.T) {
 }
 
 func TestDiffStyledPanningStaysContained(t *testing.T) {
-	line := `s := "` + strings.Repeat("漢字😀✅é\t", 30) + `END"`
+	line := `s := "` + strings.Repeat("漢字😀✅é\t", 15) + `END"`
 	m := styledViewer(t, DiffFileContent{
 		Path:     "a.go",
 		OldLines: []string{line},
@@ -693,6 +693,7 @@ func TestDiffStyledPanningStaysContained(t *testing.T) {
 		}
 		if width > 12 {
 			assertContains(t, renderedRows(m)[0], painted("…", syntaxComment, colorDiffDelRow))
+			assertContains(t, renderedRows(m)[0], painted("// tail", syntaxComment, colorDiffAddWord))
 		}
 		for range 100 {
 			press(m, tea.KeyLeft)

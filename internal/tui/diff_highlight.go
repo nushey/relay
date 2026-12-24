@@ -118,7 +118,17 @@ func shebangLexer(text string) chroma.Lexer {
 	if !found {
 		return nil
 	}
+	operand := false
 	for _, field := range strings.Fields(command) {
+		if operand {
+			operand = false
+			continue
+		}
+		switch field {
+		case "-u", "-C", "--unset", "--chdir":
+			operand = true
+			continue
+		}
 		name := path.Base(field)
 		if name == "env" || strings.HasPrefix(name, "-") || strings.Contains(field, "=") {
 			continue

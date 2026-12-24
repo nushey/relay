@@ -620,7 +620,7 @@ func panLine(line diffLine, offset, width int, paint func(syntaxKind, bool, stri
 	if left != "" {
 		write(syntaxComment, false, left)
 	}
-	at, used := 0, len(left)/len("…")
+	at, used := 0, ansi.StringWidth(left)
 	span, spanEnd, changed := 0, 0, 0
 	for pos := 0; pos < len(line.text) && at < end; {
 		cluster, cell := ansi.FirstGraphemeCluster(line.text[pos:], ansi.GraphemeWidth)
