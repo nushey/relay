@@ -61,10 +61,18 @@ type diffFile struct {
 	horiz    int
 	oldWidth int
 	newWidth int
+	oldLines []diffLine
+	newLines []diffLine
 	aligned  []diffRow
 	compact  []diffRow
 	newSide  []diffRow
 	oldSide  []diffRow
+}
+
+type diffLine struct {
+	text    string
+	spans   []diffSpan
+	changed []textRange
 }
 
 type diffRow struct {
@@ -139,7 +147,7 @@ func loadDiffFile(load func(DiffFileEntry) (DiffFileContent, error), entry DiffF
 	default:
 		f.aligned = alignDiff(len(content.OldLines), len(content.NewLines), content.Hunks)
 		f.compact = compactDiff(f.aligned)
-		f.oldWidth, f.newWidth = widestLine(content.OldLines), widestLine(content.NewLines)
+		f.prepareLines()
 		for _, row := range f.aligned {
 			if row.old != 0 {
 				f.oldSide = append(f.oldSide, row)
@@ -152,10 +160,34 @@ func loadDiffFile(load func(DiffFileEntry) (DiffFileContent, error), entry DiffF
 	return f
 }
 
+func (f *diffFile) prepareLines() {
+	old, updated := sanitizeLines(f.content.OldLines), sanitizeLines(f.content.NewLines)
+	f.oldWidth, f.newWidth = widestLine(old), widestLine(updated)
+	oldSpans, newSpans := highlightDiff(f.content.Path, f.content.OldPath, old, updated)
+	f.oldLines, f.newLines = diffLines(old, oldSpans), diffLines(updated, newSpans)
+	if !withinDiffSize(old) || !withinDiffSize(updated) {
+		return
+	}
+	for _, row := range f.aligned {
+		if row.changed && row.old != 0 && row.new != 0 {
+			before, after := &f.oldLines[row.old-1], &f.newLines[row.new-1]
+			before.changed, after.changed = intralineRanges(before.text, after.text)
+		}
+	}
+}
+
+func diffLines(text []string, spans [][]diffSpan) []diffLine {
+	out := make([]diffLine, len(text))
+	for i := range text {
+		out[i] = diffLine{text: text[i], spans: spans[i]}
+	}
+	return out
+}
+
 func widestLine(lines []string) int {
 	widest := 0
 	for _, line := range lines {
-		widest = max(widest, ansi.StringWidth(oneLine(line)))
+		widest = max(widest, ansi.StringWidth(line))
 	}
 	return widest
 }
@@ -517,10 +549,10 @@ func (f *diffFile) render(width, height int) ([]string, string) {
 	for i := f.top[f.tab]; i < min(len(rows), f.top[f.tab]+height); i++ {
 		row := rows[i]
 		left := func(w int) string {
-			return diffCell(f.content.OldLines, row.old, row.changed, "-", styleDiffDel, digits, f.horiz, w)
+			return diffCell(f.oldLines, row.old, row.changed, "-", diffRemoved, digits, f.horiz, w)
 		}
 		right := func(w int) string {
-			return diffCell(f.content.NewLines, row.new, row.changed, "+", styleDiffAdd, digits, f.horiz, w)
+			return diffCell(f.newLines, row.new, row.changed, "+", diffAdded, digits, f.horiz, w)
 		}
 		switch {
 		case row.hidden > 0:
@@ -536,25 +568,29 @@ func (f *diffFile) render(width, height int) ([]string, string) {
 	return out, strings.Join(hints, " · ")
 }
 
-func diffCell(lines []string, number int, changed bool, marker string, changedStyle lipgloss.Style, digits, horiz, width int) string {
+func diffCell(lines []diffLine, number int, changed bool, marker string, tone diffTone, digits, horiz, width int) string {
 	if number == 0 {
 		return strings.Repeat(" ", width)
 	}
-	style := stylePrimary
-	if changed {
-		style = changedStyle
-	} else {
-		marker = " "
+	if !changed {
+		marker, tone = " ", diffTone{}
 	}
 	gutter := fmt.Sprintf("%*d %s ", digits, number, marker)
 	if width <= len(gutter) {
-		return style.Render(fitCells(gutter, width))
+		return diffGutterStyle(tone).Render(fitCells(gutter, width))
 	}
-	return style.Render(gutter + panCells(oneLine(lines[number-1]), horiz, width-len(gutter)))
+	paint := func(kind syntaxKind, emphasized bool, text string) string {
+		background := tone.row
+		if emphasized {
+			background = tone.word
+		}
+		return diffTextStyle(kind, background).Render(text)
+	}
+	return diffGutterStyle(tone).Render(gutter) + panLine(lines[number-1], horiz, width-len(gutter), paint)
 }
 
-func panCells(text string, offset, width int) string {
-	size := ansi.StringWidth(text)
+func panLine(line diffLine, offset, width int, paint func(syntaxKind, bool, string) string) string {
+	size := ansi.StringWidth(line.text)
 	start, end := offset, offset+width
 	var left, right string
 	if offset > 0 && size > 0 {
@@ -565,24 +601,55 @@ func panCells(text string, offset, width int) string {
 		right = "…"
 		end--
 	}
-	var out strings.Builder
-	out.WriteString(left)
+	var out, run strings.Builder
+	var kind syntaxKind
+	var emphasized bool
+	flush := func() {
+		if run.Len() > 0 {
+			out.WriteString(paint(kind, emphasized, run.String()))
+			run.Reset()
+		}
+	}
+	write := func(nextKind syntaxKind, nextEmphasized bool, text string) {
+		if nextKind != kind || nextEmphasized != emphasized {
+			flush()
+			kind, emphasized = nextKind, nextEmphasized
+		}
+		run.WriteString(text)
+	}
+	if left != "" {
+		write(syntaxComment, false, left)
+	}
 	at, used := 0, len(left)/len("…")
-	for text != "" && at < end {
-		cluster, cell := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
-		text = text[len(cluster):]
+	span, spanEnd, changed := 0, 0, 0
+	for pos := 0; pos < len(line.text) && at < end; {
+		cluster, cell := ansi.FirstGraphemeCluster(line.text[pos:], ansi.GraphemeWidth)
+		for span < len(line.spans) && pos >= spanEnd {
+			spanEnd += len(line.spans[span].text)
+			span++
+		}
+		for changed < len(line.changed) && pos >= line.changed[changed].end {
+			changed++
+		}
+		marked := changed < len(line.changed) && pos >= line.changed[changed].start
+		pos += len(cluster)
 		next := at + cell
 		if at >= start && next <= end {
-			out.WriteString(cluster)
+			write(line.spans[span-1].kind, marked, cluster)
 			used += cell
 		} else if overlap := min(next, end) - max(at, start); overlap > 0 {
-			out.WriteString(strings.Repeat(" ", overlap))
+			write(line.spans[span-1].kind, marked, strings.Repeat(" ", overlap))
 			used += overlap
 		}
 		at = next
 	}
-	out.WriteString(strings.Repeat(" ", max(0, width-used-ansi.StringWidth(right))))
-	out.WriteString(right)
+	if padding := width - used - ansi.StringWidth(right); padding > 0 {
+		write(syntaxPlain, false, strings.Repeat(" ", padding))
+	}
+	if right != "" {
+		write(syntaxComment, false, right)
+	}
+	flush()
 	return out.String()
 }
 

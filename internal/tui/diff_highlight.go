@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	diffMaxBytes       = 256 << 10
+	diffMaxBytes       = 128 << 10
 	diffMaxLines       = 10000
 	diffMaxSyntaxRunes = 2000
 	diffAnalyseBytes   = 4 << 10

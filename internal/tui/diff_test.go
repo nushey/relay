@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
 	"slices"
 	"strings"
 	"testing"
@@ -164,14 +165,9 @@ func TestDiffAlignment(t *testing.T) {
 	}
 }
 
-func lineStyled(view, text string, style lipgloss.Style) bool {
-	prefix, _, _ := strings.Cut(style.Render("\x00"), "\x00")
-	for _, line := range strings.Split(view, "\n") {
-		if i := strings.Index(line, text); i >= 0 {
-			return strings.LastIndex(line[:i], prefix) > strings.LastIndex(line[:i], "\x1b[m")
-		}
-	}
-	return false
+func changedStyled(raw string) bool {
+	return strings.Contains(raw, diffGutterStyle(diffRemoved).Render("45 - ")+diffTextStyle(syntaxPlain, colorDiffDelRow).Render("line")) &&
+		strings.Contains(raw, diffGutterStyle(diffAdded).Render("46 + ")+diffTextStyle(syntaxPlain, colorDiffAddRow).Render("changed"))
 }
 
 func TestDiffSplitModes(t *testing.T) {
@@ -190,7 +186,7 @@ func TestDiffSplitModes(t *testing.T) {
 		assertContains(t, full, "Full files · f Changes only", "- line-45", "+ changed-45", "line-40")
 		assertOmits(t, full, "unchanged lines")
 		raw := m.View().Content
-		if !lineStyled(raw, "45 - line-45", styleDiffDel) || !lineStyled(raw, "46 + changed-45", styleDiffAdd) || !lineStyled(raw, "44   line-44", stylePrimary) {
+		if !changedStyled(raw) || !strings.Contains(raw, stylePrimary.Render("44   ")+diffTextStyle(syntaxPlain, nil).Render("line")) {
 			t.Fatalf("highlighting lost:\n%q", raw)
 		}
 		press(m, 'f')
@@ -198,7 +194,7 @@ func TestDiffSplitModes(t *testing.T) {
 		assertContains(t, back, "Changes only · f Full files", "- line-45", "+ changed-45", "unchanged lines")
 		assertOmits(t, back, "line-35")
 		raw = m.View().Content
-		if !lineStyled(raw, "45 - line-45", styleDiffDel) || !lineStyled(raw, "46 + changed-45", styleDiffAdd) {
+		if !changedStyled(raw) {
 			t.Fatalf("highlighting lost:\n%q", raw)
 		}
 	}
@@ -585,5 +581,132 @@ func TestDiffPansWideRunesWithoutShiftingColumns(t *testing.T) {
 		for range 100 {
 			press(m, tea.KeyLeft)
 		}
+	}
+}
+
+func styledViewer(t *testing.T, content DiffFileContent) *model {
+	t.Helper()
+	m, _ := openViewer(t, DiffViewer{
+		Files: []DiffFileEntry{{Path: content.Path, Status: "M"}},
+		Load:  func(DiffFileEntry) (DiffFileContent, error) { return content, nil },
+	})
+	press(m, tea.KeyEnter)
+	return m
+}
+
+func renderedRows(m *model) []string {
+	rows, _ := m.diff.file.render(m.width, m.diffBodyHeight())
+	return rows
+}
+
+func painted(text string, kind syntaxKind, background color.Color) string {
+	return diffTextStyle(kind, background).Render(text)
+}
+
+func TestDiffHighlightsEveryTab(t *testing.T) {
+	m := styledViewer(t, DiffFileContent{
+		Path:     "a.go",
+		OldLines: []string{"/*", "return", "*/", "x := 1"},
+		NewLines: []string{"/*", "return", "*/", "x := 2"},
+		Hunks:    []DiffHunk{{OldStart: 4, OldCount: 1, NewStart: 4, NewCount: 1}},
+	})
+	wants := [tabCount][]string{
+		tabSplit: {painted("return", syntaxComment, nil), painted("1", syntaxNumber, colorDiffDelWord), painted("2", syntaxNumber, colorDiffAddWord), painted("x ", syntaxPlain, colorDiffDelRow)},
+		tabNew:   {painted("return", syntaxComment, nil), painted("2", syntaxNumber, colorDiffAddWord), painted("x ", syntaxPlain, colorDiffAddRow)},
+		tabOld:   {painted("return", syntaxComment, nil), painted("1", syntaxNumber, colorDiffDelWord), painted("x ", syntaxPlain, colorDiffDelRow)},
+	}
+	first := &m.diff.file.newLines[0]
+	for range 2 {
+		for tab := range tabCount {
+			assertContains(t, strings.Join(renderedRows(m), "\n"), wants[tab]...)
+			press(m, tea.KeyTab)
+		}
+		press(m, 'f')
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: 14})
+	}
+	if first != &m.diff.file.newLines[0] {
+		t.Fatal("lines were prepared again")
+	}
+}
+
+func TestDiffShadesOnlyChangedCells(t *testing.T) {
+	m := styledViewer(t, DiffFileContent{
+		Path:     "a.txt",
+		OldLines: []string{"same", "for _, row := range rows {"},
+		NewLines: []string{"same", `log.Printf("done")`, "extra"},
+		Hunks:    []DiffHunk{{OldStart: 2, OldCount: 1, NewStart: 2, NewCount: 2}},
+	})
+	rows := renderedRows(m)
+	left, right := splitColumns(m.width)
+	border := styleBorderDim.Render("│")
+	before, after, _ := strings.Cut(rows[0], border)
+	for _, side := range []string{before, after} {
+		assertOmits(t, side, "48;2;")
+	}
+	before, after, _ = strings.Cut(rows[1], border)
+	assertContains(t, before, painted("for _, row := range rows {"+strings.Repeat(" ", left-4-26), syntaxPlain, colorDiffDelRow))
+	assertContains(t, after, painted(`log.Printf("done")`+strings.Repeat(" ", right-4-18), syntaxPlain, colorDiffAddRow))
+	before, _, _ = strings.Cut(rows[2], border)
+	if before != strings.Repeat(" ", left) {
+		t.Fatalf("filler = %q", before)
+	}
+}
+
+func TestDiffStyledPanningStaysContained(t *testing.T) {
+	line := `s := "` + strings.Repeat("漢字😀✅é\t", 30) + `END"`
+	m := styledViewer(t, DiffFileContent{
+		Path:     "a.go",
+		OldLines: []string{line},
+		NewLines: []string{line + " // tail"},
+		Hunks:    []DiffHunk{{1, 1, 1, 1}},
+	})
+	for _, width := range []int{12, 41, 100} {
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 14})
+		left, _ := splitColumns(width)
+		for range 60 {
+			row := renderedRows(m)[0]
+			before, after, ok := strings.Cut(row, styleBorderDim.Render("│"))
+			if !ok || !strings.HasSuffix(before, "\x1b[m") || !strings.HasSuffix(after, "\x1b[m") {
+				t.Fatalf("width %d: style bleed %q", width, row)
+			}
+			if lipgloss.Width(before) != left || lipgloss.Width(row) != width {
+				t.Fatalf("width %d: border shifted %q", width, row)
+			}
+			press(m, tea.KeyRight)
+		}
+		if width > 12 {
+			assertContains(t, renderedRows(m)[0], painted("…", syntaxComment, colorDiffDelRow))
+		}
+		for range 100 {
+			press(m, tea.KeyLeft)
+		}
+		assertContains(t, renderedRows(m)[0], painted("…", syntaxComment, colorDiffAddRow))
+	}
+}
+
+func TestDiffHighlightingFallbacks(t *testing.T) {
+	code := "func main() {}"
+	long := strings.Repeat("a", diffMaxSyntaxRunes+1)
+	keyword := painted("func", syntaxKeyword, nil)
+	for _, tc := range []struct {
+		name, path, oldPath string
+		lines               []string
+		highlighted         bool
+	}{
+		{name: "renamed", path: "a.bak2", oldPath: "a.go", lines: []string{code}, highlighted: true},
+		{name: "unrecognized", path: "a.unknownext", lines: []string{code}},
+		{name: "minified", path: "a.go", lines: []string{code, long}},
+	} {
+		m := styledViewer(t, DiffFileContent{
+			Path: tc.path, OldPath: tc.oldPath,
+			OldLines: tc.lines,
+			NewLines: append(slices.Clone(tc.lines), "added"),
+			Hunks:    []DiffHunk{{OldStart: len(tc.lines) + 1, NewStart: len(tc.lines) + 1, NewCount: 1}},
+		})
+		view := strings.Join(renderedRows(m), "\n")
+		if got := strings.Contains(view, keyword); got != tc.highlighted {
+			t.Errorf("%s: highlighted = %v", tc.name, got)
+		}
+		assertContains(t, view, painted("added"+strings.Repeat(" ", 50-4-5), syntaxPlain, colorDiffAddRow))
 	}
 }

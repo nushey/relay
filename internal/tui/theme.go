@@ -64,3 +64,27 @@ var (
 	styleBorderIce    = lipgloss.NewStyle().Foreground(colorIce)
 	stylePickerActive = lipgloss.NewStyle().Foreground(colorLime).Bold(true)
 )
+
+type diffTone struct {
+	marker, row, word color.Color
+}
+
+var (
+	diffRemoved = diffTone{marker: colorDiffDel, row: colorDiffDelRow, word: colorDiffDelWord}
+	diffAdded   = diffTone{marker: colorDiffAdd, row: colorDiffAddRow, word: colorDiffAddWord}
+)
+
+func diffTextStyle(kind syntaxKind, background color.Color) lipgloss.Style {
+	style := lipgloss.NewStyle().Foreground(syntaxColors[kind])
+	if background != nil {
+		style = style.Background(background)
+	}
+	return style
+}
+
+func diffGutterStyle(tone diffTone) lipgloss.Style {
+	if tone.row == nil {
+		return stylePrimary
+	}
+	return lipgloss.NewStyle().Foreground(tone.marker).Background(tone.row).Bold(true)
+}
