@@ -251,3 +251,27 @@ func TestUnreadableSessionsAreSkipped(t *testing.T) {
 		t.Fatal("skipped file changed", string(data), err)
 	}
 }
+
+func TestCarriedContextSavedAndOptional(t *testing.T) {
+	s, err := openStore(t.TempDir(), "one", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(&History{ID: "new", Carried: "earlier"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, "old.json"), []byte(`{"ID":"old","Handoff":"facts"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	list, skipped, err := s.List()
+	if err != nil || len(skipped) != 0 || len(list) != 2 {
+		t.Fatal(list, skipped, err)
+	}
+	carried := map[string]string{}
+	for _, h := range list {
+		carried[h.ID] = h.Carried
+	}
+	if carried["new"] != "earlier" || carried["old"] != "" {
+		t.Fatal(carried)
+	}
+}

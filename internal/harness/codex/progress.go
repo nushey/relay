@@ -3,6 +3,8 @@ package codex
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/nushey/relay/internal/harness"
 )
 
 type turnItem struct {
@@ -41,7 +43,27 @@ func (i turnItem) paths() []string {
 	return paths
 }
 
+func (c *agent) trackUsage(params json.RawMessage) {
+	var event struct {
+		ThreadID string `json:"threadId"`
+		Usage    struct {
+			Last struct {
+				Total int `json:"totalTokens"`
+			} `json:"last"`
+			Window int `json:"modelContextWindow"`
+		} `json:"tokenUsage"`
+	}
+	if json.Unmarshal(params, &event) != nil || event.ThreadID == "" || event.ThreadID != c.threadID || event.Usage.Last.Total <= 0 {
+		return
+	}
+	c.usage.Store(harness.ContextUsage{Used: event.Usage.Last.Total, Window: event.Usage.Window})
+}
+
 func (c *agent) track(message rpcMessage) {
+	if message.Method == "thread/tokenUsage/updated" {
+		c.trackUsage(message.Params)
+		return
+	}
 	if message.Method != "item/started" && message.Method != "item/completed" {
 		return
 	}

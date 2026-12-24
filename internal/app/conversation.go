@@ -21,6 +21,8 @@ type conversation struct {
 	agentMode harness.Mode
 	fresh     bool
 	unproven  bool
+	measured  string
+	usage     harness.ContextUsage
 }
 
 func (c *conversation) load(h session.History) {
@@ -157,8 +159,24 @@ func (c *conversation) close() {
 	c.stateMu.Lock()
 	prev, release := c.agent, c.release
 	c.agent, c.release, c.agentMode, c.fresh, c.unproven = nil, nil, "", false, false
+	c.measured, c.usage = "", harness.ContextUsage{}
 	c.stateMu.Unlock()
 	closeAgent(prev, release)
+}
+
+func (c *conversation) contextUsage() (thread string, usage harness.ContextUsage) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if c.agent == nil {
+		return "", harness.ContextUsage{}
+	}
+	thread = c.history.Harness + "/" + c.agent.ID()
+	if usage = c.agent.Context(); usage.Used > 0 {
+		c.measured, c.usage = thread, usage
+	} else if thread == c.measured {
+		usage = c.usage
+	}
+	return thread, usage
 }
 
 func (c *conversation) turn(ctx context.Context, agent harness.Agent, input string) (string, error) {

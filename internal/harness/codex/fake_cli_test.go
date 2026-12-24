@@ -343,6 +343,13 @@ func TestCodexProcess(t *testing.T) {
 			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
 			os.Exit(0)
 		}
+		usage := func(threadID string, total int) {
+			notify("thread/tokenUsage/updated", map[string]any{"threadId": threadID, "turnId": turnID, "tokenUsage": map[string]any{
+				"total": map[string]int{"totalTokens": 9000}, "last": map[string]int{"totalTokens": total}, "modelContextWindow": 272000,
+			}})
+		}
+		usage("thread-1", 1200)
+		usage("other-thread", 5000)
 		notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "answer to " + text}})
 		notify("turn/completed", map[string]any{"threadId": "other-thread", "turn": map[string]string{"id": turnID, "status": "failed"}})
 		notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})

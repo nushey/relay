@@ -37,6 +37,9 @@ func TestCommandHintsMatchAndAreSorted(t *testing.T) {
 			t.Fatalf("command hint %q missing from help text", h.Name)
 		}
 	}
+	if !slices.Contains(names, "/renew") {
+		t.Fatal("/renew missing from command hints")
+	}
 	if len(names) == 0 {
 		t.Fatal("commandHints is empty")
 	}

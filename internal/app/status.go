@@ -1,7 +1,13 @@
 package app
 
 import (
+	"cmp"
 	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/tui"
@@ -48,7 +54,48 @@ func (a *app) updateStatus() {
 	if pendingMode != "" && pendingMode != mode {
 		pending = string(pendingMode)
 	}
-	a.ui.SetStatus(tui.Status{Target: a.conversation.target(), DefaultTarget: defaultTarget, Repo: a.repo, Branch: branch, State: state, Loading: loading, Mode: string(mode), PendingMode: pending})
+	status := tui.Status{Target: a.conversation.target(), DefaultTarget: defaultTarget, Repo: a.repo, Branch: branch, State: state, Loading: loading, Mode: string(mode), PendingMode: pending}
+	a.addFigures(&status)
+	a.ui.SetStatus(status)
+}
+
+func (a *app) addFigures(status *tui.Status) {
+	if _, u := a.conversation.contextUsage(); u.Used > 0 {
+		switch {
+		case u.Window > 0:
+			status.Context = fmt.Sprintf("ctx %d%%", u.Used*100/u.Window)
+		case u.Used >= 1000:
+			status.Context = fmt.Sprintf("ctx %dk", u.Used/1000)
+		default:
+			status.Context = fmt.Sprintf("ctx %d", u.Used)
+		}
+		status.ContextHigh = nearContextLimit(u)
+	}
+	name, _ := a.conversation.active()
+	addQuota(status, a.limits.lowest(name, time.Now()))
+}
+
+func addQuota(status *tui.Status, lowest map[string]int) {
+	if len(lowest) == 0 {
+		return
+	}
+	labels := slices.Sorted(maps.Keys(lowest))
+	worst := slices.MinFunc(labels, func(x, y string) int { return cmp.Compare(lowest[x], lowest[y]) })
+	short := map[string]string{"weekly": "wk"}
+	status.QuotaShort = fmt.Sprintf("%s %d%% left", cmp.Or(short[worst], worst), lowest[worst])
+	status.Quota = status.QuotaShort
+	status.QuotaLow = lowest[worst] <= quotaFloor
+	var full []string
+	worstShown := false
+	for _, label := range []string{"5h", "weekly"} {
+		if left, known := lowest[label]; known {
+			full = append(full, fmt.Sprintf("%s %d%%", cmp.Or(short[label], label), left))
+			worstShown = worstShown || left == lowest[worst]
+		}
+	}
+	if len(full) > 0 && (worstShown || !status.QuotaLow) {
+		status.Quota = strings.Join(full, " ") + " left"
+	}
 }
 
 func (a *app) setLoading(label string) {

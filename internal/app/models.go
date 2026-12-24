@@ -53,6 +53,7 @@ func (a *app) modelCommand(ctx context.Context, args string) (bool, error) {
 	}
 	c.Handoff = handoff
 	a.systemMessage("Switched to " + name + "/" + model + ". Previous history remains available in Relay.")
+	a.checkQuota(name)
 	if c.Principal != nil {
 		return false, nil
 	}
