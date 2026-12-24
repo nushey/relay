@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/harness/process"
 	"github.com/nushey/relay/internal/testkit"
 )
@@ -237,6 +238,24 @@ func TestCodexProcess(t *testing.T) {
 	}
 	reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model"})
 
+	if mode == "flood" {
+		for range harnesstest.FloodFrames {
+			notify("thread/status/changed", map[string]string{"threadId": "other-thread", "pad": harnesstest.FloodPad})
+		}
+		start := read("turn/start")
+		var params struct {
+			Input []struct {
+				Text string `json:"text"`
+			} `json:"input"`
+		}
+		if json.Unmarshal(start.Params, &params) != nil || len(params.Input) != 1 || len(params.Input[0].Text) != harnesstest.FloodInput {
+			os.Exit(2)
+		}
+		reply(start, map[string]any{"turn": map[string]string{"id": "turn-0", "status": "inProgress"}})
+		notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": "turn-0", "item": map[string]string{"type": "agentMessage", "text": harnesstest.FloodReply}})
+		notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": "turn-0", "status": "completed"}})
+		os.Exit(0)
+	}
 	if mode == "blocked" {
 		_, _ = os.Stdin.Read(make([]byte, 1))
 		testkit.HangWithChild()

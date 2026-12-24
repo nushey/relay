@@ -26,6 +26,9 @@ func TestAgentConformance(t *testing.T) {
 			options.Executable, options.Endpoint = "relay", "localhost:8080"
 			return open(t.Context(), command("orchestrator"), options, "chosen", "")
 		},
+		Flood: func(t *testing.T, options harness.Options) (harness.Agent, error) {
+			return open(t.Context(), command("flood"), options, "chosen", "")
+		},
 		Quota: func(t *testing.T, options harness.Options) (harness.Agent, error) {
 			return open(t.Context(), command("quota"), options, "chosen", "")
 		},

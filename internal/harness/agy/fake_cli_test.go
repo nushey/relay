@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/harness/process"
 	"github.com/nushey/relay/internal/testkit"
 )
@@ -196,6 +197,29 @@ func TestAgyProcess(t *testing.T) {
 	if mode == "blocked" {
 		_, _ = os.Stdin.Read(make([]byte, 1))
 		testkit.HangWithChild()
+	}
+	if mode == "flood" {
+		update := func(kind, text string) {
+			send(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": "native-session",
+				"update":    map[string]any{"sessionUpdate": kind, "content": map[string]string{"type": "text", "text": text}},
+			}})
+		}
+		for range harnesstest.FloodFrames {
+			update("agent_thought_chunk", harnesstest.FloodPad)
+		}
+		prompt := read("session/prompt")
+		var params struct {
+			Prompt []struct {
+				Text string `json:"text"`
+			} `json:"prompt"`
+		}
+		if json.Unmarshal(prompt.Params, &params) != nil || len(params.Prompt) != 1 || len(params.Prompt[0].Text) != harnesstest.FloodInput {
+			os.Exit(2)
+		}
+		update("agent_message_chunk", harnesstest.FloodReply)
+		reply(prompt, `{"stopReason":"end_turn"}`)
+		os.Exit(0)
 	}
 	prompt := read("session/prompt")
 	if os.Getenv("RELAY_TEST_GUARD") != "" && !strings.Contains(string(prompt.Params), "strictly read-only") {
