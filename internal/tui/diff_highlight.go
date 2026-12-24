@@ -130,7 +130,7 @@ func shebangLexer(text string) chroma.Lexer {
 			continue
 		}
 		name := path.Base(field)
-		if name == "env" || strings.HasPrefix(name, "-") || strings.Contains(field, "=") {
+		if name == "env" || strings.HasPrefix(field, "-") || strings.Contains(field, "=") {
 			continue
 		}
 		return lexers.Get(name)

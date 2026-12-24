@@ -75,6 +75,7 @@ func TestDiffLexerResolution(t *testing.T) {
 		{name: "run", first: "#!/usr/bin/env -C /tmp python3", want: "Python"},
 		{name: "run", first: "#!/usr/bin/env --unset FOO python3", want: "Python"},
 		{name: "run", first: "#!/usr/bin/env --chdir /tmp python3", want: "Python"},
+		{name: "run", first: "#!/usr/bin/env -C/tmp/go python3", want: "Python"},
 		{name: "run", first: "#!/usr/bin/env python3 " + strings.Repeat("漢", 1500), want: "Python"},
 		{name: "a.unknownext", first: "#!/bin/bash"},
 		{name: "notes", first: "just words"},
