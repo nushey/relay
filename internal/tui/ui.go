@@ -77,6 +77,7 @@ type Status struct {
 	Context       string
 	ContextHigh   bool
 	Quota         string
+	QuotaShort    string
 	QuotaLow      bool
 }
 

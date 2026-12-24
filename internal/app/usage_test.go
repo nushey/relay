@@ -430,18 +430,18 @@ func TestUsageResultsFeedTheHeaderAndCountAsACheck(t *testing.T) {
 	a.usage = fake.query
 	defer a.limits.start(t.Context())()
 	run(t, a, "/usage")
-	if status.Quota != "quota 60% left" || status.QuotaLow {
+	if status.Quota != "5h 60% left" || status.QuotaLow {
 		t.Fatalf("status = %+v", status)
 	}
 	fake.results["fake"] = harness.ProviderUsage{Err: "boom"}
 	run(t, a, "/usage")
-	if status.Quota != "quota 60% left" {
+	if status.Quota != "5h 60% left" {
 		t.Fatalf("status after a failed query = %+v", status)
 	}
 	fake.results["fake"] = window(95, reset)
 	out.Reset()
 	run(t, a, "/usage")
-	if status.Quota != "quota 5% left" || !status.QuotaLow || strings.Contains(out.String(), "Use /model") {
+	if status.Quota != "5h 5% left" || !status.QuotaLow || strings.Contains(out.String(), "Use /model") {
 		t.Fatalf("status = %+v, output %q", status, out.String())
 	}
 	fake.calls = nil

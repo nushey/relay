@@ -75,7 +75,7 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 
 ### Context and quota warnings
 
-The header shows how full the active conversation is and the lowest quota left for the active CLI, once the CLI reports them. Narrow terminals drop the branch first, then the repository, then these figures. If only one figure fits, a highlighted one wins, otherwise context.
+The header shows how full the active conversation is and the quota left for the active CLI, once the CLI reports them: the lowest 5-hour and weekly values (`5h 61% wk 87% left`), or only the lowest named limit (`wk 8% left`) when both do not fit or a low limit is neither of those. Narrow terminals drop the branch first, then the repository, then these figures. If only one figure fits, a highlighted one wins, otherwise context.
 
 - **Context:** when a turn leaves the conversation at 400,000 tokens or more, or at 80% of the model's window, Relay suggests `/renew`. If the CLI does not report the window size, only the token limit applies.
 - **Quota:** Relay checks quota in the background at startup and after turns, at most every 5 minutes per CLI. When a window has 10% or less left, it suggests `/model`. Some windows apply to a single model, so check the window name.

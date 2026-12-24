@@ -103,25 +103,62 @@ func TestStatusFigures(t *testing.T) {
 		usage          harness.ContextUsage
 		used           []float64
 		context, quota string
+		short          string
 		high, low      bool
 	}{
 		{},
-		{usage: harness.ContextUsage{Used: 79, Window: 100}, used: []float64{20, 40}, context: "ctx 79%", quota: "quota 60% left"},
-		{usage: harness.ContextUsage{Used: 80, Window: 100}, used: []float64{95, 40}, context: "ctx 80%", quota: "quota 5% left", high: true, low: true},
+		{usage: harness.ContextUsage{Used: 79, Window: 100}, used: []float64{20, 40}, context: "ctx 79%", quota: "5h 80% wk 60% left", short: "wk 60% left"},
+		{usage: harness.ContextUsage{Used: 80, Window: 100}, used: []float64{95, 40}, context: "ctx 80%", quota: "5h 5% wk 60% left", short: "5h 5% left", high: true, low: true},
 		{usage: harness.ContextUsage{Used: 12_500}, context: "ctx 12k"},
 		{usage: harness.ContextUsage{Used: 400_000}, context: "ctx 400k", high: true},
 	} {
 		agent.Usage = step.usage
 		var windows []harness.UsageWindow
-		for _, used := range step.used {
-			windows = append(windows, harness.UsageWindow{UsedPercent: used, ResetsAt: later})
+		for i, used := range step.used {
+			windows = append(windows, harness.UsageWindow{Label: []string{"5h", "weekly"}[i], UsedPercent: used, ResetsAt: later})
 		}
 		windows = append(windows, harness.UsageWindow{UsedPercent: 100, ResetsAt: time.Now().Add(-time.Minute)})
 		a.limits.record("fake", []harness.UsageGroup{{Windows: windows}}, time.Now())
 		a.limits.record("alt", []harness.UsageGroup{{Windows: []harness.UsageWindow{{UsedPercent: 99}}}}, time.Now())
 		a.updateStatus()
-		if status.Context != step.context || status.Quota != step.quota || status.ContextHigh != step.high || status.QuotaLow != step.low {
+		if status.Context != step.context || status.Quota != step.quota || status.QuotaShort != step.short || status.ContextHigh != step.high || status.QuotaLow != step.low {
 			t.Fatalf("%+v: status = %+v", step, status)
+		}
+	}
+}
+
+func TestStatusNamesQuotaLimits(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	var status tui.Status
+	a.setUI(tui.UI{Status: func(s tui.Status) { status = s }})
+	later, past := time.Now().Add(time.Hour), time.Now().Add(-time.Minute)
+	window := func(label string, used float64) harness.UsageWindow {
+		return harness.UsageWindow{Label: label, UsedPercent: used, ResetsAt: later}
+	}
+	group := func(windows ...harness.UsageWindow) harness.UsageGroup {
+		return harness.UsageGroup{Windows: windows}
+	}
+	for name, test := range map[string]struct {
+		groups      []harness.UsageGroup
+		full, short string
+		low         bool
+	}{
+		"codex":          {groups: []harness.UsageGroup{group(window("5h", 0), window("weekly", 92))}, full: "5h 100% wk 8% left", short: "wk 8% left", low: true},
+		"several groups": {groups: []harness.UsageGroup{group(window("5h", 39), window("weekly", 10)), group(window("5h", 25), window("weekly", 13))}, full: "5h 61% wk 87% left", short: "5h 61% left"},
+		"tie":            {groups: []harness.UsageGroup{group(window("5h", 50), window("weekly", 50))}, full: "5h 50% wk 50% left", short: "5h 50% left"},
+		"5h only":        {groups: []harness.UsageGroup{group(window("5h", 39))}, full: "5h 61% left", short: "5h 61% left"},
+		"weekly only":    {groups: []harness.UsageGroup{group(window("weekly", 13))}, full: "wk 87% left", short: "wk 87% left"},
+		"neither":        {groups: []harness.UsageGroup{group(window("usage", 20), window("daily", 70))}, full: "daily 30% left", short: "daily 30% left"},
+		"no label":       {groups: []harness.UsageGroup{group(window("", 20))}, full: "quota 80% left", short: "quota 80% left"},
+		"other higher":   {groups: []harness.UsageGroup{group(window("5h", 39), window("usage", 70))}, full: "5h 61% left", short: "usage 30% left"},
+		"other low":      {groups: []harness.UsageGroup{group(window("5h", 39), window("usage", 95))}, full: "usage 5% left", short: "usage 5% left", low: true},
+		"expired":        {groups: []harness.UsageGroup{group(harness.UsageWindow{Label: "5h", UsedPercent: 99, ResetsAt: past}, window("weekly", 13))}, full: "wk 87% left", short: "wk 87% left"},
+		"all expired":    {groups: []harness.UsageGroup{group(harness.UsageWindow{Label: "5h", UsedPercent: 99, ResetsAt: past})}},
+	} {
+		a.limits.record("fake", test.groups, time.Now())
+		a.updateStatus()
+		if status.Quota != test.full || status.QuotaShort != test.short || status.QuotaLow != test.low {
+			t.Errorf("%s: status = %+v", name, status)
 		}
 	}
 }

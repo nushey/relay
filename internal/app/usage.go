@@ -121,18 +121,20 @@ func (l *limits) record(provider string, groups []harness.UsageGroup, now time.T
 	return warnings
 }
 
-func (l *limits) lowest(provider string, now time.Time) (left int, known bool) {
+func (l *limits) lowest(provider string, now time.Time) map[string]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	lowest := map[string]int{}
 	for _, w := range l.windows[provider] {
 		if expired(w, now) {
 			continue
 		}
-		if current := percentLeft(w); !known || current < left {
-			left, known = current, true
+		label := cmp.Or(w.Label, "quota")
+		if left, known := lowest[label]; !known || percentLeft(w) < left {
+			lowest[label] = percentLeft(w)
 		}
 	}
-	return left, known
+	return lowest
 }
 
 func (l *limits) crossed(thread string, full bool) bool {

@@ -1,8 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/nushey/relay/internal/changes"
@@ -68,9 +72,29 @@ func (a *app) addFigures(status *tui.Status) {
 		status.ContextHigh = nearContextLimit(u)
 	}
 	name, _ := a.conversation.active()
-	if left, known := a.limits.lowest(name, time.Now()); known {
-		status.Quota = fmt.Sprintf("quota %d%% left", left)
-		status.QuotaLow = left <= quotaFloor
+	addQuota(status, a.limits.lowest(name, time.Now()))
+}
+
+func addQuota(status *tui.Status, lowest map[string]int) {
+	if len(lowest) == 0 {
+		return
+	}
+	labels := slices.Sorted(maps.Keys(lowest))
+	worst := slices.MinFunc(labels, func(x, y string) int { return cmp.Compare(lowest[x], lowest[y]) })
+	short := map[string]string{"weekly": "wk"}
+	status.QuotaShort = fmt.Sprintf("%s %d%% left", cmp.Or(short[worst], worst), lowest[worst])
+	status.Quota = status.QuotaShort
+	status.QuotaLow = lowest[worst] <= quotaFloor
+	var full []string
+	worstShown := false
+	for _, label := range []string{"5h", "weekly"} {
+		if left, known := lowest[label]; known {
+			full = append(full, fmt.Sprintf("%s %d%%", cmp.Or(short[label], label), left))
+			worstShown = worstShown || left == lowest[worst]
+		}
+	}
+	if len(full) > 0 && (worstShown || !status.QuotaLow) {
+		status.Quota = strings.Join(full, " ") + " left"
 	}
 }
 

@@ -151,7 +151,16 @@ func (m *model) renderHeader(width int) string {
 }
 
 func (m *model) figures(budget int) (styled string, width int) {
-	texts := [2]string{m.status.Context, m.status.Quota}
+	quota := m.status.Quota
+	contextWidth := 0
+	if m.status.Context != "" {
+		contextWidth = 3 + cells(m.status.Context)
+	}
+	bothFitShort := contextWidth > 0 && contextWidth+3+cells(m.status.QuotaShort) <= budget
+	if 3+cells(quota) > budget || bothFitShort && contextWidth+3+cells(quota) > budget {
+		quota = m.status.QuotaShort
+	}
+	texts := [2]string{m.status.Context, quota}
 	high := [2]bool{m.status.ContextHigh, m.status.QuotaLow}
 	order := [2]int{0, 1}
 	if high[1] && !high[0] {
