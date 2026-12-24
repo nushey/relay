@@ -10,6 +10,14 @@ import (
 	"github.com/nushey/relay/internal/harness"
 )
 
+const (
+	FloodFrames = 2000
+	FloodInput  = 1 << 20
+	FloodReply  = "flood answered"
+)
+
+var FloodPad = strings.Repeat("a", 1<<10)
+
 type Conformance struct {
 	Name, Prompt, Secret             string
 	Approve                          bool
@@ -18,6 +26,7 @@ type Conformance struct {
 
 	Open, Quota, FailWithSecret func(*testing.T, harness.Options) (harness.Agent, error)
 	MissingSession, RejectMode  func(*testing.T) (harness.Agent, error)
+	Flood                       func(*testing.T, harness.Options) (harness.Agent, error)
 	Cancel                      func(*testing.T, harness.Options) (harness.Agent, func(*testing.T, string), error)
 }
 
@@ -80,6 +89,19 @@ func (c Conformance) Run(t *testing.T) {
 		agent.Close()
 		if agent.Alive() {
 			t.Fatal("agent reported alive after Close")
+		}
+	})
+
+	t.Run("output flood before input", func(t *testing.T) {
+		agent, err := c.Flood(t, harness.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer agent.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		if reply, err := agent.Turn(ctx, strings.Repeat("a", FloodInput)); err != nil || reply != FloodReply {
+			t.Fatalf("flooded turn = %q, %v", reply, err)
 		}
 	})
 

@@ -87,5 +87,5 @@ func launch(ctx context.Context, spec Spec) (launched, error) {
 		return launched{}, fmt.Errorf("start %s: %w", spec.Name, err)
 	}
 	family.started()
-	return launched{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr, family: family}, nil
+	return launched{cmd: cmd, stdin: stdin, stdout: drainOutput(stdout), stderr: stderr, family: family}, nil
 }

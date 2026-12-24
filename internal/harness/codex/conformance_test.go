@@ -15,6 +15,9 @@ func TestAgentConformance(t *testing.T) {
 		Open: func(t *testing.T, options harness.Options) (harness.Agent, error) {
 			return openTest(t, "chatgpt", options)
 		},
+		Flood: func(t *testing.T, options harness.Options) (harness.Agent, error) {
+			return openTest(t, "flood", options)
+		},
 		Quota: func(t *testing.T, options harness.Options) (harness.Agent, error) {
 			return openTest(t, "quota", options)
 		},
