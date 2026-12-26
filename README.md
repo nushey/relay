@@ -8,7 +8,14 @@
 
 Relay is a terminal chat for **Codex**, **Claude Code**, and **Antigravity**. Switch models mid-conversation or delegate tasks across providers in the same project, using each CLI’s existing login, rules, skills, and MCP servers.
 
-![Relay running Claude Code with the model, permission mode, and available commands visible](images/terminal-screenshot.png)
+![Switch models with F2, set reasoning effort, cycle permission modes, and keep conversation context](docs/demos/switch-model.gif)
+*Switch between providers with `F2`, pick a reasoning effort level, and cycle permission modes without losing context.*
+
+![Delegate an isolated implementer and a read-only reviewer in parallel, then inspect live progress with F3](docs/demos/delegate-jobs.gif)
+*Delegate an implementer (isolated write) and a reviewer (read-only) in parallel across Claude Code and Antigravity, inspect live progress with `F3`, and read both results back in chat.*
+
+![Review branch changes file by file with the built-in side-by-side /diff viewer](docs/demos/diff-viewer.gif)
+*Review branch changes in the built-in `/diff` viewer with syntax highlighting, full-file toggles (`f`), and `Tab` view cycling.*
 
 ## How it works
 

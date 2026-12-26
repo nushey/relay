@@ -44,6 +44,7 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 	defer release()
 	a := newApp(store, ask, ui)
 	a.usage = registry.UsageAll
+	configureDemo(a)
 	if !resuming {
 		a.loading = "Starting…"
 	}
