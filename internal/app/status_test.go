@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"github.com/nushey/relay/internal/harness"
 	"reflect"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nushey/relay/internal/harness/harnesstest"
+	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/testkit"
 	"github.com/nushey/relay/internal/tui"
@@ -70,6 +72,109 @@ func TestBranchRefreshedAfterTurn(t *testing.T) {
 	if got := statuses[len(statuses)-1].Branch; got != "switched-branch" {
 		t.Fatalf("post-turn branch = %q, want switched-branch", got)
 	}
+}
+
+func manualBranchTicks(t *testing.T) (ticks chan time.Time, stopped chan struct{}) {
+	t.Helper()
+	ticks, stopped = make(chan time.Time), make(chan struct{})
+	original := branchTicks
+	t.Cleanup(func() { branchTicks = original })
+	branchTicks = func() (<-chan time.Time, func()) { return ticks, func() { close(stopped) } }
+	return ticks, stopped
+}
+
+func expectWatcherStopped(t *testing.T, ticks chan time.Time, stopped chan struct{}) {
+	t.Helper()
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("tick source not stopped")
+	}
+	select {
+	case ticks <- time.Time{}:
+		t.Fatal("watcher still receives ticks")
+	default:
+	}
+}
+
+func TestBranchWatcherPublishesExternalCheckoutOnlyOnChange(t *testing.T) {
+	store := tempStore(t, true)
+	testkit.Git(t, "checkout", "-b", "initial-branch")
+	ticks, stopped := manualBranchTicks(t)
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	published := make(chan string, 8)
+	a.setUI(tui.UI{Status: func(s tui.Status) { published <- s.Branch }})
+	a.refreshBranch(t.Context())
+	ctx, cancel := context.WithCancel(t.Context())
+	stop := a.watchBranch(ctx)
+	ticks <- time.Time{}
+	ticks <- time.Time{}
+	testkit.Git(t, "checkout", "-b", "switched-branch")
+	ticks <- time.Time{}
+	if got := <-published; got != "switched-branch" {
+		t.Fatalf("idle branch = %q, want switched-branch", got)
+	}
+	ticks <- time.Time{}
+	cancel()
+	stop()
+	expectWatcherStopped(t, ticks, stopped)
+	if len(published) != 0 {
+		t.Fatalf("unchanged branch published %d times", len(published))
+	}
+}
+
+func TestBranchWatcherNeedsInteractiveRepository(t *testing.T) {
+	for name, test := range map[string]struct {
+		repository bool
+		ui         tui.UI
+	}{
+		"outside repository": {ui: tui.UI{Status: func(tui.Status) {}}},
+		"plain mode":         {repository: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := fakeApp(t, tempStore(t, test.repository), session.History{}, nil, nil)
+			a.setUI(test.ui)
+			original := branchTicks
+			t.Cleanup(func() { branchTicks = original })
+			branchTicks = func() (<-chan time.Time, func()) {
+				t.Fatal("watcher started")
+				return nil, nil
+			}
+			a.watchBranch(t.Context())()
+		})
+	}
+}
+
+func TestBranchWatchedWhileStartedAppIsIdle(t *testing.T) {
+	store := tempStore(t, true)
+	ticks, stopped := manualBranchTicks(t)
+	switched := make(chan struct{}, 1)
+	ui := tui.UI{Status: func(s tui.Status) {
+		if s.Branch == "switched-branch" {
+			select {
+			case switched <- struct{}{}:
+			default:
+			}
+		}
+	}}
+	a := newApp(store, func(p tui.Prompt) string {
+		if p.Kind == tui.Chat {
+			testkit.Git(t, "checkout", "-b", "switched-branch")
+			ticks <- time.Time{}
+			<-switched
+		}
+		return "/exit"
+	}, ui)
+	a.discoverAll = func(context.Context) registry.Discovery {
+		return registry.Discovery{Models: map[string][]string{"codex": {"m"}}}
+	}
+	a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: "t1", ModelName: model}, nil
+	}
+	if err := a.start(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	expectWatcherStopped(t, ticks, stopped)
 }
 
 func TestStatusPublicationsArriveInOrder(t *testing.T) {

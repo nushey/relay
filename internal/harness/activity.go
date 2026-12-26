@@ -41,7 +41,7 @@ type Tracker struct {
 func NewTracker(options Options) Tracker { return Tracker{options: options} }
 
 func (t *Tracker) Start(id, label string, action Action, paths ...string) {
-	clean := t.options.Redact(strings.Join(strings.Fields(label), " "))
+	clean := t.cleanLabel(label)
 	t.id = id
 	t.options.host().Progress(clean)
 	if t.started == nil {
@@ -52,7 +52,9 @@ func (t *Tracker) Start(id, label string, action Action, paths ...string) {
 	t.options.host().Activity(event)
 }
 
-func (t *Tracker) Finish(id string) {
+func (t *Tracker) Finish(id string) { t.FinishWithLabel(id, "") }
+
+func (t *Tracker) FinishWithLabel(id, label string) {
 	if t.id != "" && t.id == id {
 		t.id = ""
 		t.options.host().Progress("")
@@ -60,8 +62,15 @@ func (t *Tracker) Finish(id string) {
 	if event, ok := t.started[id]; ok {
 		delete(t.started, id)
 		event.Paths, event.Done = slices.Clone(event.Paths), true
+		if clean := t.cleanLabel(label); clean != "" {
+			event.Label = clean
+		}
 		t.options.host().Activity(event)
 	}
+}
+
+func (t *Tracker) cleanLabel(label string) string {
+	return t.options.Redact(strings.Join(strings.Fields(label), " "))
 }
 
 func (o Options) projectPaths(paths []string) []string {

@@ -57,10 +57,16 @@ func (m *model) rows() []string {
 	width := max(1, m.width)
 	bodyWidth := max(1, width-3)
 	var rows []string
+	hidden := m.pendingPermission()
+	previous := Role(-1)
 	for idx, entry := range m.entries {
-		if idx > 0 && !(entry.Role == RoleSystem && m.entries[idx-1].Role == RoleSystem) && !(entry.Role == RoleActivity && m.entries[idx-1].Role == RoleActivity) {
+		if idx == hidden {
+			continue
+		}
+		if previous >= 0 && !(entry.Role == RoleSystem && previous == RoleSystem) && !(entry.Role == RoleActivity && previous == RoleActivity) {
 			rows = append(rows, "")
 		}
+		previous = entry.Role
 		switch entry.Role {
 		case RoleActivity:
 			label := entry.Title
@@ -84,6 +90,10 @@ func (m *model) rows() []string {
 				}
 			}
 		case RolePermission:
+			if entry.Done {
+				rows = append(rows, renderDecisionLine(entry.Text, width))
+				continue
+			}
 			headerTitle := entry.Title
 			action := entry.Action
 			if action == "" && entry.Title != "" {
@@ -118,7 +128,11 @@ func (m *model) rows() []string {
 			}
 		default:
 			labelStyle, label, bodyStyle := roleStyle(entry.Role)
-			rows = append(rows, roleHeader(labelStyle, label, entry.Title, width))
+			title := entry.Title
+			if entry.Role == RoleOrchestrator {
+				label, title = speaker(title)
+			}
+			rows = append(rows, roleHeader(labelStyle, label, title, width))
 			switch {
 			case entry.Text == "":
 			case entry.Role == RoleOrchestrator || entry.Role == RoleSubagent:
@@ -133,6 +147,16 @@ func (m *model) rows() []string {
 		}
 	}
 	return rows
+}
+
+func renderDecisionLine(text string, width int) string {
+	if cells(text) > width {
+		text = clip(text, max(0, width-1)) + "…"
+	}
+	if rest, ok := strings.CutPrefix(text, "✕"); ok {
+		return styleErrorLabel.Render("✕") + styleMuted.Render(rest)
+	}
+	return styleMuted.Render(text)
 }
 
 func renderActivityLines(label string, done bool, width int) []string {
@@ -202,7 +226,7 @@ func renderQuestionLines(text string, bodyWidth int) []string {
 				combined = label + ": " + desc
 			}
 			if cells(combined) <= avail {
-				line := "  " + styleBrand.Render(prefix) + styledLabel
+				line := "  " + styleMuted.Render(prefix) + styledLabel
 				if hasDesc && desc != "" {
 					line += styleDim.Render(" — ") + styleMuted.Render(desc)
 				}
@@ -211,7 +235,7 @@ func renderQuestionLines(text string, bodyWidth int) []string {
 			}
 			for i, wline := range wrapWords(label, avail) {
 				if i == 0 {
-					rows = append(rows, "  "+styleBrand.Render(prefix)+styleBright.Render(wline))
+					rows = append(rows, "  "+styleMuted.Render(prefix)+styleBright.Render(wline))
 				} else {
 					rows = append(rows, "  "+indent+styleBright.Render(wline))
 				}
@@ -255,6 +279,20 @@ func roleStyle(role Role) (lipgloss.Style, string, lipgloss.Style) {
 		return styleErrorLabel, "Error", styleErrorText
 	default:
 		return styleMuted, "", styleMuted
+	}
+}
+
+func speaker(target string) (name, model string) {
+	cli, model, _ := strings.Cut(target, "/")
+	switch cli {
+	case "claude":
+		return "Claude", model
+	case "codex":
+		return "Codex", model
+	case "agy":
+		return "Antigravity", model
+	default:
+		return "Orchestrator", model
 	}
 }
 

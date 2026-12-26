@@ -351,7 +351,7 @@ func TestPermissionInterruptsDiffView(t *testing.T) {
 	m.questions = nil
 	reply := make(chan string, 1)
 	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow?"}, reply})
-	assertContains(t, screen(m), "Allow?")
+	assertContains(t, screen(m), "Allow once")
 	press(m, tea.KeyEscape)
 	if got := <-reply; got != "n" || isClosed(closed) {
 		t.Fatalf("reply=%q closed=%v", got, isClosed(closed))

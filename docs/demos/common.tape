@@ -1,0 +1,11 @@
+Set Shell "bash"
+Set Width 1200
+Set Height 700
+Set FontSize 16
+Set Padding 14
+Set TypingSpeed 40ms
+Set Framerate 20
+Set PlaybackSpeed 1.0
+Set CursorBlink false
+Set WaitTimeout 15s
+Set Theme {"name":"Relay","black":"#12161A","red":"#F87171","green":"#4ADE80","yellow":"#FBBF24","blue":"#7DD3FC","magenta":"#C4B5FD","cyan":"#67E8F9","white":"#E6ECF0","brightBlack":"#64748B","brightRed":"#FCA5A5","brightGreen":"#B8FF47","brightYellow":"#FDE68A","brightBlue":"#BAE6FD","brightMagenta":"#DDD6FE","brightCyan":"#A5F3FC","brightWhite":"#F8FAFC","background":"#12161A","foreground":"#E6ECF0","selection":"#2A3441","cursor":"#B8FF47"}

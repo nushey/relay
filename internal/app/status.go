@@ -7,11 +7,19 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/tui"
 )
+
+const branchInterval = 2 * time.Second
+
+var branchTicks = func() (<-chan time.Time, func()) {
+	ticker := time.NewTicker(branchInterval)
+	return ticker.C, ticker.Stop
+}
 
 func formatTarget(harnessName, model, observed string) string {
 	if observed != "" {
@@ -26,11 +34,49 @@ func formatTarget(harnessName, model, observed string) string {
 	return harnessName + "/" + model
 }
 
-func (a *app) refreshBranch(ctx context.Context) {
+func (a *app) refreshBranch(ctx context.Context) (changed bool) {
 	branch := changes.Branch(ctx)
+	if ctx.Err() != nil {
+		return false
+	}
 	a.statusMu.Lock()
+	defer a.statusMu.Unlock()
+	changed = a.branch != branch
 	a.branch = branch
-	a.statusMu.Unlock()
+	return changed
+}
+
+func (a *app) syncBranch(ctx context.Context) {
+	if a.refreshBranch(ctx) {
+		a.updateStatus()
+	}
+}
+
+func (a *app) watchBranch(ctx context.Context) (stop func()) {
+	if !a.interactive() {
+		return func() {}
+	}
+	if _, err := changes.Root(ctx); err != nil {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	ticks, stopTicks := branchTicks()
+	var watcher sync.WaitGroup
+	watcher.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticks:
+				a.syncBranch(ctx)
+			}
+		}
+	})
+	return func() {
+		cancel()
+		watcher.Wait()
+		stopTicks()
+	}
 }
 
 func (a *app) interactive() bool {

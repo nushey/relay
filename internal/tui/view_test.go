@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,8 +33,9 @@ func TestHeaderMarksAndRoles(t *testing.T) {
 	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "yolo"})
 	for _, width := range []int{8, 16, 24, 40, 80} {
 		m.width = width
-		if header := m.renderHeader(width); !strings.Contains(header, "yolo") || lipgloss.Width(header) > width {
-			t.Fatalf("header at width %d: %q", width, header)
+		header, status := m.renderHeader(width), m.renderStatus(width, "Ctrl+C Quit")
+		if !strings.Contains(status, "yolo") || lipgloss.Width(status) > width || lipgloss.Width(header) > width {
+			t.Fatalf("width %d: header %q status %q", width, header, status)
 		}
 	}
 	m.Update(entryMsg{Role: RoleUser, Text: "Run checks"})
@@ -41,31 +44,37 @@ func TestHeaderMarksAndRoles(t *testing.T) {
 	m.Update(entryMsg{Role: RoleError, Text: "Target unavailable"})
 	m.Update(entryMsg{Role: RoleDiff, Title: "Current state", Text: "@@ -1 +1 @@\n-old\n+new"})
 
-	full := m.View().Content
-	for _, want := range []string{"You", "Orchestrator", "Subagent", "Error", "Diff", "+new", "-old"} {
+	full := ansi.Strip(m.View().Content)
+	for _, want := range []string{"You", "Claude · sonnet", "Subagent", "Error", "Diff", "+new", "-old"} {
 		if !strings.Contains(full, want) {
 			t.Fatalf("missing %q in rendered entries:\n%s", want, full)
 		}
 	}
 }
 
-func TestHeaderBranchDisplayAndClipping(t *testing.T) {
-	m := &model{width: 80, height: 24}
-	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Branch: "feat/ux", Mode: "ask"})
-	wide := ansi.Strip(m.renderHeader(80))
-	if !strings.Contains(wide, "relay (feat/ux)") {
-		t.Fatalf("wide header missing branch: %q", wide)
+func TestHeaderShowsOnlyBrandTargetEffortAndState(t *testing.T) {
+	m := figuresModel(Status{Target: "claude/sonnet", Effort: "high", Repo: "workspace", Branch: "feat/ux", Mode: "yolo", PendingMode: "ask", Context: "ctx 42%", Quota: "wk 60% left", QuotaShort: "wk 60% left"})
+	header := m.renderHeader(80)
+	plain := ansi.Strip(header)
+	if !strings.HasPrefix(plain, "  ⇄ Relay   claude/sonnet · high ") || !strings.HasSuffix(plain, " ● ready  ") || lipgloss.Width(header) != 80 {
+		t.Fatalf("header = %q", plain)
 	}
-	for _, width := range []int{8, 16, 24, 40, 56, 80} {
-		header := m.renderHeader(width)
-		if lipgloss.Width(header) > width {
-			t.Fatalf("header at width %d overflows: %q", width, ansi.Strip(header))
+	for _, hidden := range []string{"yolo", "ask", "workspace", "feat/ux", "ctx", "wk", "("} {
+		if strings.Contains(plain, hidden) {
+			t.Fatalf("header shows %q: %q", hidden, plain)
 		}
 	}
-	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Branch: "", Mode: "ask"})
-	noBranch := ansi.Strip(m.renderHeader(80))
-	if !strings.Contains(noBranch, "relay") || strings.Contains(noBranch, "()") {
-		t.Fatalf("header without branch wrong: %q", noBranch)
+	if !strings.Contains(header, styleDim.Render(" · high")) {
+		t.Fatalf("effort is not gray: %q", header)
+	}
+	for width := 8; width <= 120; width++ {
+		if header := m.renderHeader(width); lipgloss.Width(header) > width {
+			t.Fatalf("header at width %d = %q", width, ansi.Strip(header))
+		}
+	}
+	m = figuresModel(Status{Effort: "high"})
+	if header := ansi.Strip(m.renderHeader(80)); strings.Contains(header, "high") {
+		t.Fatalf("effort without a target = %q", header)
 	}
 }
 
@@ -78,18 +87,20 @@ func TestPendingModeDisplayAndShiftTabCycle(t *testing.T) {
 		onCycleMode: func() { called++ },
 	}
 	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "ask", PendingMode: "auto"})
-	wide := ansi.Strip(m.renderHeader(80))
+	wide := ansi.Strip(m.renderStatus(80, ""))
 	if !strings.Contains(wide, "ask → auto") {
-		t.Fatalf("header missing pending mode: %q", wide)
+		t.Fatalf("status missing pending mode: %q", wide)
 	}
 	for _, width := range []int{8, 16, 24, 40, 80} {
-		if header := m.renderHeader(width); lipgloss.Width(header) > width {
-			t.Fatalf("header at width %d overflows: %q", width, ansi.Strip(header))
+		status := m.renderStatus(width, "Esc Cancel turn · Ctrl+C Quit")
+		compact := strings.ReplaceAll(ansi.Strip(status), " ", "")
+		if lipgloss.Width(status) > width || !strings.Contains(compact, "ask→auto") {
+			t.Fatalf("status at width %d = %q", width, ansi.Strip(status))
 		}
 	}
 	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "auto", PendingMode: "auto"})
-	if header := ansi.Strip(m.renderHeader(80)); strings.Contains(header, "→") {
-		t.Fatalf("matching pending mode should not render arrow: %q", header)
+	if status := ansi.Strip(m.renderStatus(80, "")); strings.Contains(status, "→") {
+		t.Fatalf("matching pending mode should not render arrow: %q", status)
 	}
 
 	shiftTab := tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
@@ -183,6 +194,31 @@ func TestEmptyViewActsAsLoaderUntilSetupFinishes(t *testing.T) {
 	}
 }
 
+var limeRun = regexp.MustCompile(`\x1b\[[0-9;]*38;2;184;255;71[0-9;]*m([^\x1b]*)`)
+
+func limeTexts(content string) []string {
+	var texts []string
+	for _, match := range limeRun.FindAllStringSubmatch(content, -1) {
+		texts = append(texts, match[1])
+	}
+	slices.Sort(texts)
+	return slices.Compact(texts)
+}
+
+func TestIdleScreenKeepsLimeToBrandUserAndPrompt(t *testing.T) {
+	m := figuresModel(Status{Target: "claude/sonnet", Repo: "relay", Mode: "ask"})
+	m.Update(entryMsg{Role: RoleUser, Text: "Run checks"})
+	view := m.View().Content
+	if got, want := limeTexts(view), []string{"You", "› ", "⇄ Relay", "▎"}; !slices.Equal(got, want) {
+		t.Fatalf("lime text = %q, want %q", got, want)
+	}
+	for _, want := range []string{styleMuted.Render("● ready"), styleBorderIdle.Render("╭" + strings.Repeat("─", 118) + "╮")} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in idle screen:\n%q", want, view)
+		}
+	}
+}
+
 func figuresModel(status Status) *model {
 	m := &model{width: 120, height: 24}
 	m.Update(statusMsg(status))
@@ -190,115 +226,87 @@ func figuresModel(status Status) *model {
 	return m
 }
 
-func TestHeaderFiguresOutrankBranchAndRepo(t *testing.T) {
-	m := figuresModel(Status{Target: "claude/claude-sonnet-5-6", Repo: "relay", Branch: "feat/usage-visibility", Mode: "ask", Context: "ctx 42%", Quota: "5h 61% wk 87% left", QuotaShort: "5h 61% left"})
+func TestStatusLineDropsHintsThenBranchThenRepoThenFigures(t *testing.T) {
+	m := figuresModel(Status{Repo: "relay", Branch: "dev", Mode: "ask", Context: "ctx 42%", Quota: "wk 60% left", QuotaShort: "wk 60% left"})
 	for width, want := range map[int]string{
-		80:  "claude/claude-sonnet-5-6 · ctx 42% · 5h 61% wk 87% left",
-		100: "claude/claude-sonnet-5-6 · relay · ctx 42% · 5h 61% wk 87% left",
-		120: "claude/claude-sonnet-5-6 · relay (feat/usage-visibility) · ctx 42% · 5h 61% wk 87% left",
+		60: "  ask · relay (dev) · ctx 42% · wk 60% left    Ctrl+C Quit  ",
+		56: "  ask · relay (dev) · ctx 42% · wk 60% left",
+		43: "  ask · relay (dev) · ctx 42% · wk 60% left",
+		42: "  ask · relay · ctx 42% · wk 60% left",
+		36: "  ask · ctx 42% · wk 60% left",
+		28: "  ask · ctx 42%",
+		14: "  ask",
 	} {
-		header := ansi.Strip(m.renderHeader(width))
-		if !strings.Contains(header, "   "+want+" ") || !strings.Contains(header, "ask  ● Ready") || lipgloss.Width(header) != width {
-			t.Fatalf("header at width %d = %q", width, header)
+		if status := ansi.Strip(m.renderStatus(width, "Ctrl+C Quit")); status != want {
+			t.Fatalf("status at width %d = %q, want %q", width, status, want)
 		}
 	}
 }
 
-func TestHeaderFallsBackToTheShortQuota(t *testing.T) {
-	m := figuresModel(Status{Target: "claude/claude-sonnet-5-6", Repo: "relay", Branch: "feat/usage-visibility", Mode: "ask", Context: "ctx 42%", Quota: "5h 100% wk 87% left", QuotaShort: "wk 87% left"})
-	for width, want := range map[int]string{
-		80:  "claude/claude-sonnet-5-6 · ctx 42% · wk 87% left",
-		100: "claude/claude-sonnet-5-6 · relay · ctx 42% · 5h 100% wk 87% left",
-		120: "claude/claude-sonnet-5-6 · relay (feat/usage-visibility) · ctx 42% · 5h 100% wk 87% left",
-	} {
-		header := ansi.Strip(m.renderHeader(width))
-		if !strings.Contains(header, "   "+want+" ") || lipgloss.Width(header) != width {
-			t.Fatalf("header at width %d = %q", width, header)
+func TestStatusLineFitsEveryWidth(t *testing.T) {
+	for _, pending := range []string{"", "yolo"} {
+		m := figuresModel(Status{Repo: "relay", Branch: "feat/usage-visibility", Mode: "auto", PendingMode: pending, Context: "ctx 42%", Quota: "5h 61% wk 87% left", QuotaShort: "5h 61% left"})
+		for _, hints := range []string{"", "F2 Model · Ctrl+C Quit", "↑ Scrolled · Esc Cancel turn · Ctrl+C Quit", "Press Ctrl+C again to quit"} {
+			for width := 8; width <= 120; width++ {
+				status := m.renderStatus(width, hints)
+				plain := ansi.Strip(status)
+				if lipgloss.Width(status) > width || !strings.Contains(plain, "auto") {
+					t.Fatalf("status at width %d (%q) = %q", width, hints, plain)
+				}
+				if width >= 11 && pending != "" && !strings.Contains(plain, "yolo") {
+					t.Fatalf("pending mode dropped at width %d: %q", width, plain)
+				}
+				if width >= 13 && !strings.HasPrefix(plain, "  auto") {
+					t.Fatalf("status not at column 2 at width %d: %q", width, plain)
+				}
+			}
 		}
 	}
 }
 
-func TestHeaderShowsQuotaWithoutContext(t *testing.T) {
-	m := figuresModel(Status{Target: "claude/claude-sonnet-5-6", Mode: "ask", Quota: "5h 61% wk 87% left", QuotaShort: "5h 61% left"})
-	for width, want := range map[int]string{63: "5h 61% left", 70: "5h 61% wk 87% left"} {
-		header := ansi.Strip(m.renderHeader(width))
-		if !strings.Contains(header, "claude/claude-sonnet-5-6 · "+want+" ") || lipgloss.Width(header) != width {
-			t.Fatalf("header at width %d = %q", width, header)
+func TestStatusLineKeepsPriorityNotices(t *testing.T) {
+	m := figuresModel(Status{Repo: "relay", Branch: "dev", Mode: "ask", Context: "ctx 42%", Quota: "wk 60% left", QuotaShort: "wk 60% left"})
+	for _, notice := range []string{"Press Ctrl+C again to quit", "↑ Scrolled", "Esc Cancel turn"} {
+		status := ansi.Strip(m.renderStatus(36, "F3 Jobs · "+notice+" · Ctrl+C Quit"))
+		if !strings.Contains(status, notice) || strings.Contains(status, "F3 Jobs") || strings.Contains(status, "Ctrl+C Quit") {
+			t.Fatalf("status = %q", status)
 		}
+	}
+	m.quitArmed = true
+	m.width = 40
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Press Ctrl+C again to quit") {
+		t.Fatalf("view = %q", view)
 	}
 }
 
-func TestHeaderFiguresFitIndependently(t *testing.T) {
+func TestStatusLineFiguresFallBackAndHighlight(t *testing.T) {
+	status := Status{Mode: "ask", Context: "ctx 42%", Quota: "5h 61% wk 8% left", QuotaShort: "wk 8% left"}
 	for _, test := range []struct {
 		width            int
 		contextHigh, low bool
 		shown, hidden    string
 	}{
-		{width: 59, shown: "ctx 42%", hidden: "wk"},
-		{width: 59, low: true, shown: "ctx 42%", hidden: "wk"},
-		{width: 66, shown: "ctx 42%", hidden: "wk"},
-		{width: 66, low: true, shown: "wk 8% left", hidden: "ctx"},
-		{width: 66, contextHigh: true, low: true, shown: "ctx 42%", hidden: "wk"},
-		{width: 70, low: true, shown: "5h 61% wk 8% left", hidden: "ctx"},
-		{width: 72, low: true, shown: "ctx 42% · wk 8% left", hidden: "5h"},
+		{width: 24, shown: "ctx 42%", hidden: "wk"},
+		{width: 24, low: true, shown: "wk 8% left", hidden: "ctx"},
+		{width: 24, contextHigh: true, low: true, shown: "ctx 42%", hidden: "wk"},
+		{width: 26, low: true, shown: "5h 61% wk 8% left", hidden: "ctx"},
+		{width: 31, shown: "ctx 42% · wk 8% left", hidden: "5h"},
+		{width: 60, shown: "ctx 42% · 5h 61% wk 8% left", hidden: "…"},
 	} {
-		m := figuresModel(Status{Target: "claude/claude-sonnet-5-6", Mode: "ask", Context: "ctx 42%", Quota: "5h 61% wk 8% left", QuotaShort: "wk 8% left", ContextHigh: test.contextHigh, QuotaLow: test.low})
-		header := ansi.Strip(m.renderHeader(test.width))
-		if !strings.Contains(header, test.shown) || strings.Contains(header, test.hidden) || lipgloss.Width(header) > test.width {
-			t.Fatalf("%+v: header = %q", test, header)
+		status.ContextHigh, status.QuotaLow = test.contextHigh, test.low
+		line := ansi.Strip(figuresModel(status).renderStatus(test.width, ""))
+		if !strings.Contains(line, test.shown) || strings.Contains(line, test.hidden) {
+			t.Fatalf("%+v: status = %q", test, line)
 		}
 	}
-}
-
-func TestHeaderWithoutRoomForFiguresIsUnchanged(t *testing.T) {
-	status := Status{Target: "claude/claude-sonnet-5-6", Repo: "relay", Branch: "feat/usage-visibility", Mode: "ask"}
-	plain := figuresModel(status)
-	status.Context, status.Quota, status.QuotaShort = "ctx 42%", "5h 61% wk 87% left", "5h 61% left"
-	m := figuresModel(status)
-	for width := 8; width <= 120; width++ {
-		header := m.renderHeader(width)
-		text := ansi.Strip(header)
-		if !strings.Contains(text, "ctx") && !strings.Contains(text, "left") && header != plain.renderHeader(width) {
-			t.Fatalf("header at width %d = %q", width, text)
-		}
+	status.ContextHigh, status.QuotaLow = true, false
+	line := figuresModel(status).renderStatus(100, "")
+	if !strings.Contains(line, styleAmberBold.Render("ctx 42%")) || !strings.Contains(line, styleDim.Render("5h 61% wk 8% left")) {
+		t.Fatalf("context highlight = %q", line)
 	}
-}
-
-func TestHeaderHighlightsFiguresPastTheLimits(t *testing.T) {
-	status := Status{Target: "claude/claude-sonnet-5-6", Context: "ctx 85%", Quota: "wk 60% left", QuotaShort: "wk 60% left", ContextHigh: true}
-	header := figuresModel(status).renderHeader(100)
-	if !strings.Contains(header, styleAmberBold.Render("ctx 85%")) || !strings.Contains(header, styleDim.Render("wk 60% left")) {
-		t.Fatalf("context highlight = %q", header)
-	}
-	status = Status{Target: "claude/claude-sonnet-5-6", Context: "ctx 42%", Quota: "wk 8% left", QuotaShort: "wk 8% left", QuotaLow: true}
-	header = figuresModel(status).renderHeader(100)
-	if !strings.Contains(header, styleDim.Render("ctx 42%")) || !strings.Contains(header, styleAmberBold.Render("wk 8% left")) {
-		t.Fatalf("quota highlight = %q", header)
-	}
-}
-
-func TestHeaderShowsEffortNextToTheTarget(t *testing.T) {
-	m := figuresModel(Status{Target: "codex/gpt", Effort: "high", Repo: "relay", Mode: "ask", Context: "ctx 42%"})
-	if header := ansi.Strip(m.renderHeader(80)); !strings.Contains(header, "   codex/gpt (high) · relay · ctx 42% ") {
-		t.Fatalf("header = %q", header)
-	}
-	m = figuresModel(Status{Effort: "high", Repo: "relay", Mode: "ask"})
-	if header := ansi.Strip(m.renderHeader(80)); strings.Contains(header, "high") {
-		t.Fatalf("effort without a target = %q", header)
-	}
-}
-
-func TestHeaderWithEffortClipsOnNarrowWidths(t *testing.T) {
-	m := figuresModel(Status{Target: "claude/claude-sonnet-5-6", Effort: "xhigh", Repo: "relay", Branch: "feat/effort", Mode: "ask", Context: "ctx 42%", Quota: "5h 61% wk 87% left", QuotaShort: "5h 61% left"})
-	for width := 8; width <= 120; width++ {
-		if header := m.renderHeader(width); lipgloss.Width(header) > width {
-			t.Fatalf("header at width %d = %q", width, ansi.Strip(header))
-		}
-	}
-	if header := ansi.Strip(m.renderHeader(40)); !strings.Contains(header, "claude/claude") || strings.Contains(header, "relay") {
-		t.Fatalf("narrow header = %q", header)
-	}
-	if header := ansi.Strip(m.renderHeader(80)); !strings.Contains(header, "(xhigh) · relay · ctx 42%") || strings.Contains(header, "feat/effort") {
-		t.Fatalf("figures should outrank repo and branch = %q", header)
+	status.ContextHigh, status.QuotaLow = false, true
+	line = figuresModel(status).renderStatus(100, "")
+	if !strings.Contains(line, styleDim.Render("ctx 42%")) || !strings.Contains(line, styleAmberBold.Render("5h 61% wk 8% left")) {
+		t.Fatalf("quota highlight = %q", line)
 	}
 }

@@ -5,6 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func (m *model) View() tea.View {
@@ -77,7 +78,7 @@ func (m *model) View() tea.View {
 
 	panelTop := len(screen)
 	screen = append(screen, panel...)
-	screen = append(screen, styleDim.Render(clip(" "+hints, width)))
+	screen = append(screen, m.renderStatus(width, hints))
 
 	view := fullScreen(screen, height)
 	if cursorRow >= 0 && panelTop+cursorRow < height {
@@ -100,67 +101,152 @@ func (m *model) renderHeader(width int) string {
 	if width < 56 {
 		mark = "⇄ R"
 	}
-	left := " " + styleBrand.Render(mark)
-	leftWidth := 1 + cells(mark)
+	left := "  " + styleBrand.Render(mark)
+	leftWidth := 2 + cells(mark)
 
 	badgeText, badgeStyled := m.statusBadge()
-	badgeWidth := cells(badgeText) + 1
-	right := badgeStyled + " "
-	modePlain := m.status.Mode
-	if m.status.Mode != "" {
-		modeStyled := modeStyle(m.status.Mode).Render(m.status.Mode)
-		if m.status.PendingMode != "" && m.status.PendingMode != m.status.Mode {
-			modePlain += " → " + m.status.PendingMode
-			modeStyled += styleDim.Render(" → ") + styleAmberBold.Render(m.status.PendingMode)
+	spare := width - leftWidth - 1 - cells(badgeText)
+	if spare < 0 {
+		margin := max(0, min(2, width-cells(badgeText)))
+		if cells(badgeText) > width-margin {
+			badgeStyled = styleMuted.Render(clip(badgeText, width-margin))
 		}
-		right = modeStyled + "  " + right
-		badgeWidth += cells(modePlain) + 2
+		return strings.Repeat(" ", margin) + badgeStyled
 	}
-
-	avail := width - leftWidth - badgeWidth
-	if avail < 1 {
-		return clip(" "+strings.TrimLeft(modePlain+" "+mark, " "), width)
-	}
+	pad := min(2, spare)
+	avail := width - leftWidth - cells(badgeText) - pad
 
 	meta := ""
 	metaWidth := 0
-	repoLabel := m.status.Repo
-	if repoLabel != "" && m.status.Branch != "" {
-		repoLabel += " (" + m.status.Branch + ")"
+	if target := m.status.Target; target != "" && avail >= 6 {
+		effort := ""
+		if m.status.Effort != "" {
+			effort = " · " + m.status.Effort
+		}
+		if cells(target)+cells(effort) > avail-4 {
+			target, effort = clip(target, avail-4), ""
+		}
+		meta = "   " + stylePrimary.Render(target) + styleDim.Render(effort)
+		metaWidth = 3 + cells(target) + cells(effort)
+	}
+
+	gap := width - leftWidth - metaWidth - cells(badgeText) - pad
+	return left + meta + strings.Repeat(" ", gap) + badgeStyled + strings.Repeat(" ", pad)
+}
+
+const hintSeparator = " · "
+
+func (m *model) renderStatus(width int, hints string) string {
+	var notices, regular []string
+	for hint := range strings.SplitSeq(hints, hintSeparator) {
+		switch hint {
+		case "":
+		case "Press Ctrl+C again to quit", "↑ Scrolled", "Esc Cancel turn":
+			notices = append(notices, hint)
+		default:
+			regular = append(regular, hint)
+		}
+	}
+
+	mode, modeStyled := m.modeLabel(width)
+	margin := max(0, min(2, width-cells(mode)))
+	left := strings.Repeat(" ", margin) + modeStyled
+	leftWidth := margin + cells(mode)
+
+	notice := strings.Join(notices, hintSeparator)
+	reserved := 0
+	if notice != "" {
+		notice = clip(notice, max(0, width-leftWidth-2))
+		if notice != "" {
+			reserved = 2 + cells(notice)
+		}
+	}
+
+	add := func(plain, styled string) {
+		if mode != "" || leftWidth > margin {
+			left += styleDim.Render(hintSeparator)
+			leftWidth += cells(hintSeparator)
+		}
+		left += styled
+		leftWidth += cells(plain)
+	}
+
+	figures, figuresWidth := m.figures(width - leftWidth - reserved)
+	wanted := 0
+	for _, text := range []string{m.status.Context, m.status.Quota} {
+		if text != "" {
+			wanted++
+		}
+	}
+	complete := strings.Count(ansi.Strip(figures), hintSeparator) == wanted
+
+	full := m.status.Repo
+	if full != "" && m.status.Branch != "" {
+		full += " (" + m.status.Branch + ")"
 	} else if m.status.Branch != "" {
-		repoLabel = m.status.Branch
+		full = m.status.Branch
 	}
-	target := m.status.Target
-	if target != "" && m.status.Effort != "" {
-		target += " (" + m.status.Effort + ")"
+	if complete && full != "" {
+		room := width - leftWidth - reserved - figuresWidth - cells(hintSeparator)
+		switch {
+		case cells(full) <= room:
+			add(full, styleDim.Render(full))
+		case m.status.Repo != "" && cells(m.status.Repo) <= room:
+			add(m.status.Repo, styleDim.Render(m.status.Repo))
+			complete = false
+		default:
+			complete = false
+		}
 	}
-	figures, figuresWidth := "", 0
-	if target != "" {
-		figures, figuresWidth = m.figures(avail - 4 - cells(target))
-	}
-	room := avail - figuresWidth
-	switch {
-	case target != "" && repoLabel != "" && room >= cells(target)+cells(repoLabel)+7:
-		meta = "   " + stylePrimary.Render(target) + styleDim.Render(" · "+repoLabel)
-		metaWidth = 3 + cells(target) + 3 + cells(repoLabel)
-	case target != "" && m.status.Repo != "" && room >= cells(target)+cells(m.status.Repo)+7:
-		meta = "   " + stylePrimary.Render(target) + styleDim.Render(" · "+m.status.Repo)
-		metaWidth = 3 + cells(target) + 3 + cells(m.status.Repo)
-	case target != "" && avail >= 6:
-		clipped := clip(target, avail-4)
-		meta = "   " + stylePrimary.Render(clipped)
-		metaWidth = 3 + cells(clipped)
-	case repoLabel != "" && avail >= 6:
-		repo := clip(repoLabel, avail-4)
-		meta = "   " + styleDim.Render(repo)
-		metaWidth = 3 + cells(repo)
+	if figures != "" {
+		if leftWidth == margin {
+			figures = strings.TrimPrefix(figures, styleDim.Render(hintSeparator))
+			figuresWidth -= cells(hintSeparator)
+		}
+		left += figures
+		leftWidth += figuresWidth
 	}
 
-	meta += figures
-	metaWidth += figuresWidth
+	right := notice
+	if complete && notice == strings.Join(notices, hintSeparator) {
+		for _, hint := range regular {
+			next := hint
+			if right != "" {
+				next = right + hintSeparator + hint
+			}
+			if leftWidth+cells(next)+4 > width {
+				break
+			}
+			right = next
+		}
+	}
+	if right == "" {
+		return left
+	}
+	pad := max(0, min(2, width-leftWidth-2-cells(right)))
+	gap := width - leftWidth - cells(right) - pad
+	return left + strings.Repeat(" ", gap) + styleDim.Render(right) + strings.Repeat(" ", pad)
+}
 
-	gap := max(1, width-leftWidth-metaWidth-badgeWidth)
-	return left + meta + strings.Repeat(" ", gap) + right
+func (m *model) modeLabel(width int) (plain, styled string) {
+	mode, pending := m.status.Mode, m.status.PendingMode
+	if mode == "" {
+		return "", ""
+	}
+	if pending == "" || pending == mode {
+		plain = clip(mode, width)
+		return plain, modeStyle(mode).Render(plain)
+	}
+	arrow := " → "
+	if cells(mode+arrow+pending) > width {
+		arrow = "→"
+	}
+	plain = mode + arrow + pending
+	if cells(plain) > width {
+		plain = clip(plain, width)
+		return plain, styleAmberBold.Render(plain)
+	}
+	return plain, modeStyle(mode).Render(mode) + styleDim.Render(arrow) + styleAmberBold.Render(pending)
 }
 
 func (m *model) figures(budget int) (styled string, width int) {
@@ -211,20 +297,20 @@ func (m *model) statusBadge() (string, string) {
 	case m.kind() == Confirm:
 		return "▲ Confirmation", styleAmberBold.Render("▲ Confirmation")
 	case m.selecting():
-		return "● Select", styleBrand.Render("● Select")
+		return "● select", styleMuted.Render("● select")
 	case m.picking:
-		return "● Select model", styleBrand.Render("● Select model")
+		return "● select model", styleMuted.Render("● select model")
 	case m.pickingDefault:
-		return "● Default model", styleBrand.Render("● Default model")
+		return "● default model", styleMuted.Render("● default model")
 	case m.pickingSkill:
-		return "● Select skill", styleBrand.Render("● Select skill")
+		return "● select skill", styleMuted.Render("● select skill")
 	case m.question():
 		return "▲ Answer pending", styleAmberBold.Render("▲ Answer pending")
 	case m.chat() && m.status.State != "":
 		text := "● " + m.status.State
 		return text, styleAmberBold.Render(text)
 	case m.chat():
-		return "● Ready", styleBrand.Render("● Ready")
+		return "● ready", styleMuted.Render("● ready")
 	case m.stopping:
 		return "◌ Cancelling…", styleAmberBold.Render("◌ Cancelling…")
 	case m.work.Cancel != nil:

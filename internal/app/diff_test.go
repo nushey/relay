@@ -87,6 +87,35 @@ func TestBaseCommand(t *testing.T) {
 	}
 }
 
+func TestBranchRefreshedByDiffAndBase(t *testing.T) {
+	store := tempStore(t, true)
+	testkit.Git(t, "branch", "dev")
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	var output strings.Builder
+	var published []string
+	ui := captureUI(&output)
+	ui.Status = func(s tui.Status) { published = append(published, s.Branch) }
+	a.setUI(ui)
+	a.refreshBranch(t.Context())
+	for _, step := range []struct{ branch, command string }{
+		{"before-diff", "/diff"},
+		{"before-base", "/base"},
+		{"before-base-set", "/base dev"},
+		{"before-base-reset", "/base -"},
+	} {
+		testkit.Git(t, "checkout", "-b", step.branch)
+		published = nil
+		for range 2 {
+			if handled, err := a.command(t.Context(), step.command); !handled || err != nil {
+				t.Fatalf("%q = %v, %v", step.command, handled, err)
+			}
+		}
+		if !slices.Equal(published, []string{step.branch}) {
+			t.Fatalf("%q published %q, want one %q", step.command, published, step.branch)
+		}
+	}
+}
+
 func TestBaseAndDiffOutsideRepository(t *testing.T) {
 	store := tempStore(t, false)
 	a := fakeApp(t, store, session.History{}, nil, nil)

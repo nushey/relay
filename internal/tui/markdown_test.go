@@ -1,10 +1,15 @@
 package tui
 
 import (
+	"encoding/json"
+	"fmt"
+	"image/color"
 	"strings"
 	"testing"
 
+	"charm.land/glamour/v2/styles"
 	"charm.land/lipgloss/v2"
+	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -82,5 +87,72 @@ func TestLocalFileLinks(t *testing.T) {
 	out := strings.Join(cache.render("[`model.go`](model.go:12)", 70), "\n")
 	if !strings.Contains(out, ";file:///work/model.go\a") || strings.Contains(ansi.Strip(out), "/work") {
 		t.Fatalf("rendered link = %q", out)
+	}
+}
+
+func foreground(c color.Color) string {
+	r, g, b, _ := c.RGBA()
+	return fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)
+}
+
+func TestMarkdownStyleKeepsGlamourDefaults(t *testing.T) {
+	snapshot := func() string {
+		out, err := json.Marshal(styles.DarkStyleConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	before := snapshot()
+	style := markdownStyle()
+	markdownStyle()
+	if style.CodeBlock.Chroma == styles.DarkStyleConfig.CodeBlock.Chroma {
+		t.Fatal("chroma is shared with glamour's default style")
+	}
+	if after := snapshot(); after != before {
+		t.Fatalf("glamour default style mutated:\n%s\n%s", before, after)
+	}
+}
+
+func TestMarkdownHeadingsAreBrightBold(t *testing.T) {
+	cache := markdownCache{}
+	for level := 1; level <= 6; level++ {
+		out := strings.Join(cache.render(strings.Repeat("#", level)+" Title", 40), "\n")
+		if !strings.Contains(out, "\x1b["+foreground(colorBright)+";1m") {
+			t.Errorf("H%d is not bright bold: %q", level, out)
+		}
+		for _, banned := range []color.Color{colorLime, colorIce, colorViolet} {
+			if strings.Contains(out, foreground(banned)) {
+				t.Errorf("H%d uses %s: %q", level, foreground(banned), out)
+			}
+		}
+	}
+}
+
+func TestMarkdownCodeUsesDiffSyntaxColors(t *testing.T) {
+	lines := []string{
+		"// add sums",
+		"func add(a int) string {",
+		"\treturn fmt.Sprint(len(\"x\"), a+42)",
+		"}",
+	}
+	cache := markdownCache{}
+	out := strings.Join(cache.render("```go\n"+strings.Join(lines, "\n")+"\n```", 80), "\n")
+	seen := map[syntaxKind]bool{}
+	for _, spans := range highlightLines(lexers.Get("go"), lines) {
+		for _, span := range spans {
+			if strings.TrimSpace(span.text) == "" {
+				continue
+			}
+			seen[span.kind] = true
+			if want := "\x1b[" + foreground(syntaxColors[span.kind]) + "m" + span.text; !strings.Contains(out, want) {
+				t.Errorf("token %q kind %d lacks %q in %q", span.text, span.kind, want, out)
+			}
+		}
+	}
+	for _, kind := range []syntaxKind{syntaxPlain, syntaxKeyword, syntaxType, syntaxFunction, syntaxString, syntaxNumber, syntaxComment, syntaxOperator, syntaxPunctuation} {
+		if !seen[kind] {
+			t.Errorf("snippet does not exercise kind %d", kind)
+		}
 	}
 }

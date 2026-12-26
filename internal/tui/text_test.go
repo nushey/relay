@@ -2,7 +2,10 @@ package tui
 
 import (
 	"reflect"
+	"strings"
 	"testing"
+
+	"charm.land/lipgloss/v2"
 )
 
 func TestWordWrapping(t *testing.T) {
@@ -15,5 +18,16 @@ func TestWordWrapping(t *testing.T) {
 	wantBroken := []string{"abcd", "efgh", "ij"}
 	if !reflect.DeepEqual(broken, wantBroken) {
 		t.Fatalf("long token wrap = %q, want %q", broken, wantBroken)
+	}
+}
+
+func TestFrameBoxWideCharacters(t *testing.T) {
+	for _, glyph := range []string{"✅", "⚠️", "⚡", "한"} {
+		body := wrapWords(strings.Repeat(glyph+" ", 40), 36)
+		for _, line := range frameBox("Wide", body, 40, lipgloss.NewStyle(), lipgloss.NewStyle()) {
+			if got := lipgloss.Width(line); got != 40 {
+				t.Errorf("%q: width = %d, want 40: %q", glyph, got, line)
+			}
+		}
 	}
 }
