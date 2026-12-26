@@ -124,6 +124,7 @@ func (a *app) start(ctx context.Context, args []string) error {
 	a.openSession(ctx)
 	defer a.modes.close()
 	defer a.limits.start(ctx)()
+	defer a.watchBranch(ctx)()
 	if flush != nil {
 		flush()
 	}
