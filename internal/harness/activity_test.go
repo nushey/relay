@@ -29,6 +29,29 @@ func TestTracker(t *testing.T) {
 	}
 }
 
+func TestTrackerFinishWithLabel(t *testing.T) {
+	root := t.TempDir()
+	host := &recordingHost{}
+	tracker := NewTracker(Options{Secret: "hidden", GrantRoot: root, WorkDir: root, Host: host})
+	tracker.Start("a", "Web search", ActionWeb)
+	tracker.Start("b", "read", ActionRead, "a.go")
+	tracker.FinishWithLabel("a", "Web search:\n  hidden  docs")
+	tracker.FinishWithLabel("b", " \n ")
+	tracker.FinishWithLabel("a", "late")
+	if want := []string{"Web search", "read", ""}; !reflect.DeepEqual(host.progress, want) {
+		t.Errorf("progress = %q, want %q", host.progress, want)
+	}
+	want := []ActivityEvent{
+		{ID: "a", Label: "Web search", Action: ActionWeb},
+		{ID: "b", Label: "read", Action: ActionRead, Paths: []string{"a.go"}},
+		{ID: "a", Label: "Web search: [redacted] docs", Action: ActionWeb, Done: true},
+		{ID: "b", Label: "read", Action: ActionRead, Paths: []string{"a.go"}, Done: true},
+	}
+	if !reflect.DeepEqual(host.activities, want) {
+		t.Errorf("activities = %+v, want %+v", host.activities, want)
+	}
+}
+
 func TestTrackerKeepsOnlyProjectRelativePaths(t *testing.T) {
 	root := t.TempDir()
 	workDir := filepath.Join(root, "sub")

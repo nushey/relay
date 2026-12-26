@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestDraftAndPermissionRemainSeparate(t *testing.T) {
@@ -39,29 +41,52 @@ func TestDraftAndPermissionRemainSeparate(t *testing.T) {
 }
 
 func TestPermissionArrowScrolling(t *testing.T) {
-	m := &model{width: 50, height: 12, jobBarRow: -1}
 	var lines []string
-	for i := 1; i <= 25; i++ {
-		lines = append(lines, "detail-line-"+string(rune('A'+i-1)))
+	for i := 1; i <= 60; i++ {
+		lines = append(lines, fmt.Sprintf("detail-line-%02d", i))
 	}
-	m.addEntry(Entry{Role: RolePermission, Title: "Subagent", Action: "run a command", Text: strings.Join(lines, "\n")})
-	reply := make(chan string, 1)
-	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow?"}, reply})
-	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
-	if m.scroll != 1 {
-		t.Fatalf("up during permission did not scroll up: scroll=%d", m.scroll)
-	}
-	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
-	if m.scroll != 2 {
-		t.Fatalf("second up during permission did not scroll up: scroll=%d", m.scroll)
-	}
-	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	if m.scroll != 1 {
-		t.Fatalf("down during permission did not scroll down: scroll=%d", m.scroll)
-	}
-	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	if m.scroll != 0 {
-		t.Fatalf("second down during permission did not scroll back: scroll=%d", m.scroll)
+	detail := strings.Join(lines, "\n")
+	for _, height := range []int{8, 12, 24} {
+		m := &model{width: 50, height: height, jobBarRow: -1}
+		for range 30 {
+			m.addEntry(Entry{Role: RoleSystem, Text: "older"})
+		}
+		m.addEntry(Entry{Role: RolePermission, Title: "Subagent", Action: "run a command", Text: detail})
+		reply := make(chan string, 1)
+		m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow?", Title: "Subagent", Action: "run a command", Detail: detail}, reply})
+
+		view := ansi.Strip(m.View().Content)
+		shown := strings.Count(view, "detail-line-")
+		if want := fmt.Sprintf("↓ %d more lines", 60-shown); shown == 0 || !strings.Contains(view, want) {
+			t.Fatalf("height %d: missing %q:\n%s", height, want, view)
+		}
+		m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+		if m.consentScroll != 0 {
+			t.Fatalf("height %d: scrolled above the first line: %d", height, m.consentScroll)
+		}
+		for range 100 {
+			m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		}
+		view = ansi.Strip(m.View().Content)
+		if m.consentScroll != 60-shown || m.scroll != 0 || !strings.Contains(view, "detail-line-60") || strings.Contains(view, "more lines") {
+			t.Fatalf("height %d: consentScroll=%d scroll=%d:\n%s", height, m.consentScroll, m.scroll, view)
+		}
+		if rows := strings.Count(m.View().Content, "\n") + 1; rows > height {
+			t.Fatalf("height %d: view has %d rows", height, rows)
+		}
+		m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+		if m.scroll == 0 || m.consentScroll != 60-shown {
+			t.Fatalf("height %d: PgUp: scroll=%d consentScroll=%d", height, m.scroll, m.consentScroll)
+		}
+		m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if got := <-reply; got != "y" || m.consentScroll != 0 {
+			t.Fatalf("height %d: answer=%q consentScroll=%d", height, got, m.consentScroll)
+		}
+		transcript := ansi.Strip(strings.Join(m.rows(), "\n"))
+		if !strings.HasSuffix(transcript, "\n\n✓ Allowed once · detail-line-01") || strings.Contains(transcript, "detail-line-02") {
+			t.Fatalf("height %d: collapsed permission:\n%s", height, transcript)
+		}
 	}
 }
 

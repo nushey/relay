@@ -2,6 +2,7 @@ package tui
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -254,7 +255,7 @@ func TestDefaultModelPickerFlow(t *testing.T) {
 		t.Fatalf("expected DefaultTarget pre-selected at index 2 (after clear option), got pickingDefault=%v sel=%d", m.pickingDefault, m.selection)
 	}
 	view = ansi.Strip(m.View().Content)
-	for _, want := range []string{"Default model (3/4)", clearDefaultLabel, "codex/model-two", "default", "● Default model"} {
+	for _, want := range []string{"Default model (3/4)", clearDefaultLabel, "codex/model-two", "default", "● default model"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in default picker view:\n%s", want, view)
 		}
@@ -346,7 +347,7 @@ func TestSelectPromptFlow(t *testing.T) {
 		t.Fatalf("option label not sanitized: %q", m.questions[0].prompt.Options[1].Label)
 	}
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"● Select", "Resume session (2/3)", "codex/gpt", "claude/sonnet", "active", "agy/pro"} {
+	for _, want := range []string{"● select", "Resume session (2/3)", "codex/gpt", "claude/sonnet", "active", "agy/pro"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in select picker view:\n%s", want, view)
 		}
@@ -420,5 +421,33 @@ func TestSelectPromptFlow(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if got := <-sReply; got != "sess-2" {
 		t.Fatalf("queued Select reply = %q, want sess-2", got)
+	}
+}
+
+func TestPickersKeepLimeToTheSelectedRow(t *testing.T) {
+	for _, test := range []struct {
+		badge, title, row string
+		open              func(*model)
+	}{
+		{"● select", "Resume session (1/1)", "› first", func(m *model) {
+			m.Update(questionMsg{Prompt{Kind: Select, Text: "Resume session", Options: []SelectOption{{Label: "first"}}}, make(chan string, 1)})
+		}},
+		{"● select model", "Switch model (1/1)", "› codex/gpt", func(m *model) { m.picking = true }},
+		{"● default model", "Default model (1/1)", "› codex/gpt", func(m *model) { m.pickingDefault = true }},
+		{"● select skill", "Select skill (1/1)", "› deploy", func(m *model) { m.pickingSkill = true }},
+	} {
+		m := &model{config: testPickerConfig(), width: 80, height: 24, jobBarRow: -1}
+		m.Update(modelsMsg{"codex/gpt"})
+		m.Update(skillsMsg{{Name: "deploy"}})
+		test.open(m)
+		view := m.View().Content
+		if got, want := limeTexts(view), []string{test.row, "⇄ Relay"}; !slices.Equal(got, want) {
+			t.Fatalf("%s: lime text = %q, want %q", test.badge, got, want)
+		}
+		for _, want := range []string{styleMuted.Render(test.badge), styleBorderIdle.Render("╭─ ") + styleMuted.Render(test.title)} {
+			if !strings.Contains(view, want) {
+				t.Fatalf("missing %q in picker:\n%q", want, view)
+			}
+		}
 	}
 }

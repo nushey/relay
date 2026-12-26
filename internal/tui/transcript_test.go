@@ -26,20 +26,30 @@ func TestOutputIsSanitizedAndScrolls(t *testing.T) {
 
 func TestPermissionAndQuestionRendering(t *testing.T) {
 	m := &model{width: 80, height: 24}
-	m.addEntry(Entry{Role: RolePermission, Title: "Subagent · claude/sonnet", Action: "use bash", Text: `{"command":"go test ./...","cwd":"/repo"}`})
+	detail := `{"command":"go test ./...","cwd":"/repo"}`
+	m.addEntry(Entry{Role: RolePermission, Title: "Subagent · claude/sonnet", Action: "use bash", Text: detail})
 	reply := make(chan string, 1)
-	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow? [y once/s session/N] ", Session: true}, reply})
+	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow? [y once/s session/N] ", Session: true, Title: "Subagent · claude/sonnet", Action: "use bash", Detail: detail}, reply})
+	if rows := ansi.Strip(strings.Join(m.rows(), "\n")); rows != "" {
+		t.Fatalf("pending permission shown in transcript:\n%s", rows)
+	}
 	if len(m.entries) != 1 {
 		t.Fatalf("questionMsg duplicated prompt as system entry: %+v", m.entries)
 	}
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Permission · Subagent · claude/sonnet", "use bash", `"command": "go test ./..."`, "Allow? [y once/s session/N]", "[y] Allow once", "[s] Allow for this session", "[n] Deny"} {
+	for _, want := range []string{"Subagent · claude/sonnet wants to use bash", `"command": "go test ./..."`, "[y] Allow once", "[s] Allow for this session", "[n] Deny"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in permission view:\n%s", want, view)
 		}
 	}
+	if strings.Contains(view, "Allow? [") {
+		t.Fatalf("redundant prompt text:\n%s", view)
+	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	<-reply
+	if got, want := ansi.Strip(strings.Join(m.rows(), "\n")), "✕ Denied · "+detail; got != want {
+		t.Fatalf("answered permission = %q, want %q", got, want)
+	}
 
 	mLegacy := &model{width: 80, height: 24}
 	mLegacy.addEntry(Entry{Role: RolePermission, Title: "edit files", Text: "a.go"})
@@ -61,6 +71,13 @@ func TestPermissionAndQuestionRendering(t *testing.T) {
 		}
 	}
 
+	for _, number := range []string{"1. ", "2. "} {
+		rows := strings.Join(m2.rows(), "\n")
+		if !strings.Contains(rows, styleMuted.Render(number)) || strings.Contains(rows, styleBrand.Render(number)) {
+			t.Fatalf("choice number %q is not gray:\n%q", number, rows)
+		}
+	}
+
 	for _, width := range []int{24, 40, 80} {
 		m.width = width
 		for _, row := range m.rows() {
@@ -74,6 +91,37 @@ func TestPermissionAndQuestionRendering(t *testing.T) {
 				t.Fatalf("question row overflows width %d: %q", width, ansi.Strip(row))
 			}
 		}
+	}
+}
+
+func TestSpeakerNaming(t *testing.T) {
+	for _, tt := range []struct{ title, name, model string }{
+		{"claude/sonnet", "Claude", "sonnet"},
+		{"codex/gpt-5", "Codex", "gpt-5"},
+		{"agy/gemini-pro", "Antigravity", "gemini-pro"},
+		{"unknown/model-x", "Orchestrator", "model-x"},
+		{"", "Orchestrator", ""},
+	} {
+		m := &model{width: 80, height: 24}
+		m.addEntry(Entry{Role: RoleOrchestrator, Title: tt.title, Text: "reply"})
+		header := m.rows()[0]
+		want := "▎ " + tt.name
+		if tt.model != "" {
+			want += " · " + tt.model
+			if !strings.Contains(header, styleMuted.Render(tt.model)) {
+				t.Fatalf("%q: model is not gray: %q", tt.title, header)
+			}
+		}
+		if got := ansi.Strip(header); got != want {
+			t.Fatalf("%q: header = %q, want %q", tt.title, got, want)
+		}
+	}
+
+	m := &model{width: 80, height: 24}
+	m.addEntry(Entry{Role: RoleSubagent, Title: "[j1] codex/gpt-5", Text: "reply"})
+	header := m.rows()[0]
+	if got, want := ansi.Strip(header), "▎ Subagent · [j1] codex/gpt-5"; got != want || !strings.Contains(header, styleSubLabel.Render("Subagent")) {
+		t.Fatalf("subagent header = %q", header)
 	}
 }
 

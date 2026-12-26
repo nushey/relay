@@ -24,6 +24,7 @@ func describe(diff string, err error) string {
 }
 
 func (a *app) baseCommand(ctx context.Context, branch string) error {
+	a.syncBranch(ctx)
 	switch branch {
 	case "":
 		return a.showBase(ctx)
@@ -101,6 +102,7 @@ func baseProblem(err error) string {
 }
 
 func (a *app) diffCommand(ctx context.Context) error {
+	a.syncBranch(ctx)
 	override, err := a.store.BaseBranch()
 	if err != nil {
 		return err

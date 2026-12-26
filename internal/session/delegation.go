@@ -43,7 +43,11 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 	if r.Context != "" {
 		task += contextSeparator + r.Context
 	}
-	job := Job{ID: rand.Text(), Harness: name, Model: model, Effort: r.Effort, State: StateQueued, Task: task, TaskLength: len(r.Task), Access: r.Access}
+	id := rand.Text()
+	if c.NewID != nil {
+		id = c.NewID()
+	}
+	job := Job{ID: id, Harness: name, Model: model, Effort: r.Effort, State: StateQueued, Task: task, TaskLength: len(r.Task), Access: r.Access}
 	c.jobs[job.ID] = job
 	if len(c.queue) == 0 {
 		c.Batch, c.warnings, c.blocked = nil, nil, false

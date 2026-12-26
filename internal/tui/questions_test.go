@@ -71,6 +71,25 @@ func TestTypedPrompts(t *testing.T) {
 	}
 }
 
+func TestAnsweredPermissionBecomesOneLine(t *testing.T) {
+	for key, want := range map[rune]string{'y': "✓ Allowed once", 's': "✓ Allowed for session", 'n': "✕ Denied"} {
+		m := &model{width: 80, height: 24}
+		m.addEntry(Entry{Role: RolePermission, Title: "Claude", Action: "run a command", Text: "\ngo test ./...\ngo vet ./..."})
+		m.addEntry(Entry{Role: RoleActivity, Title: "Reading"})
+		reply := make(chan string, 1)
+		m.Update(questionMsg{Prompt{Kind: Permission, Session: true, Title: "Claude", Action: "run a command", Detail: "\ngo test ./...\ngo vet ./..."}, reply})
+		m.Update(tea.KeyPressMsg{Code: key, Text: string(key)})
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		<-reply
+		if len(m.entries) != 2 {
+			t.Fatalf("%c: entries = %+v", key, m.entries)
+		}
+		if got, want := ansi.Strip(m.rows()[0]), want+" · go test ./..."; got != want {
+			t.Fatalf("%c: line = %q, want %q", key, got, want)
+		}
+	}
+}
+
 func TestPromptClosesJobDetailView(t *testing.T) {
 	for _, kind := range []Kind{Permission, Question} {
 		m := &model{width: 80, height: 24, jobBarRow: -1}

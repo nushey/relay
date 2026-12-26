@@ -6,6 +6,7 @@
 - Use `sdd-implement` to execute an approved plan. Respect task order and the caller's commit policy.
 - Check Git status and preserve unrelated changes. Keep edits strictly scoped to the task.
 - Keep all user-facing text, docs, and commit messages in English. Keep `.spec/` out of Git.
+- Keep `README.md` concise and user-facing: lead with install, commands, shortcuts, and brief feature summaries; merge overlapping descriptions; omit internal layout rules and implementation details; and regenerate `docs/demos/*.gif` with `./scripts/demos.sh` when TUI flows change.
 - Follow Gitflow: branch work from `dev` as `feat/*`, `fix/*`, or `refactor/*` (or `hotfix/*`). Cut releases with `scripts/release.sh <patch|minor|major>`.
 
 ## Architecture

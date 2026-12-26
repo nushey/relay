@@ -26,6 +26,7 @@ type Coordinator struct {
 	Aliases            map[string][]string
 	Hooks              BatchHooks
 	Source             HistorySource
+	NewID              func() string
 	cursorKey          []byte
 	WorktreesSupported bool
 	models             map[string][]string

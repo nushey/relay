@@ -16,7 +16,7 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 
 	switch {
 	case m.permission():
-		return m.consentPanel(width, innerWidth, framed)
+		return m.consentPanel(width, height, innerWidth, framed)
 	case m.selecting():
 		return m.selectPanel(width, height, innerWidth, framed)
 	case m.picking:
@@ -30,7 +30,7 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 	}
 }
 
-func (m *model) consentPanel(width, innerWidth int, framed bool) ([]string, string, int, int) {
+func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]string, string, int, int) {
 	title := "Permission"
 	choices := [][2]string{{"y", "Allow once"}, {"n", "Deny"}}
 	if m.questions[0].prompt.Session {
@@ -46,7 +46,7 @@ func (m *model) consentPanel(width, innerWidth int, framed bool) ([]string, stri
 	for _, choice := range choices {
 		style := styleMuted
 		if m.consent == choice[0] {
-			style, plain = styleBrand, choice[1]
+			style, plain = styleAmberBold, choice[1]
 			if choice[0] == "n" {
 				style = styleErrorLabel
 			}
@@ -57,7 +57,10 @@ func (m *model) consentPanel(width, innerWidth int, framed bool) ([]string, stri
 	}
 	hints := strings.Join(keys, " · ") + " · Enter Confirm · Esc " + denied
 	prompt := m.questions[0].prompt
-	promptText := strings.TrimSpace(prompt.Text)
+	promptText := ""
+	if m.kind() == Confirm {
+		promptText = strings.TrimSpace(prompt.Text)
+	}
 	heading := prompt.heading()
 	if !framed {
 		label := title + " · " + plain
@@ -66,30 +69,68 @@ func (m *model) consentPanel(width, innerWidth int, framed bool) ([]string, stri
 		} else if promptText != "" {
 			label = strings.ReplaceAll(promptText, "\n", " ") + " · " + plain
 		}
-		return []string{styleAmberBold.Render(clip(label, width))}, hints, 0, -1
+		rows := []string{styleAmberBold.Render(clip(label, width))}
+		return append(rows, m.consentDetail(height, width, len(rows))...), hints, 0, -1
 	}
 	var rows []string
 	if heading != "" {
-		for _, line := range wrapWords(heading, innerWidth) {
+		wrapped := wrapWords(heading, innerWidth)
+		for _, line := range wrapped[:min(len(wrapped), 2)] {
 			rows = append(rows, styleBrightBold.Render(line))
 		}
 	}
-	if detail, _, _ := strings.Cut(strings.TrimSpace(prompt.Detail), "\n"); detail != "" {
-		rows = append(rows, styleMuted.Render(clip(detail, innerWidth)))
-	}
+	var footer []string
 	if promptText != "" {
 		for _, line := range wrapWords(promptText, innerWidth) {
-			rows = append(rows, styleBrightBold.Render(line))
+			footer = append(footer, styleBrightBold.Render(line))
 		}
 	}
 	pillRow := strings.Join(append(pills, state), "   ")
 	if lipgloss.Width(pillRow) > innerWidth {
-		rows = append(rows, pills...)
-		rows = append(rows, state)
+		footer = append(footer, pills...)
+		footer = append(footer, state)
 	} else {
-		rows = append(rows, pillRow)
+		footer = append(footer, pillRow)
 	}
-	return frameBox(title, rows, width, styleBorderAmber, styleAmberBold), hints, 0, -1
+	rows = append(rows, m.consentDetail(height, innerWidth, len(rows)+len(footer)+2)...)
+	return frameBox(title, append(rows, footer...), width, styleBorderAmber, styleAmberBold), hints, 0, -1
+}
+
+func (m *model) consentDetail(height, width, used int) []string {
+	detail := strings.TrimRight(m.questions[0].prompt.Detail, "\n ")
+	if detail == "" {
+		m.consentScroll = 0
+		return nil
+	}
+	lines := wrapWords(formatDetailText(detail), width)
+	header := 1
+	if height >= 6 {
+		header = 2
+	}
+	bar := min(1, len(m.jobs))
+	window := max(1, height-header-bar-1-used-height/4)
+	overflow := len(lines) > window
+	if overflow {
+		window = max(1, window-1)
+	}
+	m.consentScroll = max(0, min(m.consentScroll, len(lines)-window))
+	end := min(len(lines), m.consentScroll+window)
+	var rows []string
+	for _, line := range lines[m.consentScroll:end] {
+		rows = append(rows, styleBright.Render(line))
+	}
+	if overflow {
+		var parts []string
+		if below := len(lines) - end; below > 0 {
+			parts = append(parts, fmt.Sprintf("↓ %d more lines", below))
+		}
+		if m.consentScroll > 0 {
+			parts = append(parts, fmt.Sprintf("↑ %d above", m.consentScroll))
+		}
+		parts = append(parts, "↑/↓ scroll")
+		rows = append(rows, styleMuted.Render(clip(strings.Join(parts, " · "), width)))
+	}
+	return rows
 }
 
 func (m *model) composerPanel(width, height, innerWidth int, framed bool) ([]string, string, int, int) {
@@ -167,7 +208,7 @@ func (m *model) composerChrome(width int, framed bool) (title, hints string, bor
 			borderStyle = styleBorderAmber
 			promptStyle = styleAmberBold
 		} else {
-			borderStyle = styleBorderLime
+			borderStyle = styleBorderIdle
 			promptStyle = styleBrand
 		}
 	} else if len(m.questions) != 0 {

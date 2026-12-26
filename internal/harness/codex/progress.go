@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"cmp"
 	"encoding/json"
 	"strings"
 
@@ -22,9 +23,10 @@ type turnItem struct {
 			Move string `json:"move_path"`
 		} `json:"kind"`
 	} `json:"changes"`
-	Server string `json:"server"`
-	Tool   string `json:"tool"`
-	Query  string `json:"query"`
+	Server string          `json:"server"`
+	Tool   string          `json:"tool"`
+	Query  string          `json:"query"`
+	Action json.RawMessage `json:"action"`
 }
 
 func (i turnItem) command() string {
@@ -53,6 +55,31 @@ func (i turnItem) paths() []string {
 		}
 	}
 	return paths
+}
+
+func (i turnItem) webLabel() string {
+	var action struct {
+		Type    string   `json:"type"`
+		Query   string   `json:"query"`
+		Queries []string `json:"queries"`
+		URL     string   `json:"url"`
+		Pattern string   `json:"pattern"`
+	}
+	if json.Unmarshal(i.Action, &action) != nil {
+		action.Type = ""
+	}
+	switch {
+	case action.Type == "openPage" && action.URL != "":
+		return "Web fetch: " + action.URL
+	case action.Type == "findInPage" && action.Pattern != "" && action.URL != "":
+		return "Find in page: " + action.Pattern + " (" + action.URL + ")"
+	case action.Type == "findInPage" && action.Pattern+action.URL != "":
+		return "Find in page: " + action.Pattern + action.URL
+	}
+	if query := cmp.Or(i.Query, action.Query, strings.Join(action.Queries, ", ")); query != "" {
+		return "Web search: " + query
+	}
+	return ""
 }
 
 func (c *agent) trackUsage(params json.RawMessage) {
@@ -88,7 +115,11 @@ func (c *agent) track(message rpcMessage) {
 	}
 	item := event.Item
 	if message.Method == "item/completed" {
-		c.progress.Finish(item.ID)
+		label := ""
+		if item.Type == "webSearch" {
+			label = item.webLabel()
+		}
+		c.progress.FinishWithLabel(item.ID, label)
 		delete(c.edits, item.ID)
 		return
 	}
@@ -104,6 +135,6 @@ func (c *agent) track(message rpcMessage) {
 	case "mcpToolCall":
 		c.progress.Start(item.ID, "MCP: "+item.Server+"/"+item.Tool, harness.ActionTool)
 	case "webSearch":
-		c.progress.Start(item.ID, "Web search: "+item.Query, harness.ActionWeb)
+		c.progress.Start(item.ID, cmp.Or(item.webLabel(), "Web search"), harness.ActionWeb)
 	}
 }

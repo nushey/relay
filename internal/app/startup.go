@@ -44,6 +44,7 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 	defer release()
 	a := newApp(store, ask, ui)
 	a.usage = registry.UsageAll
+	configureDemo(a)
 	if !resuming {
 		a.loading = "Starting…"
 	}
@@ -124,6 +125,7 @@ func (a *app) start(ctx context.Context, args []string) error {
 	a.openSession(ctx)
 	defer a.modes.close()
 	defer a.limits.start(ctx)()
+	defer a.watchBranch(ctx)()
 	if flush != nil {
 		flush()
 	}
