@@ -67,3 +67,36 @@ func TestActivityEvidenceFromItems(t *testing.T) {
 		}
 	}
 }
+
+func TestWebActivityLabels(t *testing.T) {
+	for _, step := range []struct {
+		name, started, completed, first, last string
+	}{
+		{"search query", `"query":""`, `"query":"go 1.26","action":{"type":"search","query":"ignored"}`, "Web search", "Web search: go 1.26"},
+		{"action query", `"query":"","action":null`, `"query":"","action":{"type":"search","query":"go docs","queries":null}`, "Web search", "Web search: go docs"},
+		{"action queries", `"query":""`, `"action":{"type":"search","queries":["a","b"]}`, "Web search", "Web search: a, b"},
+		{"open page", `"query":""`, `"query":"https://go.dev","action":{"type":"openPage","url":"https://go.dev"}`, "Web search", "Web fetch: https://go.dev"},
+		{"find in page", `"query":""`, `"action":{"type":"findInPage","pattern":"iter","url":"https://go.dev"}`, "Web search", "Find in page: iter (https://go.dev)"},
+		{"find pattern", `"query":""`, `"action":{"type":"findInPage","pattern":"iter","url":null}`, "Web search", "Find in page: iter"},
+		{"find url", `"query":""`, `"action":{"type":"findInPage","url":"https://go.dev"}`, "Web search", "Find in page: https://go.dev"},
+		{"other", `"query":""`, `"query":"","action":{"type":"other"}`, "Web search", "Web search"},
+		{"keeps started detail", `"query":"early"`, `"query":""`, "Web search: early", "Web search: early"},
+		{"secret", `"query":""`, `"action":{"type":"openPage","url":"https://go.dev/?key=hidden"}`, "Web search", "Web fetch: https://go.dev/?key=[redacted]"},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			root := t.TempDir()
+			var got []harness.ActivityEvent
+			c := &agent{threadID: "t", progress: harness.NewTracker(harness.Options{Secret: "hidden", GrantRoot: root, WorkDir: root, Host: harnesstest.Host{OnActivity: func(e harness.ActivityEvent) { got = append(got, e) }}})}
+			for _, event := range []struct{ method, fields string }{{"item/started", step.started}, {"item/completed", step.completed}} {
+				c.track(rpcMessage{Method: event.method, Params: json.RawMessage(`{"threadId":"t","item":{"id":"x","type":"webSearch",` + event.fields + `}}`)})
+			}
+			want := []harness.ActivityEvent{
+				{ID: "x", Label: step.first, Action: harness.ActionWeb},
+				{ID: "x", Label: step.last, Action: harness.ActionWeb, Done: true},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("events = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
