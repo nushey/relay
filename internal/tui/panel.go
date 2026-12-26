@@ -16,7 +16,7 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 
 	switch {
 	case m.permission():
-		return m.consentPanel(width, innerWidth, framed)
+		return m.consentPanel(width, height, innerWidth, framed)
 	case m.selecting():
 		return m.selectPanel(width, height, innerWidth, framed)
 	case m.picking:
@@ -30,7 +30,7 @@ func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
 	}
 }
 
-func (m *model) consentPanel(width, innerWidth int, framed bool) ([]string, string, int, int) {
+func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]string, string, int, int) {
 	title := "Permission"
 	choices := [][2]string{{"y", "Allow once"}, {"n", "Deny"}}
 	if m.questions[0].prompt.Session {
@@ -74,8 +74,8 @@ func (m *model) consentPanel(width, innerWidth int, framed bool) ([]string, stri
 			rows = append(rows, styleBrightBold.Render(line))
 		}
 	}
-	if detail, _, _ := strings.Cut(strings.TrimSpace(prompt.Detail), "\n"); detail != "" {
-		rows = append(rows, styleMuted.Render(clip(detail, innerWidth)))
+	for _, line := range detailRows(prompt.Detail, innerWidth, max(2, height/2)) {
+		rows = append(rows, styleMuted.Render(line))
 	}
 	if promptText != "" {
 		for _, line := range wrapWords(promptText, innerWidth) {
@@ -90,6 +90,19 @@ func (m *model) consentPanel(width, innerWidth int, framed bool) ([]string, stri
 		rows = append(rows, pillRow)
 	}
 	return frameBox(title, rows, width, styleBorderAmber, styleAmberBold), hints, 0, -1
+}
+
+func detailRows(detail string, width, limit int) []string {
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		return nil
+	}
+	rows := wrapWords(formatDetailText(detail), width)
+	if len(rows) <= limit {
+		return rows
+	}
+	hidden := len(rows) - limit + 1
+	return append(rows[:limit-1:limit-1], clip(fmt.Sprintf("⋯ %d more lines, PgUp shows all", hidden), width))
 }
 
 func (m *model) composerPanel(width, height, innerWidth int, framed bool) ([]string, string, int, int) {

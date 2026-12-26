@@ -21,7 +21,7 @@ var (
 	colorBright   = lipgloss.Color("#F8FAFC")
 	colorPrimary  = lipgloss.Color("#E6ECF0")
 	colorMuted    = lipgloss.Color("#94A3B8")
-	colorDim      = lipgloss.Color("#64748B")
+	colorDim      = lipgloss.Color("#7C8CA2")
 	colorBorder   = lipgloss.Color("#2A3441")
 
 	colorDiffAddRow  = lipgloss.Color("#132A1F")
