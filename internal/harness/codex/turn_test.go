@@ -43,12 +43,12 @@ func TestCodexAppServer(t *testing.T) {
 		if err != nil || answer != "immediate" {
 			t.Fatalf("early answer = %q, %v", answer, err)
 		}
-		if !reflect.DeepEqual(progress, []string{"Command: go vet [redacted]", ""}) {
+		if !reflect.DeepEqual(progress, []string{"Running go vet [redacted]", ""}) {
 			t.Fatalf("progress = %q", progress)
 		}
 		wantAct := []harness.ActivityEvent{
-			{ID: "c1", Label: "Command: go vet [redacted]", Done: false},
-			{ID: "c1", Label: "Command: go vet [redacted]", Done: true},
+			{ID: "c1", Step: harness.Step{Kind: harness.StepRun, Detail: "go vet [redacted]"}, Done: false},
+			{ID: "c1", Step: harness.Step{Kind: harness.StepRun, Detail: "go vet [redacted]"}, Done: true},
 		}
 		if !reflect.DeepEqual(activities, wantAct) {
 			t.Fatalf("activities = %+v, want %+v", activities, wantAct)

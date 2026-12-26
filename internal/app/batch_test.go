@@ -20,7 +20,7 @@ func TestParallelReadFanOut(t *testing.T) {
 		if !options.ReadOnly {
 			return "", errors.New("worker is not read-only")
 		}
-		options.Host.Activity(harness.ActivityEvent{ID: "t", Label: "read " + task})
+		options.Host.Activity(harness.ActivityEvent{ID: "t", Step: harness.Step{Kind: harness.StepTool, Detail: "read " + task}})
 		options.Host.Progress("read " + task)
 		if err := a.save(); err != nil {
 			return "", err

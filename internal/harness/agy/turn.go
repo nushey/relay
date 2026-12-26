@@ -81,7 +81,6 @@ func (a *agent) update(data json.RawMessage) error {
 			Kind     string          `json:"sessionUpdate"`
 			Content  json.RawMessage `json:"content"`
 			CallID   string          `json:"toolCallId"`
-			Title    string          `json:"title"`
 			Status   string          `json:"status"`
 			Commands []struct {
 				Name        string `json:"name"`
@@ -114,10 +113,17 @@ func (a *agent) update(data json.RawMessage) error {
 		a.stateMu.Unlock()
 		a.commandsOnce.Do(func() { close(a.commandsReady) })
 	case "tool_call":
-		a.progress.Start(event.Update.CallID, event.Update.Title)
+		var call struct {
+			Update toolCall `json:"update"`
+		}
+		_ = json.Unmarshal(data, &call)
+		a.progress.Start(event.Update.CallID, call.Update.step())
 	case "tool_call_update":
-		if event.Update.Status == "completed" || event.Update.Status == "failed" {
-			a.progress.Finish(event.Update.CallID)
+		switch event.Update.Status {
+		case "completed":
+			a.progress.Finish(event.Update.CallID, harness.Outcome{})
+		case "failed":
+			a.progress.Finish(event.Update.CallID, harness.Outcome{Failure: "failed"})
 		}
 	case "agent_message_chunk":
 		var content struct {

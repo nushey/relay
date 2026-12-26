@@ -56,21 +56,44 @@ func (a *agent) reply(frame acpFrame, late bool) map[string]any {
 	return reply
 }
 
+type toolCall struct {
+	Kind      string                     `json:"kind"`
+	Name      string                     `json:"name"`
+	Title     string                     `json:"title"`
+	Input     map[string]json.RawMessage `json:"rawInput"`
+	Locations []struct {
+		Path string `json:"path"`
+	} `json:"locations"`
+}
+
+func (c toolCall) text(name string) (value string) {
+	_ = json.Unmarshal(c.Input[name], &value)
+	return value
+}
+
+func (c toolCall) step() harness.Step {
+	kinds := map[string]harness.StepKind{
+		"execute": harness.StepRun, "read": harness.StepRead, "edit": harness.StepEdit, "delete": harness.StepEdit,
+		"move": harness.StepEdit, "search": harness.StepSearch, "fetch": harness.StepWeb,
+	}
+	step := harness.Step{Kind: cmp.Or(kinds[c.Kind], harness.StepTool), Detail: cmp.Or(c.Title, c.Name)}
+	switch step.Kind {
+	case harness.StepRun:
+		step.Detail = cmp.Or(c.text("CommandLine"), step.Detail)
+	case harness.StepRead, harness.StepEdit:
+		for _, location := range c.Locations {
+			if path := localPath(location.Path); path != "" {
+				step.Files = append(step.Files, path)
+			}
+		}
+	}
+	return step
+}
+
 func toolRequest(data json.RawMessage, grantRoot string) harness.Permission {
-	var call struct {
-		Kind      string                     `json:"kind"`
-		Name      string                     `json:"name"`
-		Title     string                     `json:"title"`
-		Input     map[string]json.RawMessage `json:"rawInput"`
-		Locations []struct {
-			Path string `json:"path"`
-		} `json:"locations"`
-	}
+	var call toolCall
 	_ = json.Unmarshal(data, &call)
-	text := func(name string) (value string) {
-		_ = json.Unmarshal(call.Input[name], &value)
-		return value
-	}
+	text := call.text
 	switch call.Kind {
 	case "execute":
 		command := text("CommandLine")

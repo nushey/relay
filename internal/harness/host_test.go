@@ -38,8 +38,8 @@ func TestMissingHost(t *testing.T) {
 	}
 	Options{}.Notify("notice")
 	var progress Tracker
-	progress.Start("t1", "go test")
-	progress.Finish("t1")
+	progress.Start("t1", Step{Kind: StepRun, Detail: "go test"})
+	progress.Finish("t1", Outcome{})
 }
 
 func TestOptionsReachHost(t *testing.T) {

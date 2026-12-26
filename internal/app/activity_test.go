@@ -47,8 +47,8 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 	var published [][]tui.JobView
 	var a *app
 	a = fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
-		a.activity.report("", harness.ActivityEvent{ID: "o1", Label: "go test ./...", Done: false})
-		a.activity.report("", harness.ActivityEvent{ID: "o1", Label: "go test ./...", Done: true})
+		a.activity.report("", harness.ActivityEvent{ID: "o1", Step: harness.Step{Kind: harness.StepTool, Detail: "go test ./..."}, Done: false})
+		a.activity.report("", harness.ActivityEvent{ID: "o1", Step: harness.Step{Kind: harness.StepTool, Detail: "go test ./..."}, Done: true})
 		if strings.HasPrefix(input, "Relay delegation ") {
 			return "reported", nil
 		}
@@ -59,7 +59,7 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 	a.prompter.ask = func(tui.Prompt) string { return "n" }
 	a.setUI(tui.UI{
 		Activity: func(id, label string, done bool) {
-			activities = append(activities, harness.ActivityEvent{ID: id, Label: label, Done: done})
+			activities = append(activities, harness.ActivityEvent{ID: id, Step: harness.Step{Detail: label}, Done: done})
 		},
 		Jobs: func(jobs []tui.JobView) {
 			published = append(published, jobs)
@@ -67,8 +67,8 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 	})
 	a.subagent = func(_ context.Context, options harness.Options, _, _, _ string) (harness.Agent, error) {
 		return &harnesstest.Agent{NativeID: "w1", ModelName: "m", OnTurn: func(context.Context, string) (string, error) {
-			options.Host.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: false})
-			options.Host.Activity(harness.ActivityEvent{ID: "s1", Label: "read foo.go", Done: true})
+			options.Host.Activity(harness.ActivityEvent{ID: "s1", Step: harness.Step{Kind: harness.StepTool, Detail: "read foo.go"}, Done: false})
+			options.Host.Activity(harness.ActivityEvent{ID: "s1", Step: harness.Step{Kind: harness.StepTool, Detail: "read foo.go"}, Done: true})
 			options.Host.Approve(harness.Permission{Action: "run a command", Detail: "git push", Grant: "git push"})
 			return "done", nil
 		}}, nil
@@ -118,9 +118,9 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 func TestLiveActivityRepeatedIDAppendsNewJobRow(t *testing.T) {
 	a := newApp(nil, nil, tui.UI{})
 	report := func(ev harness.ActivityEvent) { a.activity.report("j1", ev) }
-	report(harness.ActivityEvent{ID: "t1", Label: "first call", Done: false})
-	report(harness.ActivityEvent{ID: "t1", Label: "first call", Done: true})
-	report(harness.ActivityEvent{ID: "t1", Label: "second call", Done: false})
+	report(harness.ActivityEvent{ID: "t1", Step: harness.Step{Kind: harness.StepTool, Detail: "first call"}, Done: false})
+	report(harness.ActivityEvent{ID: "t1", Step: harness.Step{Kind: harness.StepTool, Detail: "first call"}, Done: true})
+	report(harness.ActivityEvent{ID: "t1", Step: harness.Step{Kind: harness.StepTool, Detail: "second call"}, Done: false})
 	got := a.activity.jobActivity["j1"]
 	if len(got) != 2 {
 		t.Fatalf("expected 2 job activity rows, got %+v", got)

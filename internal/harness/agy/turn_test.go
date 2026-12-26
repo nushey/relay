@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -198,6 +199,32 @@ func TestContextUsageFromSessionUpdates(t *testing.T) {
 		}
 		if got := a.Context(); got != step.want {
 			t.Fatalf("context after %s = %+v, want %+v", step.params, got, step.want)
+		}
+	}
+}
+
+func TestToolCallsBecomeSteps(t *testing.T) {
+	var events []harness.ActivityEvent
+	options := harness.Options{Host: harnesstest.Host{OnActivity: func(e harness.ActivityEvent) { events = append(events, e) }}}
+	a := &agent{id: "s", progress: harness.NewTracker(options)}
+
+	for _, tc := range []struct {
+		call, status, failure string
+		want                  harness.Step
+	}{
+		{`"kind":"execute","title":"Run tests","rawInput":{"CommandLine":"go test"}`, "failed", "failed", harness.Step{Kind: harness.StepRun, Detail: "go test"}},
+		{`"kind":"edit","title":"Edit a.go","locations":[{"path":"a.go"}]`, "completed", "", harness.Step{Kind: harness.StepEdit, Detail: "a.go", Files: []string{"a.go"}}},
+		{`"kind":"search","title":"func main"`, "completed", "", harness.Step{Kind: harness.StepSearch, Detail: "func main"}},
+		{`"title":"publish"`, "completed", "", harness.Step{Kind: harness.StepTool, Detail: "publish"}},
+	} {
+		events = nil
+		for _, update := range []string{`"sessionUpdate":"tool_call",` + tc.call, `"sessionUpdate":"tool_call_update","status":"` + tc.status + `"`} {
+			if err := a.update(json.RawMessage(`{"sessionId":"s","update":{"toolCallId":"c",` + update + `}}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if want := []harness.ActivityEvent{{ID: "c", Step: tc.want}, {ID: "c", Step: tc.want, Failure: tc.failure, Done: true}}; !reflect.DeepEqual(events, want) {
+			t.Errorf("events for %s = %+v, want %+v", tc.call, events, want)
 		}
 	}
 }

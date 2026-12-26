@@ -328,6 +328,7 @@ func (f frame) track(progress *harness.Tracker) {
 		ToolUseID string          `json:"tool_use_id"`
 		Name      string          `json:"name"`
 		Input     json.RawMessage `json:"input"`
+		IsError   bool            `json:"is_error"`
 	}
 	if json.Unmarshal(f.Message.Content, &blocks) != nil {
 		return
@@ -335,26 +336,54 @@ func (f frame) track(progress *harness.Tracker) {
 	for _, block := range blocks {
 		switch block.Type {
 		case "tool_use":
-			progress.Start(block.ID, toolLabel(block.Name, block.Input))
+			progress.Start(block.ID, toolStep(block.Name, block.Input))
 		case "tool_result":
-			progress.Finish(block.ToolUseID)
+			outcome := harness.Outcome{}
+			if block.IsError {
+				outcome.Failure = "failed"
+			}
+			progress.Finish(block.ToolUseID, outcome)
 		}
 	}
 }
 
-func toolLabel(name string, input json.RawMessage) string {
+func toolStep(name string, input json.RawMessage) harness.Step {
 	var fields struct {
 		Command  string `json:"command"`
 		File     string `json:"file_path"`
 		Notebook string `json:"notebook_path"`
+		Path     string `json:"path"`
 		Pattern  string `json:"pattern"`
 		Query    string `json:"query"`
 		URL      string `json:"url"`
 		Task     string `json:"description"`
 	}
 	_ = json.Unmarshal(input, &fields)
-	if detail := cmp.Or(fields.Command, fields.File, fields.Notebook, fields.Pattern, fields.Query, fields.URL, fields.Task); detail != "" {
-		return name + ": " + detail
+	file := cmp.Or(fields.File, fields.Notebook)
+	switch name {
+	case "Bash", "PowerShell":
+		return harness.Step{Kind: harness.StepRun, Detail: fields.Command}
+	case "Read", "NotebookRead", "LS":
+		return fileStep(harness.StepRead, cmp.Or(file, fields.Path))
+	case "Edit", "MultiEdit", "Write", "NotebookEdit":
+		return fileStep(harness.StepEdit, file)
+	case "Grep", "Glob":
+		return harness.Step{Kind: harness.StepSearch, Detail: fields.Pattern}
+	case "WebSearch", "WebFetch":
+		return harness.Step{Kind: harness.StepWeb, Detail: cmp.Or(fields.Query, fields.URL)}
 	}
-	return name
+	if tool, ok := strings.CutPrefix(name, "mcp__"); ok {
+		return harness.Step{Kind: harness.StepMCP, Detail: strings.Replace(tool, "__", "/", 1)}
+	}
+	if detail := cmp.Or(fields.Task, fields.Command, file, fields.Pattern, fields.Query, fields.URL); detail != "" {
+		name += ": " + detail
+	}
+	return harness.Step{Kind: harness.StepTool, Detail: name}
+}
+
+func fileStep(kind harness.StepKind, path string) harness.Step {
+	if path == "" {
+		return harness.Step{Kind: kind}
+	}
+	return harness.Step{Kind: kind, Files: []string{path}}
 }

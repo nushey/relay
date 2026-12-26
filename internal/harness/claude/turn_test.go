@@ -3,6 +3,7 @@ package claude
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -239,5 +240,38 @@ func TestClaudeContextTimeoutKeepsEffortRejection(t *testing.T) {
 	defer agent.Close()
 	if _, err := agent.Turn(t.Context(), "work"); !errors.Is(err, harness.ErrEffortRejected) || agent.Effort() != "" {
 		t.Fatalf("Effort() = %q, turn error = %v", agent.Effort(), err)
+	}
+}
+
+func TestToolsBecomeSteps(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		want        harness.Step
+	}{
+		{"Bash", `{"command":"go test","description":"Run tests"}`, harness.Step{Kind: harness.StepRun, Detail: "go test"}},
+		{"Read", `{"file_path":"a.go"}`, harness.Step{Kind: harness.StepRead, Files: []string{"a.go"}}},
+		{"NotebookEdit", `{"notebook_path":"a.ipynb"}`, harness.Step{Kind: harness.StepEdit, Files: []string{"a.ipynb"}}},
+		{"Grep", `{"pattern":"func main","path":"cmd"}`, harness.Step{Kind: harness.StepSearch, Detail: "func main"}},
+		{"WebFetch", `{"url":"https://e.test","prompt":"x"}`, harness.Step{Kind: harness.StepWeb, Detail: "https://e.test"}},
+		{"mcp__relay__delegate", `{"task":"x"}`, harness.Step{Kind: harness.StepMCP, Detail: "relay/delegate"}},
+		{"Task", `{"description":"Review"}`, harness.Step{Kind: harness.StepTool, Detail: "Task: Review"}},
+		{"Edit", `{}`, harness.Step{Kind: harness.StepEdit}},
+	} {
+		if got := toolStep(tc.name, json.RawMessage(tc.input)); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestToolErrorsFailTheStep(t *testing.T) {
+	var events []harness.ActivityEvent
+	progress := harness.NewTracker(harness.Options{Host: harnesstest.Host{OnActivity: func(e harness.ActivityEvent) { events = append(events, e) }}})
+	for _, content := range []string{`[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"false"}}]`, `[{"type":"tool_result","tool_use_id":"t","is_error":true}]`} {
+		var f frame
+		f.Message.Content = json.RawMessage(content)
+		f.track(&progress)
+	}
+	if len(events) != 2 || events[1].Failure != "failed" || !events[1].Done {
+		t.Fatalf("events = %+v", events)
 	}
 }

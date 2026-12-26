@@ -105,8 +105,8 @@ func TestAgyACP(t *testing.T) {
 				t.Fatalf("progress = %q", progress)
 			}
 			wantAct := []harness.ActivityEvent{
-				{ID: "t1", Label: "go test [redacted]", Done: false},
-				{ID: "t1", Label: "go test [redacted]", Done: true},
+				{ID: "t1", Step: harness.Step{Kind: harness.StepTool, Detail: "go test [redacted]"}, Done: false},
+				{ID: "t1", Step: harness.Step{Kind: harness.StepTool, Detail: "go test [redacted]"}, Done: true},
 			}
 			if !reflect.DeepEqual(activities, wantAct) {
 				t.Fatalf("activities = %+v, want %+v", activities, wantAct)

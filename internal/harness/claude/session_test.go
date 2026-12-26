@@ -112,14 +112,14 @@ func TestClaudeSession(t *testing.T) {
 			t.Fatalf("turn %q returned %q, %q, %q, %v", input, answer, claude.Model(), claude.ID(), err)
 		}
 	}
-	if want := []string{"Bash: go test ./... [redacted]", "", "Bash: go test ./... [redacted]", ""}; !reflect.DeepEqual(progress, want) {
+	if want := []string{"Running go test ./... [redacted]", "", "Running go test ./... [redacted]", ""}; !reflect.DeepEqual(progress, want) {
 		t.Fatalf("progress = %q", progress)
 	}
 	wantAct := []harness.ActivityEvent{
-		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: false},
-		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: true},
-		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: false},
-		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: true},
+		{ID: "t1", Step: harness.Step{Kind: harness.StepRun, Detail: "go test ./... [redacted]"}, Done: false},
+		{ID: "t1", Step: harness.Step{Kind: harness.StepRun, Detail: "go test ./... [redacted]"}, Done: true},
+		{ID: "t1", Step: harness.Step{Kind: harness.StepRun, Detail: "go test ./... [redacted]"}, Done: false},
+		{ID: "t1", Step: harness.Step{Kind: harness.StepRun, Detail: "go test ./... [redacted]"}, Done: true},
 	}
 	if !reflect.DeepEqual(activities, wantAct) {
 		t.Fatalf("activities = %+v, want %+v", activities, wantAct)

@@ -78,11 +78,9 @@ func (v *activity) agent() string {
 }
 
 func (v *activity) report(jobID string, ev harness.ActivityEvent) {
-	if ev.ID == "" && ev.Label == "" {
-		return
-	}
+	label := ev.Step.String()
 	if jobID == "" {
-		v.ui.SetActivity(ev.ID, ev.Label, ev.Done)
+		v.ui.SetActivity(ev.ID, label, ev.Done)
 		return
 	}
 	v.jobMu.Lock()
@@ -95,17 +93,15 @@ func (v *activity) report(jobID string, ev harness.ActivityEvent) {
 		for i := range list {
 			if !list[i].Done && list[i].ID == ev.ID {
 				list[i].Done = ev.Done
-				if ev.Label != "" {
-					list[i].Label = ev.Label
-				}
+				list[i].Label = label
 				v.jobActivity[jobID] = list
 				updated = true
 				break
 			}
 		}
 	}
-	if !updated && ev.Label != "" {
-		v.jobActivity[jobID] = append(list, tui.JobActivity{ID: ev.ID, Label: ev.Label, Done: ev.Done})
+	if !updated {
+		v.jobActivity[jobID] = append(list, tui.JobActivity{ID: ev.ID, Label: label, Done: ev.Done})
 	}
 	v.jobMu.Unlock()
 	v.publish()
