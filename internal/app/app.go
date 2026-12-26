@@ -32,6 +32,8 @@ type app struct {
 	subagent      func(context.Context, harness.Options, string, string, string) (harness.Agent, error)
 	discoverAll   func(context.Context) registry.Discovery
 	usage         func(context.Context, []string) []harness.ProviderUsage
+
+	recoveryPending bool
 }
 
 func newApp(store *session.Store, ask func(tui.Prompt) string, ui tui.UI) *app {

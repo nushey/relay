@@ -3,7 +3,10 @@ package session
 import (
 	"context"
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -211,20 +214,47 @@ func TestPartialQuotaKeepsBatchOpen(t *testing.T) {
 			t.Fatal(saved)
 		}
 		c.Restore(&History{PausedJobs: saved.PausedJobs, Batch: saved.Batch})
-		if _, err := c.RetryJob(t.Context(), "nope", "b/two", "", turn, nil, show); err == nil {
+		if _, err := c.RetryJob(t.Context(), "nope", "b/two", History{}, turn, nil, show); err == nil {
 			t.Fatal("unknown job retried")
 		}
 		if one {
-			if _, err := c.RetryJob(t.Context(), ids[1], "b/two", "", turn, nil, show); !errors.Is(err, ErrQuota) || returned != "" || len(c.PausedJobs) != 1 || c.Paused.Job != ids[0] {
+			if _, err := c.RetryJob(t.Context(), ids[1], "b/two", History{}, turn, nil, show); !errors.Is(err, ErrQuota) || returned != "" || len(c.PausedJobs) != 1 || c.Paused.Job != ids[0] {
 				t.Fatal(err, returned, c.PausedJobs)
 			}
 		}
-		if _, err := c.RetryJob(t.Context(), "", "b/two", "", turn, nil, show); err != nil || c.Paused != nil || c.Batch != nil {
+		if _, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, nil, show); err != nil || c.Paused != nil || c.Batch != nil {
 			t.Fatal(err, c.Paused, c.Batch)
 		}
 		for _, id := range ids {
 			if !strings.Contains(returned, id) {
 				t.Fatal(returned)
+			}
+		}
+	}
+}
+
+func TestQuotaPauseRecordsWriterIsolation(t *testing.T) {
+	for _, isolated := range []bool{false, true} {
+		c := New(map[string][]string{"a": {"one"}})
+		c.WorktreesSupported = true
+		c.Hooks = fakeHooks{
+			prepare: func([]Job) (BatchPlan, error) { return BatchPlan{Isolated: isolated}, nil },
+			run:     func(context.Context, Job, string) (string, string, error) { return "", "", ErrQuota },
+		}
+		turn := func(context.Context, string) (string, error) {
+			delegateAll(t, c, Request{Task: "default"}, Request{Task: "write", Access: AccessWrite}, Request{Task: "read", Access: AccessRead})
+			return "", nil
+		}
+		if _, err := c.Chat(t.Context(), "go", turn, nil, func(Job) {}); !errors.Is(err, ErrQuota) {
+			t.Fatal(err)
+		}
+		paused := c.Snapshot().PausedJobs
+		if len(paused) != 3 {
+			t.Fatal(paused)
+		}
+		for _, pause := range paused {
+			if want := isolated && pause.Input != "read"; len(pause.Attempts) != 1 || pause.Attempts[0].Isolated != want {
+				t.Fatalf("isolated=%t %s: %+v", isolated, pause.Input, pause.Attempts)
 			}
 		}
 	}
@@ -287,5 +317,191 @@ func TestPrepareFailureFailsBatch(t *testing.T) {
 	}
 	if job, _ := c.Lookup(id); job.State != StateFailed || job.Error != "no snapshot" {
 		t.Fatal(job)
+	}
+}
+
+func TestCancelOnePausedJobThenRetrySibling(t *testing.T) {
+	for _, restore := range []bool{false, true} {
+		c := New(map[string][]string{"a": {"one"}, "b": {"two"}})
+		var mu sync.Mutex
+		var ran, inputs, ids []string
+		c.Hooks = fakeHooks{run: func(_ context.Context, job Job, _ string) (string, string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			ran = append(ran, job.ID)
+			if job.Harness == "a" && job.Task != "fine" {
+				return "partial", "", ErrQuota
+			}
+			return "ok", "", nil
+		}}
+		turn := func(_ context.Context, text string) (string, error) {
+			inputs = append(inputs, text)
+			if ids == nil {
+				r := Request{Task: "stuck", Access: AccessRead}
+				ids = delegateAll(t, c, r, r, Request{Task: "fine", Access: AccessRead})
+			}
+			return "", nil
+		}
+		if _, err := c.Chat(t.Context(), "go", turn, nil, func(Job) {}); !errors.Is(err, ErrQuota) {
+			t.Fatal(err)
+		}
+		stuck, _ := c.Lookup(ids[0])
+		stuck.PatchPath, stuck.WorktreePath, stuck.ConflictFiles = "patch", "wt", []string{"f"}
+		c.Amend(stuck)
+		sibling, _ := c.Lookup(ids[2])
+		cancelled, _, err := c.CancelJobs(ids[0])
+		want := stuck
+		want.State = StateCancelled
+		if err != nil || !reflect.DeepEqual(cancelled, []Job{want}) {
+			t.Fatal(cancelled, err)
+		}
+		if job, _ := c.Lookup(ids[2]); !reflect.DeepEqual(job, sibling) {
+			t.Fatal(job)
+		}
+		s := c.Snapshot()
+		if len(s.PausedJobs) != 1 || s.PausedJobs[0].Job != ids[1] || s.Paused.Job != ids[1] || !slices.Equal(s.Batch, ids) || len(inputs) != 1 || len(ran) != 3 {
+			t.Fatal(s, inputs, ran)
+		}
+		if _, _, err := c.CancelJobs(ids[0]); err == nil || !strings.Contains(err.Error(), ids[0]) {
+			t.Fatal(err)
+		}
+		if restore {
+			hooks := c.Hooks
+			c = reload(c, History{})
+			c.Hooks = hooks
+		}
+		ran = nil
+		if _, err := c.RetryJob(t.Context(), ids[1], "b/two", History{}, turn, nil, func(Job) {}); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(ran, []string{ids[1]}) || len(inputs) != 2 || c.IsPaused() || c.Batch != nil {
+			t.Fatal(ran, inputs, c.Batch)
+		}
+		for _, line := range []string{ids[0] + " · a/one · read · cancelled · conflicts: f", ids[1] + " · b/two · read · completed", ids[2] + " · a/one · read · completed", "Delegation is disabled"} {
+			if !strings.Contains(inputs[1], line) {
+				t.Fatalf("missing %q:\n%s", line, inputs[1])
+			}
+		}
+	}
+}
+
+func TestCancelAllPausedJobsReturnsToChat(t *testing.T) {
+	for _, each := range []bool{false, true} {
+		c := New(map[string][]string{"a": {"one"}})
+		var mu sync.Mutex
+		runs, integrated := 0, 0
+		c.Hooks = fakeHooks{
+			run: func(context.Context, Job, string) (string, string, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				runs++
+				return "", "", ErrQuota
+			},
+			integrate: func(context.Context, []Job) (BatchOutcome, error) {
+				integrated++
+				return BatchOutcome{Warning: "DRIFT"}, errors.New("apply")
+			},
+		}
+		var inputs, ids []string
+		turn := func(_ context.Context, text string) (string, error) {
+			inputs = append(inputs, text)
+			if ids == nil {
+				r := Request{Task: "stuck", Access: AccessRead}
+				ids = delegateAll(t, c, r, r)
+			}
+			return "answer", nil
+		}
+		if _, err := c.Chat(t.Context(), "go", turn, nil, func(Job) {}); !errors.Is(err, ErrQuota) {
+			t.Fatal(err)
+		}
+		targets := []string{""}
+		if each {
+			targets = ids
+		}
+		var cancelled []string
+		for _, target := range targets {
+			jobs, _, err := c.CancelJobs(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, job := range jobs {
+				if job.State != StateCancelled {
+					t.Fatal(job)
+				}
+				cancelled = append(cancelled, job.ID)
+			}
+		}
+		s := c.Snapshot()
+		if !slices.Equal(slices.Sorted(slices.Values(cancelled)), slices.Sorted(slices.Values(ids))) || s.Paused != nil || len(s.PausedJobs) != 0 || s.Batch != nil || c.warnings != nil || c.blocked || len(inputs) != 1 || runs != 2 || integrated != 1 {
+			t.Fatal(cancelled, s, c.warnings, c.blocked, inputs, runs, integrated)
+		}
+		if _, _, err := c.CancelJobs(""); err == nil {
+			t.Fatal("cancelled without a pause")
+		}
+		for _, next := range []*Coordinator{reload(c, History{}), c} {
+			inputs = inputs[:1]
+			if answer, err := next.Chat(t.Context(), "new", turn, nil, func(Job) {}); err != nil || answer != "answer" || !slices.Equal(inputs, []string{"go", "new"}) || runs != 2 {
+				t.Fatal(answer, err, inputs, runs)
+			}
+		}
+	}
+}
+
+func TestUndoCancelJobsRestoresTheOpenBatch(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	history := History{
+		Jobs: []Job{
+			{ID: "first", Harness: "a", Model: "one", State: StatePaused},
+			{ID: "second", Harness: "a", Model: "one", State: StatePaused},
+		},
+		PausedJobs: []Pause{{Job: "first"}, {Job: "second"}},
+		Batch:      []string{"first", "second"},
+		Handoff:    "waiting",
+	}
+	c.Restore(&history)
+	c.warnings, c.blocked = []string{"DRIFT"}, true
+	before := c.Snapshot()
+	for _, id := range []string{"first", ""} {
+		_, undo, err := c.CancelJobs(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.RefreshHandoff(history)
+		undo()
+		if s := c.Snapshot(); !reflect.DeepEqual(s, before) || !slices.Equal(c.warnings, []string{"DRIFT"}) || !c.blocked {
+			t.Fatal(s, c.warnings, c.blocked)
+		}
+	}
+	if jobs, _, err := c.CancelJobs(""); err != nil || len(jobs) != 2 || c.Batch != nil || c.warnings != nil || c.blocked {
+		t.Fatal(jobs, err, c.Batch, c.warnings, c.blocked)
+	}
+}
+
+func TestCancelJobsFromLegacyPause(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	history := History{
+		Jobs:   []Job{{ID: "job", Harness: "a", Model: "one", Task: "x", State: StatePaused}},
+		Paused: &Pause{Input: "x", Job: "job"},
+	}
+	history.Handoff = Handoff(&history)
+	c.Restore(&history)
+	if _, _, err := c.CancelJobs("nope"); err == nil || !strings.Contains(err.Error(), "nope") || c.Paused == nil {
+		t.Fatal(err, c.Paused)
+	}
+	if jobs, _, err := c.CancelJobs("job"); err != nil || len(jobs) != 1 || jobs[0].State != StateCancelled {
+		t.Fatal(jobs, err)
+	}
+	c.RefreshHandoff(history)
+	if s := c.Snapshot(); s.Paused != nil || len(s.PausedJobs) != 0 || s.Batch != nil || strings.Contains(s.Handoff, "Pending:") || !strings.Contains(s.Handoff, "job · a/one · cancelled") {
+		t.Fatal(s)
+	}
+	var inputs []string
+	turn := func(_ context.Context, text string) (string, error) {
+		inputs = append(inputs, text)
+		return "", nil
+	}
+	restored := reload(c, history)
+	if _, err := restored.Chat(t.Context(), "new", turn, nil, func(Job) {}); err != nil || !slices.Equal(inputs, []string{c.Handoff + "\n\nnew"}) {
+		t.Fatal(err, inputs)
 	}
 }

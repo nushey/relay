@@ -43,6 +43,9 @@ func (a *app) updateStatus() {
 	state := ""
 	if a.coord != nil && a.coord.IsPaused() {
 		state = "Paused: quota"
+		if p := a.coord.Snapshot().Principal; p != nil && p.Undelivered() {
+			state = "Paused: report pending"
+		}
 	}
 	mode, pendingMode := a.modes.state()
 	a.statusMu.Lock()

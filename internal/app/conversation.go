@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"slices"
@@ -14,6 +15,7 @@ type conversation struct {
 	saveMu    sync.Mutex
 	stateMu   sync.Mutex
 	history   session.History
+	chat      string
 	agent     harness.Agent
 	prompts   context.Context
 	release   context.CancelFunc
@@ -26,8 +28,18 @@ type conversation struct {
 
 func (c *conversation) load(h session.History) {
 	c.stateMu.Lock()
-	c.history = h
+	c.history, c.chat = h, rand.Text()
 	c.stateMu.Unlock()
+}
+
+func (c *conversation) Active() session.ActiveHistory {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	active := session.ActiveHistory{Chat: c.chat, History: c.snapshotLocked()}
+	if c.agent != nil {
+		active.NativeID = c.agent.ID()
+	}
+	return active
 }
 
 func (c *conversation) snapshot() session.History {
@@ -42,6 +54,31 @@ func (c *conversation) snapshotLocked() session.History {
 	h.Goals = slices.Clone(h.Goals)
 	h.Jobs = slices.Clone(h.Jobs)
 	return h
+}
+
+func (c *conversation) checkpoint() (restore func()) {
+	before := c.snapshot()
+	return func() {
+		c.stateMu.Lock()
+		defer c.stateMu.Unlock()
+		for i, entry := range before.Entries {
+			c.history.Entries[i].Cancelled = entry.Cancelled
+		}
+		c.history.Jobs = before.Jobs
+		c.history.Paused, c.history.PausedJobs, c.history.Batch = before.Paused, before.PausedJobs, before.Batch
+		c.history.Principal, c.history.Handoff = before.Principal, before.Handoff
+	}
+}
+
+func (c *conversation) cancelRequest() {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	for i := len(c.history.Entries) - 1; i >= 0; i-- {
+		if c.history.Entries[i].Request() {
+			c.history.Entries[i].Cancelled = true
+			return
+		}
+	}
 }
 
 func (c *conversation) save(store *session.Store, coord *session.Coordinator) error {
@@ -75,6 +112,12 @@ func (c *conversation) target() string {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	return formatTarget(c.history.Harness, c.history.Model, c.history.Observed)
+}
+
+func (c *conversation) attempt(actions []session.Activity) session.Attempt {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return session.Attempt{Harness: c.history.Harness, Model: cmp.Or(c.history.Model, c.history.Observed), Activity: actions}
 }
 
 func (c *conversation) setTarget(name, model string) {

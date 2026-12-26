@@ -3,7 +3,9 @@ package claude
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -239,5 +241,40 @@ func TestClaudeContextTimeoutKeepsEffortRejection(t *testing.T) {
 	defer agent.Close()
 	if _, err := agent.Turn(t.Context(), "work"); !errors.Is(err, harness.ErrEffortRejected) || agent.Effort() != "" {
 		t.Fatalf("Effort() = %q, turn error = %v", agent.Effort(), err)
+	}
+}
+
+func TestClaudeActivityEvidence(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.ToSlash(filepath.Join(root, "a.go"))
+	for _, step := range []struct {
+		name, input string
+		action      harness.Action
+		paths       []string
+	}{
+		{"Edit", `{"file_path":"` + file + `","new_string":"test-secret"}`, harness.ActionEdit, []string{"a.go"}},
+		{"NotebookEdit", `{"notebook_path":"n.ipynb"}`, harness.ActionEdit, []string{"n.ipynb"}},
+		{"Read", `{"file_path":"` + file + `"}`, harness.ActionRead, []string{"a.go"}},
+		{"Grep", `{"pattern":"private query","path":"pkg"}`, harness.ActionSearch, []string{"pkg"}},
+		{"Glob", `{"pattern":"**/*.go"}`, harness.ActionSearch, nil},
+		{"Bash", `{"command":"echo test-secret","file_path":"a.go"}`, harness.ActionCommand, nil},
+		{"WebSearch", `{"query":"private query"}`, harness.ActionWeb, nil},
+		{"WebFetch", `{"url":"https://example.com"}`, harness.ActionWeb, nil},
+		{"mcp__s__t", `{"file_path":"a.go"}`, harness.ActionTool, nil},
+	} {
+		var got []harness.ActivityEvent
+		options := harness.Options{Secret: "test-secret", GrantRoot: root, WorkDir: root, Host: harnesstest.Host{OnActivity: func(e harness.ActivityEvent) { got = append(got, e) }}}
+		tracker := harness.NewTracker(options)
+		var event frame
+		event.Message.Content = json.RawMessage(`[{"type":"tool_use","id":"x","name":"` + step.name + `","input":` + step.input + `},{"type":"tool_result","tool_use_id":"x","is_error":true}]`)
+		event.track(&tracker)
+		if len(got) != 2 || !got[1].Done {
+			t.Fatalf("%s events = %+v", step.name, got)
+		}
+		for _, activity := range got {
+			if activity.Action != step.action || !reflect.DeepEqual(activity.Paths, step.paths) {
+				t.Errorf("%s evidence = %q %q, want %q %q", step.name, activity.Action, activity.Paths, step.action, step.paths)
+			}
+		}
 	}
 }

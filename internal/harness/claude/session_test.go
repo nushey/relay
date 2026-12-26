@@ -116,10 +116,10 @@ func TestClaudeSession(t *testing.T) {
 		t.Fatalf("progress = %q", progress)
 	}
 	wantAct := []harness.ActivityEvent{
-		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: false},
-		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: true},
-		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: false},
-		{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: true},
+		{ID: "t1", Label: "Bash: go test ./... [redacted]", Action: harness.ActionCommand, Done: false},
+		{ID: "t1", Label: "Bash: go test ./... [redacted]", Action: harness.ActionCommand, Done: true},
+		{ID: "t1", Label: "Bash: go test ./... [redacted]", Action: harness.ActionCommand, Done: false},
+		{ID: "t1", Label: "Bash: go test ./... [redacted]", Action: harness.ActionCommand, Done: true},
 	}
 	if !reflect.DeepEqual(activities, wantAct) {
 		t.Fatalf("activities = %+v, want %+v", activities, wantAct)

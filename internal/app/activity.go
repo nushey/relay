@@ -18,7 +18,66 @@ type activity struct {
 	toolJob     string
 	jobMu       sync.Mutex
 	jobActivity map[string][]tui.JobActivity
+	principal   *attemptLog
 	publishMu   sync.Mutex
+}
+
+type attemptLog struct {
+	mu      sync.Mutex
+	actions []session.Activity
+	open    map[string]int
+}
+
+func (l *attemptLog) add(ev harness.ActivityEvent) {
+	if l == nil || ev.Action == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	i, started := l.open[ev.ID]
+	if !started || !ev.Done {
+		i = len(l.actions)
+		l.actions = append(l.actions, session.Activity{Action: string(ev.Action)})
+	}
+	l.actions[i].Done = ev.Done
+	if len(ev.Paths) > 0 {
+		l.actions[i].Paths = slices.Clone(ev.Paths)
+	}
+	switch {
+	case ev.ID == "":
+	case ev.Done:
+		delete(l.open, ev.ID)
+	default:
+		if l.open == nil {
+			l.open = map[string]int{}
+		}
+		l.open[ev.ID] = i
+	}
+}
+
+func (l *attemptLog) list() []session.Activity {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.actions)
+}
+
+func (v *activity) record() *attemptLog {
+	v.jobMu.Lock()
+	defer v.jobMu.Unlock()
+	v.principal = &attemptLog{}
+	return v.principal
+}
+
+func (v *activity) recording() *attemptLog {
+	v.jobMu.Lock()
+	defer v.jobMu.Unlock()
+	return v.principal
+}
+
+func (v *activity) stopRecording() {
+	v.jobMu.Lock()
+	defer v.jobMu.Unlock()
+	v.principal = nil
 }
 
 func (v *activity) setWork(w tui.Work) {
@@ -78,6 +137,9 @@ func (v *activity) agent() string {
 }
 
 func (v *activity) report(jobID string, ev harness.ActivityEvent) {
+	if jobID == "" {
+		v.recording().add(ev)
+	}
 	if ev.ID == "" && ev.Label == "" {
 		return
 	}

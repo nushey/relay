@@ -190,6 +190,7 @@ func (a *app) discover(ctx context.Context) (bool, error) {
 	a.coord = session.New(discovery.Models)
 	a.coord.SetModelSpecs(modelSpecs(discovery.Specs))
 	a.coord.Aliases = discovery.Aliases
+	a.coord.Source = historySource{&a.conversation, a.store}
 	restored := a.conversation.snapshot()
 	a.coord.Restore(&restored)
 	a.prepareWorktrees(ctx)
@@ -197,8 +198,25 @@ func (a *app) discover(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+type historySource struct {
+	*conversation
+	*session.Store
+}
+
 func (a *app) converse(ctx context.Context) error {
 	for ctx.Err() == nil {
+		if a.recoveryPending {
+			a.recoveryPending = false
+			if a.interactive() && a.coord.IsPaused() {
+				if handled, err := a.recoverCommand(ctx); err != nil {
+					if !handled {
+						return err
+					}
+					a.fail(err.Error())
+				}
+				continue
+			}
+		}
 		text := strings.TrimSpace(a.prompter.ask(tui.Prompt{Kind: tui.Chat, Text: "> "}))
 		if strings.HasPrefix(text+" ", "/exit ") || ctx.Err() != nil {
 			return nil

@@ -12,7 +12,9 @@ type turnItem struct {
 	Type    string `json:"type"`
 	Command string `json:"command"`
 	Actions []struct {
+		Type    string `json:"type"`
 		Command string `json:"command"`
+		Path    string `json:"path"`
 	} `json:"commandActions"`
 	Changes []struct {
 		Path string `json:"path"`
@@ -30,6 +32,16 @@ func (i turnItem) command() string {
 		return i.Actions[0].Command
 	}
 	return i.Command
+}
+
+func (i turnItem) readPaths() []string {
+	var paths []string
+	for _, action := range i.Actions {
+		if action.Type == "read" {
+			paths = append(paths, action.Path)
+		}
+	}
+	return paths
 }
 
 func (i turnItem) paths() []string {
@@ -82,16 +94,16 @@ func (c *agent) track(message rpcMessage) {
 	}
 	switch item.Type {
 	case "commandExecution":
-		c.progress.Start(item.ID, "Command: "+item.command())
+		c.progress.Start(item.ID, "Command: "+item.command(), harness.ActionCommand, item.readPaths()...)
 	case "fileChange":
 		if c.edits == nil {
 			c.edits = map[string][]string{}
 		}
 		c.edits[item.ID] = item.paths()
-		c.progress.Start(item.ID, "Edit: "+strings.Join(item.paths(), ", "))
+		c.progress.Start(item.ID, "Edit: "+strings.Join(item.paths(), ", "), harness.ActionEdit, item.paths()...)
 	case "mcpToolCall":
-		c.progress.Start(item.ID, "MCP: "+item.Server+"/"+item.Tool)
+		c.progress.Start(item.ID, "MCP: "+item.Server+"/"+item.Tool, harness.ActionTool)
 	case "webSearch":
-		c.progress.Start(item.ID, "Web search: "+item.Query)
+		c.progress.Start(item.ID, "Web search: "+item.Query, harness.ActionWeb)
 	}
 }

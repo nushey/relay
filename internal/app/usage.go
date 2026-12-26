@@ -30,6 +30,7 @@ type limits struct {
 	busy    map[string]bool
 	checked map[string]time.Time
 	windows map[string][]harness.UsageWindow
+	general map[string]bool
 	warned  map[string]time.Time
 	full    map[string]bool
 	used    map[string]bool
@@ -89,6 +90,7 @@ func (l *limits) record(provider string, groups []harness.UsageGroup, now time.T
 	defer l.mu.Unlock()
 	if l.windows == nil {
 		l.windows, l.warned = map[string][]harness.UsageWindow{}, map[string]time.Time{}
+		l.general = map[string]bool{}
 	}
 	var windows []harness.UsageWindow
 	for _, g := range groups {
@@ -118,6 +120,7 @@ func (l *limits) record(provider string, groups []harness.UsageGroup, now time.T
 		}
 	}
 	l.windows[provider] = windows
+	l.general[provider] = len(groups) == 1 && (groups[0].Name == "" || strings.EqualFold(groups[0].Name, provider))
 	return warnings
 }
 
@@ -135,6 +138,24 @@ func (l *limits) lowest(provider string, now time.Time) map[string]int {
 		}
 	}
 	return lowest
+}
+
+func (l *limits) exhaustedReset(provider string, now time.Time) (time.Time, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.general[provider] {
+		return time.Time{}, false
+	}
+	var resets []time.Time
+	for _, w := range l.windows[provider] {
+		if w.UsedPercent >= 100 && !expired(w, now) {
+			resets = append(resets, w.ResetsAt)
+		}
+	}
+	if len(resets) != 1 || resets[0].IsZero() {
+		return time.Time{}, false
+	}
+	return resets[0], true
 }
 
 func (l *limits) crossed(thread string, full bool) bool {

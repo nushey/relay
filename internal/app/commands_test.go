@@ -52,3 +52,12 @@ func TestCommandHintsMatchAndAreSorted(t *testing.T) {
 		t.Fatalf("commandHints contains duplicate names: %v", names)
 	}
 }
+
+func TestRecoverWithoutAPause(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	var out strings.Builder
+	a.setUI(captureUI(&out))
+	if handled, err := a.command(t.Context(), "/recover"); !handled || err != nil || !strings.Contains(out.String(), "Nothing is paused.") {
+		t.Fatal(handled, err, out.String())
+	}
+}

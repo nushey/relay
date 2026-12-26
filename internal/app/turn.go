@@ -6,16 +6,17 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
 
 const instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. Choose harness and model from list_models, or honor a user-specified target exactly. Never launch background work. To run work in parallel, queue up to 8 delegations in one turn. Set access to \"read\" for tasks that must not modify files (reviews, research, investigation) and \"write\" otherwise: read delegations run in parallel in the shared tree. Several write delegations, alone or mixed with reads, also run in parallel, each in an isolated Git worktree that Relay merges back after the batch; give them independent tasks. A conflicting or unmergeable job keeps its worktree, reported by agent_result as worktree_path and conflict_files. Outside Git or on Git older than 2.38, a write delegation must be queued alone. After queueing, end the turn immediately without editing, polling, or executing further tools. Relay runs the batch and returns every ID and state in this thread; read agent_result for each and report the outcomes or ask the user when a decision or approval is needed.\n\n"
-const principalPaused = "Orchestrator paused on quota. Use /retry to resend the pending input on the same thread, or /model CLI/model to continue on a new thread."
+const principalPaused = "Orchestrator paused on quota. Use /recover to choose an action, /retry to resend the pending input on the same thread, or /model CLI/model to continue on a new thread."
+const reportPending = "Batch report pending: no orchestrator is active. Use /model CLI/model or /recover to continue."
+const pendingKept = "The pending input is kept. Use /recover to choose an action, /retry to resend it on the same thread, or /model CLI/model to continue on a new thread."
 const turnCancelled = "Turn cancelled."
-const delegatePaused = "Delegation paused on quota. Choose a target with /retry CLI/model, or retry one job with /retry <job-id> CLI/model."
+const delegatePaused = "Delegation paused on quota. Use /recover to choose an action, choose a target with /retry CLI/model, or retry one job with /retry <job-id> CLI/model."
 
 type turnRequest struct {
 	text   string
@@ -38,7 +39,21 @@ func (a *app) chat(ctx context.Context, text string) error {
 	if !ok {
 		return nil
 	}
-	a.conversation.addInput(text, !r.resume && !r.retry)
+	return a.runTurn(ctx, r)
+}
+
+func (a *app) retryJobs(ctx context.Context, jobID, target string) error {
+	var text string
+	if target != "" {
+		text = strings.Join(strings.Fields("/retry "+jobID+" "+target), " ")
+	}
+	return a.runTurn(ctx, turnRequest{text: text, retry: true, jobID: jobID, target: target})
+}
+
+func (a *app) runTurn(ctx context.Context, r turnRequest) error {
+	if r.text != "" {
+		a.conversation.addInput(r.text, !r.resume && !r.retry)
+	}
 	if err := a.save(); err != nil {
 		return err
 	}
@@ -58,12 +73,22 @@ func (a *app) chat(ctx context.Context, text string) error {
 	a.publishSkills()
 	if a.modes.cancelled() && ctx.Err() == nil {
 		a.systemMessage(turnCancelled)
+	} else if errors.Is(err, session.ErrNoOrchestrator) {
+		if len(a.coord.Snapshot().Principal.Batch) > 0 {
+			a.system(reportPending)
+		} else {
+			a.system("Use /model CLI/model")
+		}
 	} else if err != nil {
 		a.errorMessage(err.Error())
 		if errors.Is(err, session.ErrQuota) {
 			a.systemMessage(delegatePaused)
 		} else if ctx.Err() != nil {
 			return ctx.Err()
+		} else if errors.Is(err, session.ErrPrincipal) {
+			a.system(principalPaused)
+		} else if a.coord.Snapshot().Principal != nil {
+			a.system(pendingKept)
 		}
 	}
 	a.warnContext()
@@ -93,7 +118,7 @@ func (a *app) admit(text string) (r turnRequest, ok bool) {
 			return r, false
 		}
 	case c.Principal != nil && !r.resume:
-		a.system(principalPaused)
+		a.system(principalNotice(c.Principal))
 		return r, false
 	case c.Paused != nil && !r.resume:
 		a.system(delegatePaused)
@@ -107,16 +132,26 @@ func (t *turnRun) dispatch(r turnRequest) error {
 	switch {
 	case r.resume:
 		_, err = t.coord.Resume(t.turnCtx, t.orchestrate, nil, t.show)
+		t.refreshHandoff()
 	case r.retry:
-		gitStatus, _ := changes.Status(t.ctx)
-		h := t.conversation.snapshot()
-		h.Paused, h.PausedJobs = nil, nil
 		t.dropped = t.droppedEffortNotices(r.jobID, r.target)
-		_, err = t.coord.RetryJob(t.turnCtx, r.jobID, r.target, session.Handoff(&h, gitStatus), t.orchestrate, nil, t.show)
+		_, err = t.coord.RetryJob(t.turnCtx, r.jobID, r.target, t.conversation.snapshot(), t.orchestrate, nil, t.show)
+		t.refreshHandoff()
 	default:
 		_, err = t.coord.Chat(t.turnCtx, instructions+r.text, t.orchestrate, nil, t.show)
 	}
 	return err
+}
+
+func (a *app) refreshHandoff() {
+	a.coord.RefreshHandoff(a.conversation.snapshot())
+}
+
+func principalNotice(p *session.Pause) string {
+	if p.Undelivered() {
+		return reportPending
+	}
+	return principalPaused
 }
 
 func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
@@ -127,15 +162,21 @@ func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
 		return "", err
 	}
 	if err := t.modes.prepareAgent(t.ctx); err != nil {
-		return "", err
+		if _, agent := t.conversation.active(); agent != nil || harness.Quota(err) {
+			return "", t.quotaPause(err, nil)
+		}
+		t.errorMessage(err.Error())
 	}
 	name, agent := t.conversation.active()
 	if agent == nil {
-		return "", nil
+		return "", session.ErrNoOrchestrator
 	}
 	t.limits.use(name)
 	t.activity.working("Orchestrator · " + t.conversation.target())
+	log := t.activity.record()
 	text, err := t.conversation.turn(t.turnCtx, agent, input)
+	actions := log.list()
+	t.activity.stopRecording()
 	t.observe()
 	if text != "" {
 		t.replyMessage(text)
@@ -143,15 +184,23 @@ func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
 	if errors.Is(err, harness.ErrEffortRejected) {
 		t.conversation.setEffort(agent.Effort())
 	}
-	if harness.Quota(err) {
-		err = fmt.Errorf("%w: %w", session.ErrPrincipal, err)
+	return text, t.quotaPause(err, actions)
+}
+
+func (t *turnRun) quotaPause(err error, actions []session.Activity) error {
+	if !harness.Quota(err) {
+		return err
 	}
-	return text, err
+	t.recoveryPending = true
+	return &session.AttemptError{Attempt: t.conversation.attempt(actions), Err: fmt.Errorf("%w: %w", session.ErrPrincipal, err)}
 }
 
 func (t *turnRun) show(j session.Job) {
 	if t.ctx.Err() != nil {
 		return
+	}
+	if j.State == session.StatePaused {
+		t.recoveryPending = true
 	}
 	if j.State != session.StateQueued {
 		t.limits.use(j.Harness)
@@ -161,6 +210,7 @@ func (t *turnRun) show(j session.Job) {
 		t.systemMessage(notice)
 	}
 	t.conversation.record(j)
+	t.refreshHandoff()
 	t.activity.publish()
 	if j.State != session.StateRunning {
 		if err := t.save(); err != nil {
@@ -172,7 +222,7 @@ func (t *turnRun) show(j session.Job) {
 		return
 	}
 	label := jobLabel(j)
-	t.conversation.addEntry(session.Entry{Role: session.RoleSubagent, Title: label, Text: j.Result})
+	t.conversation.addEntry(session.Entry{Role: session.RoleSubagent, Title: label, Text: j.Result, JobID: j.ID})
 	t.ui.Entry(tui.RoleSubagent, label, j.Result)
 	if j.Error != "" {
 		t.errorMessage(j.Error)

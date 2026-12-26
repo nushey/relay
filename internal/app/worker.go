@@ -29,7 +29,8 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 	}
 	turn, endTurn := context.WithCancel(a.promptCtx())
 	defer endTurn()
-	host := jobHost{ctx: turn, a: a, jobID: job.ID, title: title, root: root, workDir: workDir, readOnly: readOnly}
+	log := &attemptLog{}
+	host := jobHost{ctx: turn, a: a, jobID: job.ID, title: title, root: root, workDir: workDir, readOnly: readOnly, log: log}
 	options := harness.Options{Mode: mode, WorkDir: workDir, GrantRoot: root, ReadOnly: readOnly, Effort: job.Effort, Host: host}
 	var err error
 	for {
@@ -67,7 +68,7 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 	text, err := worker.Turn(turn, task)
 	observed := worker.Model()
 	if harness.Quota(err) {
-		err = fmt.Errorf("%w: %w", session.ErrQuota, err)
+		err = &session.AttemptError{Attempt: session.Attempt{Activity: log.list()}, Err: fmt.Errorf("%w: %w", session.ErrQuota, err)}
 	}
 	return text, observed, err
 }

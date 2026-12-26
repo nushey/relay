@@ -203,3 +203,21 @@ func TestWorkPublicationsArriveInOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestAttemptLogPairsReusedToolIDs(t *testing.T) {
+	log := &attemptLog{}
+	for _, ev := range []harness.ActivityEvent{
+		{ID: "1", Action: harness.ActionRead, Label: "secret"},
+		{ID: "2", Action: harness.ActionCommand},
+		{ID: "1", Action: harness.ActionRead, Paths: []string{"a.go"}, Done: true},
+		{ID: "1", Action: harness.ActionEdit},
+		{ID: "3", Action: harness.ActionSearch, Done: true},
+		{Label: "no action"},
+	} {
+		log.add(ev)
+	}
+	want := []session.Activity{{Action: "read", Done: true, Paths: []string{"a.go"}}, {Action: "command"}, {Action: "edit"}, {Action: "search", Done: true}}
+	if got := log.list(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
+	}
+}
