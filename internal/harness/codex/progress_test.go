@@ -2,9 +2,11 @@ package codex
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
 )
 
 func TestContextUsageIgnoresAnEmptyThreadID(t *testing.T) {
@@ -32,6 +34,24 @@ func TestContextUsageFromTokenNotifications(t *testing.T) {
 		c.track(rpcMessage{Method: "thread/tokenUsage/updated", Params: json.RawMessage(step.params)})
 		if got := c.Context(); got != step.want {
 			t.Fatalf("context after %s = %+v, want %+v", step.params, got, step.want)
+		}
+	}
+}
+
+func TestWebSearchTakesItsQueryOnCompletion(t *testing.T) {
+	for item, want := range map[string]string{
+		`"query":"bubble tea v2"`: "Web search: bubble tea v2",
+		`"query":"","action":{"type":"search","queries":["one","two"]}`:   "Web search: one, two",
+		`"query":"","action":{"type":"open_page","url":"https://e.test"}`: "Web search: https://e.test",
+		`"query":"","action":null`:                                        "Web search:",
+	} {
+		var events []harness.ActivityEvent
+		options := harness.Options{Host: harnesstest.Host{OnActivity: func(e harness.ActivityEvent) { events = append(events, e) }}}
+		c := &agent{threadID: "t", progress: harness.NewTracker(options)}
+		c.track(rpcMessage{Method: "item/started", Params: json.RawMessage(`{"threadId":"t","item":{"id":"w","type":"webSearch","query":""}}`)})
+		c.track(rpcMessage{Method: "item/completed", Params: json.RawMessage(`{"threadId":"t","item":{"id":"w","type":"webSearch",` + item + `}}`)})
+		if wants := []harness.ActivityEvent{{ID: "w", Label: "Web search:"}, {ID: "w", Label: want, Done: true}}; !reflect.DeepEqual(events, wants) {
+			t.Fatalf("events for %s = %+v, want %+v", item, events, wants)
 		}
 	}
 }

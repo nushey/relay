@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"cmp"
 	"encoding/json"
 	"strings"
 
@@ -23,6 +24,14 @@ type turnItem struct {
 	Server string `json:"server"`
 	Tool   string `json:"tool"`
 	Query  string `json:"query"`
+	Action struct {
+		Queries []string `json:"queries"`
+		URL     string   `json:"url"`
+	} `json:"action"`
+}
+
+func (i turnItem) search() string {
+	return cmp.Or(i.Query, strings.Join(i.Action.Queries, ", "), i.Action.URL)
 }
 
 func (i turnItem) command() string {
@@ -76,6 +85,9 @@ func (c *agent) track(message rpcMessage) {
 	}
 	item := event.Item
 	if message.Method == "item/completed" {
+		if search := item.search(); item.Type == "webSearch" && search != "" {
+			c.progress.Rename(item.ID, "Web search: "+search)
+		}
 		c.progress.Finish(item.ID)
 		delete(c.edits, item.ID)
 		return
@@ -92,6 +104,6 @@ func (c *agent) track(message rpcMessage) {
 	case "mcpToolCall":
 		c.progress.Start(item.ID, "MCP: "+item.Server+"/"+item.Tool)
 	case "webSearch":
-		c.progress.Start(item.ID, "Web search: "+item.Query)
+		c.progress.Start(item.ID, "Web search: "+item.search())
 	}
 }
