@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -220,42 +219,36 @@ func TestModelsAndNoArgModelCommands(t *testing.T) {
 	}
 }
 
-func TestSwitchedOrchestratorThatStopsDropsTheResolvedNotice(t *testing.T) {
-	for name, failure := range map[string]error{"failed": errors.New("boom"), "cancelled": context.Canceled} {
-		t.Run(name, func(t *testing.T) {
-			a, _ := pausedPrincipal(t, tempStore(t, false))
-			var inputs []string
-			var work tui.Work
-			a.setUI(tui.UI{Work: func(w tui.Work) { work = w }})
-			a.principal = func(context.Context, string, string, string) (harness.Agent, error) {
-				return &harnesstest.Agent{NativeID: "next", ModelName: "n", OnTurn: func(_ context.Context, input string) (string, error) {
-					inputs = append(inputs, input)
-					if len(inputs) > 1 {
-						return "ok", nil
-					}
-					if errors.Is(failure, context.Canceled) {
-						work.Cancel()
-					}
-					return "", failure
-				}}, nil
+func TestCancelledSwitchDropsTheResolvedNotice(t *testing.T) {
+	a, _ := pausedPrincipal(t, tempStore(t, false))
+	var inputs []string
+	var work tui.Work
+	a.setUI(tui.UI{Work: func(w tui.Work) { work = w }})
+	a.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: "next", ModelName: "n", OnTurn: func(_ context.Context, input string) (string, error) {
+			inputs = append(inputs, input)
+			if len(inputs) > 1 {
+				return "ok", nil
 			}
-			if handled, err := a.command(t.Context(), "/model fake/n"); handled || err != nil {
-				t.Fatal(handled, err)
-			}
-			if err := a.chat(t.Context(), "/model fake/n"); err != nil {
-				t.Fatal(err)
-			}
-			saved := onlySaved(t, a.store)
-			if saved.Principal != nil || !strings.Contains(saved.Handoff, "build the parser") || strings.Contains(saved.Handoff, "Pending:") {
-				t.Fatalf("%q %+v", saved.Handoff, saved.Principal)
-			}
-			if err := a.chat(t.Context(), "something else"); err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(inputs[1], "build the parser") || strings.Contains(inputs[1], "Pending:") || onlySaved(t, a.store).Handoff != "" {
-				t.Fatalf("%q", inputs[1])
-			}
-		})
+			work.Cancel()
+			return "", context.Canceled
+		}}, nil
+	}
+	if handled, err := a.command(t.Context(), "/model fake/n"); handled || err != nil {
+		t.Fatal(handled, err)
+	}
+	if err := a.chat(t.Context(), "/model fake/n"); err != nil {
+		t.Fatal(err)
+	}
+	saved := onlySaved(t, a.store)
+	if saved.Principal != nil || !strings.Contains(saved.Handoff, "build the parser") || strings.Contains(saved.Handoff, "Pending:") {
+		t.Fatalf("%q %+v", saved.Handoff, saved.Principal)
+	}
+	if err := a.chat(t.Context(), "something else"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(inputs[1], "build the parser") || strings.Contains(inputs[1], "Pending:") || onlySaved(t, a.store).Handoff != "" {
+		t.Fatalf("%q", inputs[1])
 	}
 }
 

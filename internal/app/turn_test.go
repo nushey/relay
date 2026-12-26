@@ -372,6 +372,40 @@ func TestMissingOrchestratorKeepsThePendingRequest(t *testing.T) {
 	}
 }
 
+func TestFailedRetryKeepsThePendingRequest(t *testing.T) {
+	a, old := pausedPrincipal(t, tempStore(t, false))
+	before := a.coord.Snapshot().Principal
+	a.recoveryPending = false
+	var out strings.Builder
+	a.setUI(captureUI(&out))
+	var inputs []string
+	answer := func(err error) func(context.Context, string) (string, error) {
+		return func(_ context.Context, input string) (string, error) {
+			inputs = append(inputs, input)
+			return "", err
+		}
+	}
+	a.conversation.agent = &harnesstest.Agent{NativeID: "principal", ModelName: "m", OnTurn: answer(errors.New("network down"))}
+	if err := a.chat(t.Context(), "/retry"); err != nil {
+		t.Fatal(err)
+	}
+	saved := onlySaved(t, a.store)
+	if !reflect.DeepEqual(saved.Principal, before) || a.recoveryPending {
+		t.Fatalf("pause = %+v, menu = %t", saved.Principal, a.recoveryPending)
+	}
+	if !strings.Contains(out.String(), "network down") || !strings.Contains(out.String(), pendingKept) || strings.Contains(out.String(), principalPaused) {
+		t.Fatal(out.String())
+	}
+	b, _ := restart(t, a.store, saved)
+	b.conversation.agent = &harnesstest.Agent{NativeID: "principal", ModelName: "m", OnTurn: answer(nil)}
+	if err := b.chat(t.Context(), "/retry"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(inputs, []string{(*old)[0], (*old)[0]}) || onlySaved(t, a.store).Principal != nil {
+		t.Fatalf("inputs = %q", inputs)
+	}
+}
+
 func TestRepeatedQuotaAfterSwitchKeepsTheOutstandingHandoff(t *testing.T) {
 	for _, delegates := range []bool{false, true} {
 		t.Run(fmt.Sprintf("delegates=%t", delegates), func(t *testing.T) {

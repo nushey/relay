@@ -129,6 +129,8 @@ For paused delegated tasks, you can retry with the current or another model, or 
 
 Cancelling keeps chat history, job results and existing edits. Nothing is undone. A cancelled request stays in the chat, later handoffs label it as cancelled, and it is not sent again. Cancelling the last paused job returns you to chat without a model call.
 
+If resending the active model's pending request fails for another reason, such as a network error, Relay shows the error and keeps the request pending.
+
 The pause shows a reset time only when the provider reports one general limit as exhausted. Otherwise, including model-specific or multiple limits, it shows **Reset unknown**; see `/usage` for details. Relay never retries by itself when a limit resets.
 
 You can also skip the menu with these commands. Bare `/retry` resends the active model's request and never retries jobs.

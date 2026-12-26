@@ -234,7 +234,9 @@ func (c *Coordinator) ask(ctx context.Context, turn Turn, pause Pause) (string, 
 		c.Principal = &pause
 		return answer, err
 	}
-	c.Principal = nil
+	if err == nil || ctx.Err() != nil {
+		c.Principal = nil
+	}
 	if err == nil && ctx.Err() == nil {
 		c.Handoff = ""
 	}

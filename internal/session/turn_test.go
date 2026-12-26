@@ -494,13 +494,18 @@ func actions(p Pause) []string {
 }
 
 func TestPrincipalAttemptsAccumulateUntilResolved(t *testing.T) {
-	for name, end := range map[string]error{"recovered": nil, "failed": errors.New("boom"), "cancelled": context.Canceled} {
+	for name, end := range map[string]error{"recovered": nil, "cancelled": context.Canceled} {
 		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			c := New(map[string][]string{"a": {"one"}})
 			results := []error{interruptedBy(ErrPrincipal, "read"), interruptedBy(ErrPrincipal, "edit"), ErrPrincipal, end}
 			turn := func(context.Context, string) (string, error) {
 				err := results[0]
 				results = results[1:]
+				if errors.Is(err, context.Canceled) {
+					cancel()
+				}
 				return "", err
 			}
 			c.Chat(t.Context(), "go", turn, nil, func(Job) {})
@@ -515,9 +520,43 @@ func TestPrincipalAttemptsAccumulateUntilResolved(t *testing.T) {
 			if c.Snapshot().Principal.Attempts[0].Activity[0].Paths[0] != "f.go" {
 				t.Fatal("snapshot shares activity")
 			}
-			c.Resume(t.Context(), turn, nil, func(Job) {})
+			c.Resume(ctx, turn, nil, func(Job) {})
 			if c.Snapshot().Principal != nil {
 				t.Fatal("resolved pause kept")
+			}
+		})
+	}
+}
+
+func TestFailedResumeKeepsThePause(t *testing.T) {
+	for name, pause := range map[string]*Pause{
+		"request": {Input: "go", Attempts: []Attempt{{Harness: "a", Model: "one", Activity: []Activity{{Action: "read"}}}}},
+		"report":  {Input: "report", Job: "j1", Batch: []string{"j1"}, DelegationAllowed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New(map[string][]string{"a": {"one"}})
+			c.Restore(&History{Principal: pause, Handoff: "HANDOFF", Jobs: []Job{{ID: "j1", State: StateCompleted}}})
+			boom := errors.New("boom")
+			var inputs []string
+			turn := func(context.Context, string) (string, error) { return "", nil }
+			failing := func(_ context.Context, input string) (string, error) {
+				inputs = append(inputs, input)
+				return "partial", boom
+			}
+			for range 2 {
+				if _, err := c.Resume(t.Context(), failing, nil, func(Job) {}); !errors.Is(err, boom) {
+					t.Fatal(err)
+				}
+				c.RefreshHandoff(History{Goals: []string{"go"}})
+				if state := c.Snapshot(); !reflect.DeepEqual(state.Principal, pause) || state.Handoff != "HANDOFF" {
+					t.Fatalf("pause = %+v, handoff = %q", state.Principal, state.Handoff)
+				}
+			}
+			if want := "HANDOFF\n\n" + pause.Input; !slices.Equal(inputs, []string{want, want}) {
+				t.Fatalf("inputs = %q", inputs)
+			}
+			if _, err := c.Resume(t.Context(), turn, nil, func(Job) {}); err != nil || c.IsPaused() {
+				t.Fatal(err, c.Snapshot().Principal)
 			}
 		})
 	}
@@ -632,7 +671,8 @@ func TestRetryDeliversEachWorkerItsOwnAttempts(t *testing.T) {
 	}
 }
 
-func TestFailedResumeDropsResolvedNoticeAndActivity(t *testing.T) {
+func TestCancelledResumeDropsResolvedNoticeAndActivity(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
 	c := New(map[string][]string{"a": {"one"}})
 	history := History{
 		Goals:     []string{"request"},
@@ -640,8 +680,11 @@ func TestFailedResumeDropsResolvedNoticeAndActivity(t *testing.T) {
 	}
 	history.Handoff = Handoff(&history)
 	c.Restore(&history)
-	turn := func(context.Context, string) (string, error) { return "", context.Canceled }
-	c.Resume(t.Context(), turn, nil, func(Job) {})
+	turn := func(context.Context, string) (string, error) {
+		cancel()
+		return "", context.Canceled
+	}
+	c.Resume(ctx, turn, nil, func(Job) {})
 	c.RefreshHandoff(history)
 	if c.Handoff == "" || strings.Contains(c.Handoff, "Pending:") || strings.Contains(c.Handoff, activityTitle) {
 		t.Fatal(c.Handoff)
