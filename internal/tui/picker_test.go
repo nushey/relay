@@ -418,3 +418,20 @@ func TestSelectPromptFlow(t *testing.T) {
 		t.Fatalf("queued Select reply = %q, want sess-2", got)
 	}
 }
+
+func TestModelPickerShowsTheQuotaLeft(t *testing.T) {
+	m := &model{config: testPickerConfig(), width: 80, height: 24, jobRow: -1}
+	m.Update(modelsMsg{"agy/pro", "claude/opus", "codex/gpt"})
+	m.Update(statusMsg{Target: "codex/gpt", Quotas: map[string]Quota{"claude": {Left: "5h 8% left", Low: true}, "codex": {Left: "5h 61% wk 87% left"}}})
+	m.Update(questionMsg{Prompt{Kind: Chat}, make(chan string, 1)})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
+	view := m.View().Content
+	for _, want := range []string{"  agy/pro", "  claude/opus   5h 8% left", "› codex/gpt     5h 61% wk 87% left   current"} {
+		if !strings.Contains(ansi.Strip(view), want) {
+			t.Fatalf("missing %q:\n%s", want, ansi.Strip(view))
+		}
+	}
+	if !strings.Contains(view, styleAmber.Render("5h 8% left")) {
+		t.Fatalf("low quota is not highlighted: %q", view)
+	}
+}

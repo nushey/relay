@@ -1,12 +1,13 @@
 package app
 
 import (
-	"github.com/nushey/relay/internal/harness"
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/testkit"
@@ -28,7 +29,7 @@ func TestStructuredStatusAndModelsCallback(t *testing.T) {
 		t.Fatalf("published models = %v", models)
 	}
 	a.updateStatus()
-	if len(statuses) != 1 || statuses[0] != (tui.Status{Target: "fake/m", Repo: "demo-repo", State: "Paused: quota"}) {
+	if len(statuses) != 1 || !reflect.DeepEqual(statuses[0], tui.Status{Target: "fake/m", Repo: "demo-repo", State: "Paused: quota", Quotas: map[string]tui.Quota{}}) {
 		t.Fatalf("status = %+v", statuses)
 	}
 }
@@ -123,6 +124,13 @@ func TestStatusFigures(t *testing.T) {
 		a.updateStatus()
 		if status.Context != step.context || status.Quota != step.quota || status.QuotaShort != step.short || status.ContextHigh != step.high || status.QuotaLow != step.low {
 			t.Fatalf("%+v: status = %+v", step, status)
+		}
+		want := map[string]tui.Quota{"alt": {Left: "quota 1% left", Low: true}}
+		if step.quota != "" {
+			want["fake"] = tui.Quota{Left: step.quota, Low: step.low}
+		}
+		if !maps.Equal(status.Quotas, want) {
+			t.Fatalf("%+v: quotas = %+v, want %+v", step, status.Quotas, want)
 		}
 	}
 }

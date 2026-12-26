@@ -73,7 +73,15 @@ func (a *app) addFigures(status *tui.Status) {
 		status.ContextHigh = nearContextLimit(u)
 	}
 	name, _ := a.conversation.active()
-	addQuota(status, a.limits.lowest(name, time.Now()))
+	now := time.Now()
+	addQuota(status, a.limits.lowest(name, now))
+	status.Quotas = map[string]tui.Quota{}
+	for _, provider := range a.limits.providers() {
+		var figures tui.Status
+		if addQuota(&figures, a.limits.lowest(provider, now)); figures.Quota != "" {
+			status.Quotas[provider] = tui.Quota{Left: figures.Quota, Low: figures.QuotaLow}
+		}
+	}
 }
 
 func addQuota(status *tui.Status, lowest map[string]int) {

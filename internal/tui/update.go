@@ -85,10 +85,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dropQuestion(msg.reply)
 		return m, m.next()
 	case questionMsg:
-		m.addQuestion(msg)
-		return m, m.next()
+		return m, tea.Batch(m.next(), m.addQuestion(msg))
 	case finishedMsg:
 		return m, tea.Quit
+	case tea.FocusMsg:
+		m.away = false
+	case tea.BlurMsg:
+		m.away = true
 	case tea.MouseWheelMsg:
 		if m.viewingDiff() {
 			m.diffWheel(msg)
@@ -108,6 +111,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) setStatus(msg statusMsg) {
+	quotas := make(map[string]Quota, len(msg.Quotas))
+	for provider, quota := range msg.Quotas {
+		quotas[provider] = Quota{Left: oneLine(quota.Left), Low: quota.Low}
+	}
 	m.status = Status{
 		Target:        safeText(msg.Target),
 		DefaultTarget: safeText(msg.DefaultTarget),
@@ -122,6 +129,7 @@ func (m *model) setStatus(msg statusMsg) {
 		Quota:         safeText(msg.Quota),
 		QuotaShort:    safeText(msg.QuotaShort),
 		QuotaLow:      msg.QuotaLow,
+		Quotas:        quotas,
 		Effort:        safeText(msg.Effort),
 	}
 }
@@ -166,13 +174,18 @@ func (m *model) setSkills(msg skillsMsg) {
 }
 
 func (m *model) setWork(msg workMsg) tea.Cmd {
+	wasWorking := m.work.Cancel != nil
 	if m.work.Cancel == nil {
 		m.started = time.Now()
 		m.now = m.started
 	}
 	m.work = Work{Agent: safeText(msg.Agent), Tool: safeText(msg.Tool), Cancel: msg.Cancel, Workers: msg.Workers}
 	m.stopping = m.stopping && m.work.Cancel != nil
-	return tea.Batch(m.next(), m.startTicking())
+	var done tea.Cmd
+	if wasWorking && m.work.Cancel == nil {
+		done = m.notify("Turn finished")
+	}
+	return tea.Batch(m.next(), m.startTicking(), done)
 }
 
 func (m *model) busy() bool { return m.work.Cancel != nil || m.status.Loading != "" }

@@ -24,7 +24,7 @@ const (
 	tabCount
 )
 
-var tabNames = [tabCount]string{"Side by side", "New file", "Old file"}
+var tabNames = [tabCount]string{"side by side", "new file", "old file"}
 
 type openDiffMsg struct {
 	viewer DiffViewer
@@ -459,88 +459,81 @@ func (m *model) diffScreen(width, height int) []string {
 		}
 		body, hints = f.render(width, m.diffBodyHeight())
 	} else {
-		body, hints = d.renderTree(width, m.diffBodyHeight()), "↑↓ Navigate · ←→ Collapse/Expand · Enter Open · Esc Chat"
+		body, hints = d.renderTree(width, m.diffBodyHeight()), "↑↓ choose   ←→ fold   enter open   esc chat"
 	}
-	screen := []string{styleStrong.Render(fitCells(" "+title, width))}
+	screen := []string{styleStrong.Render(fitCells("  "+title, width))}
 	screen = append(screen, body...)
 	for len(screen) < height-1 {
 		screen = append(screen, "")
 	}
-	screen = append(screen[:max(0, min(len(screen), height-1))], styleDim.Render(fitCells(" "+hints, width)))
+	screen = append(screen[:max(0, min(len(screen), height-1))], styleDim.Render(fitCells("  "+hints, width)))
 	return screen
 }
 
 func (d *diffView) renderTree(width, height int) []string {
 	nodes := d.visible()
 	if len(nodes) == 0 {
-		return []string{styleMuted.Render(fitCells(" No changes.", width))}
+		return []string{styleMuted.Render(fitCells("  No changes", width))}
+	}
+	added, removed := 0, 0
+	for _, node := range nodes {
+		if entry := node.entry; entry != nil && entry.Note == "" && !entry.Binary {
+			added, removed = max(added, len(strconv.Itoa(entry.Added))), max(removed, len(strconv.Itoa(entry.Removed)))
+		}
 	}
 	var out []string
 	for i := d.treeTop; i < min(len(nodes), d.treeTop+height); i++ {
 		node := nodes[i]
-		prefix, nameStyle := "  ", stylePrimary
+		mark, name := span{styleLime, "  "}, stylePrimary
 		if i == d.cursor {
-			prefix, nameStyle = "› ", styleLime
+			mark, name = span{styleLime, "› "}, styleStrong
 		}
-		indent := prefix + strings.Repeat("  ", node.depth)
+		row := line{mark, {styleDim, strings.Repeat("  ", node.depth)}}
 		if node.entry == nil {
-			marker := "▾ "
+			fold := "▾ "
 			if d.collapsed[node.path] {
-				marker = "▸ "
+				fold = "▸ "
 			}
-			out = append(out, nameStyle.Render(fitCells(indent+marker+oneLine(node.name)+"/", width)))
+			if i != d.cursor {
+				name = styleMuted
+			}
+			out = append(out, append(row, span{styleDim, fold}, span{name, oneLine(node.name) + "/"}).render(width, nil))
 			continue
 		}
 		entry := node.entry
-		name := oneLine(node.name)
+		row = append(row, span{styleDim, fitCells(oneLine(entry.Status), 1) + " "}, span{name, oneLine(node.name)})
 		if entry.OldPath != "" && entry.OldPath != entry.Path {
-			name += " ← " + oneLine(entry.OldPath)
+			row = append(row, span{styleDim, " ← " + oneLine(entry.OldPath)})
 		}
-		counts := styleDiffAdd.Render("+"+strconv.Itoa(entry.Added)) + " " + styleDiffDel.Render("-"+strconv.Itoa(entry.Removed))
+		counts := line{{styleDiffAdd, fmt.Sprintf("%*s", added+1, "+"+strconv.Itoa(entry.Added))}, {styleDiffDel, fmt.Sprintf(" %*s", removed+1, "-"+strconv.Itoa(entry.Removed))}}
 		switch {
 		case entry.Note != "":
-			counts = styleDim.Render(clip(oneLine(entry.Note), max(0, width/3)))
+			counts = line{{styleDim, clip(oneLine(entry.Note), max(0, width/3))}}
 		case entry.Binary:
-			counts = styleDim.Render("binary")
+			counts = line{{styleDim, "binary"}}
 		}
-		status := fitCells(oneLine(entry.Status), 1)
-		room := max(0, width-cells(indent)-lipgloss.Width(counts)-4)
-		name = strings.TrimRight(fitCells(name, room), " ")
-		line := nameStyle.Render(indent) + statusStyle(status).Render(status) + " " + nameStyle.Render(name) + "  " + counts
-		out = append(out, lipgloss.NewStyle().MaxWidth(width).Render(line))
+		out = append(out, row.render(width, counts))
 	}
 	return out
-}
-
-func statusStyle(status string) lipgloss.Style {
-	switch status {
-	case "A":
-		return styleDiffAdd
-	case "D":
-		return styleDiffDel
-	case "R":
-		return styleMuted
-	}
-	return styleAmber
 }
 
 func (f *diffFile) render(width, height int) ([]string, string) {
 	if f.message != "" {
 		var out []string
-		for _, line := range wrapWords(safeText(f.message), max(1, width-2)) {
-			out = append(out, styleMuted.Render(fitCells(" "+line, width)))
+		for _, line := range wrapWords(safeText(f.message), max(1, width-3)) {
+			out = append(out, styleMuted.Render(fitCells("  "+line, width)))
 		}
-		return out[:min(len(out), height)], "Esc Tree"
+		return out[:min(len(out), height)], "esc files"
 	}
-	mode, action := "Changes only", "f Full files"
+	mode, action := "changes only", "f full files"
 	if f.full {
-		mode, action = "Full files", "f Changes only"
+		mode, action = "full files", "f changes only"
 	}
 	hints := []string{tabNames[f.tab]}
 	if f.tab == tabSplit {
 		hints = append(hints, mode, action)
 	}
-	hints = append(hints, "Tab "+tabNames[(f.tab+1)%tabCount], "↑↓←→ Scroll", "Esc Tree")
+	hints = append(hints, "tab "+tabNames[(f.tab+1)%tabCount], "↑↓←→ scroll", "esc files")
 
 	digits := f.digits()
 	column, rest := splitColumns(width)
@@ -556,7 +549,7 @@ func (f *diffFile) render(width, height int) ([]string, string) {
 		}
 		switch {
 		case row.hidden > 0:
-			out = append(out, styleDim.Render(fitCells(fmt.Sprintf(" ⋯ %d unchanged lines ⋯", row.hidden), width)))
+			out = append(out, styleDim.Render(fitCells(fmt.Sprintf("  ⋯ %d unchanged lines", row.hidden), width)))
 		case f.tab == tabNew:
 			out = append(out, right(width))
 		case f.tab == tabOld:
@@ -565,7 +558,7 @@ func (f *diffFile) render(width, height int) ([]string, string) {
 			out = append(out, left(column)+styleBorder.Render(clip("│", width))+right(rest))
 		}
 	}
-	return out, strings.Join(hints, " · ")
+	return out, strings.Join(hints, "   ")
 }
 
 func diffCell(lines []diffLine, number int, changed bool, marker string, tone diffTone, digits, horiz, width int) string {

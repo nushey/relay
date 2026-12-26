@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -74,9 +76,9 @@ func (m *model) dropQuestion(reply chan string) {
 	}
 }
 
-func (m *model) addQuestion(msg questionMsg) {
+func (m *model) addQuestion(msg questionMsg) tea.Cmd {
 	if msg.prompt.Ctx != nil && msg.prompt.Ctx.Err() != nil {
-		return
+		return nil
 	}
 	msg.prompt.Text = safeText(msg.prompt.Text)
 	msg.prompt.Title = safeText(msg.prompt.Title)
@@ -108,4 +110,8 @@ func (m *model) addQuestion(msg questionMsg) {
 			m.initSelect()
 		}
 	}
+	if msg.prompt.Kind == Chat {
+		return nil
+	}
+	return m.notify(cmp.Or(msg.prompt.heading(), strings.TrimSpace(msg.prompt.Text), "Waiting for you"))
 }

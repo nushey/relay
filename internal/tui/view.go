@@ -8,7 +8,9 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-func (m *model) View() tea.View {
+func (m *model) View() tea.View { return m.decorate(m.screen()) }
+
+func (m *model) screen() tea.View {
 	width := max(1, m.width)
 	height := max(1, m.height)
 	if m.viewingDiff() {

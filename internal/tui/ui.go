@@ -88,7 +88,13 @@ type Status struct {
 	Quota         string
 	QuotaShort    string
 	QuotaLow      bool
+	Quotas        map[string]Quota
 	Effort        string
+}
+
+type Quota struct {
+	Left string
+	Low  bool
 }
 
 type Skill struct {

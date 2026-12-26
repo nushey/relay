@@ -145,7 +145,7 @@ func (m *model) composerPanel(p *panel) {
 		count = line{{styleDim, fmt.Sprintf("%d of %d", len(matches), len(m.config.Commands))}}
 		p.keys = "↑↓ choose   enter insert   esc close"
 	}
-	m.compose(p, m.draft, "Message Relay", m.chat(), count)
+	m.compose(p, m.draft, "Message Relay", m.chat() && count == nil, count)
 	if m.selectedJobIdx() >= 0 && p.keys == "" {
 		p.keys = "f3 next   esc back"
 	}
@@ -185,7 +185,7 @@ func (m *model) workRows(p *panel) {
 	case m.stopping:
 		doing = "Stopping"
 	case m.work.Workers > 1:
-		doing = strings.TrimSuffix(fmt.Sprintf("%d subagents running · %s", m.work.Workers, doing), " · ")
+		doing = fmt.Sprintf("%d subagents running", m.work.Workers)
 	case agent != "" && agent != m.status.Target:
 		doing = strings.TrimSuffix(agent+" · "+doing, " · ")
 	}

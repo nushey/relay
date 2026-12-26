@@ -48,6 +48,7 @@ type model struct {
 	scroll         int
 	markdown       markdownCache
 	quitArmed      bool
+	away           bool
 	history        []string
 	recalled       int
 	unsent         input

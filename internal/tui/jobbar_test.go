@@ -57,7 +57,7 @@ func TestParallelJobMetadataAndWorkers(t *testing.T) {
 	m.Update(workMsg{Agent: "Subagent · fake/m", Tool: "Read x", Workers: 3, Cancel: func() {}})
 	m.Update(jobsMsg{{ID: "j1", Target: "fake/m", State: "completed", Access: "read", ConflictFiles: []string{"a b.txt"}, WorktreePath: "/wt/j1", PatchPath: "/patches/j1.patch"}})
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"→ 3 subagents running · Read x", "1  fake/m   read   ▲ conflict in a b.txt"} {
+	for _, want := range []string{"→ 3 subagents running", "1  fake/m   read   ▲ conflict in a b.txt"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view missing %q:\n%s", want, view)
 		}

@@ -109,7 +109,7 @@ func TestDiffTreeNavigation(t *testing.T) {
 		},
 	})
 	view := screen(m)
-	assertContains(t, view, "Review", "▾ pkg/", "▾ sub/", "A deep.go  +7 -0", "R b.go ← pkg/old.go", "M logo.png  binary", "D z.txt  +0 -4", "Esc Chat")
+	assertContains(t, view, "Review", "▾ pkg/", "▾ sub/", "A deep.go", "+7 -0 ", "R b.go ← pkg/old.go", "M logo.png", "binary ", "D z.txt", "+0 -4 ", "esc chat")
 	for i, name := range []string{"pkg/", "sub/", "deep.go", "b.go", "logo.png", "z.txt"} {
 		if line := strings.Split(view, "\n")[i+1]; !strings.Contains(line, name) {
 			t.Fatalf("row %d = %q, want %q", i, line, name)
@@ -132,7 +132,7 @@ func TestDiffTreeNavigation(t *testing.T) {
 	if !slices.Equal(opened, []string{"pkg/sub/deep.go"}) {
 		t.Fatalf("opened = %v", opened)
 	}
-	assertContains(t, screen(m), "pkg/sub/deep.go", "Side by side", "Changes only")
+	assertContains(t, screen(m), "pkg/sub/deep.go", "side by side", "changes only")
 
 	press(m, tea.KeyEscape)
 	assertContains(t, screen(m), "›     A deep.go")
@@ -174,7 +174,7 @@ func TestDiffSplitModes(t *testing.T) {
 	loads := 0
 	m, _ := editedViewer(t, &loads)
 	press(m, tea.KeyEnter)
-	assertContains(t, screen(m), "Side by side · Changes only · f Full files · Tab New file · ↑↓←→ Scroll · Esc Tree", "unchanged lines", "- line-05")
+	assertContains(t, screen(m), "side by side   changes only   f full files   tab new file   ↑↓←→ scroll   esc files", "unchanged lines", "- line-05")
 
 	press(m, tea.KeyPgDown, tea.KeyPgDown)
 	compact := screen(m)
@@ -183,7 +183,7 @@ func TestDiffSplitModes(t *testing.T) {
 	for range 2 {
 		press(m, 'f')
 		full := screen(m)
-		assertContains(t, full, "Full files · f Changes only", "- line-45", "+ changed-45", "line-40")
+		assertContains(t, full, "full files   f changes only", "- line-45", "+ changed-45", "line-40")
 		assertOmits(t, full, "unchanged lines")
 		raw := m.View().Content
 		if !changedStyled(raw) || !strings.Contains(raw, stylePrimary.Render("44   ")+diffTextStyle(syntaxPlain, nil).Render("line")) {
@@ -191,7 +191,7 @@ func TestDiffSplitModes(t *testing.T) {
 		}
 		press(m, 'f')
 		back := screen(m)
-		assertContains(t, back, "Changes only · f Full files", "- line-45", "+ changed-45", "unchanged lines")
+		assertContains(t, back, "changes only   f full files", "- line-45", "+ changed-45", "unchanged lines")
 		assertOmits(t, back, "line-35")
 		raw = m.View().Content
 		if !changedStyled(raw) {
@@ -238,14 +238,14 @@ func TestDiffTabsShowCompleteFiles(t *testing.T) {
 		}
 		press(m, tea.KeyTab)
 		view := screen(m)
-		assertContains(t, view, "New file · ", "Tab Old file", "line-01", "line-35", "line-60", "inserted-a", "changed-45")
-		assertOmits(t, view, "line-05", "line-45", "│", "unchanged lines", "Full files", "Changes only")
+		assertContains(t, view, "new file   ", "tab old file", "line-01", "line-35", "line-60", "inserted-a", "changed-45")
+		assertOmits(t, view, "line-05", "line-45", "│", "unchanged lines", "full files", "changes only")
 		press(m, 'f', tea.KeyTab)
 		view = screen(m)
-		assertContains(t, view, "Old file · ", "Tab Side by side", "line-05", "line-35", "line-45", "line-60")
-		assertOmits(t, view, "inserted-a", "changed-45", "│", "Full files", "Changes only")
+		assertContains(t, view, "old file   ", "tab side by side", "line-05", "line-35", "line-45", "line-60")
+		assertOmits(t, view, "inserted-a", "changed-45", "│", "full files", "changes only")
 		press(m, tea.KeyTab)
-		assertContains(t, screen(m), "Side by side · ", "│")
+		assertContains(t, screen(m), "side by side   ", "│")
 		if m.diff.file.full != full || loads != 1 {
 			t.Fatalf("full=%v loads=%d", m.diff.file.full, loads)
 		}
@@ -372,7 +372,7 @@ func TestShowDiffBlocksUntilClosedOrCancelled(t *testing.T) {
 		ui := UI{OpenDiff: func(ctx context.Context, v DiffViewer) { awaitDiff(t.Context(), ctx, emit, v) }}
 		go func() { done <- ui.ShowDiff(viewCtx, DiffViewer{}) }()
 		m.Update(<-events)
-		assertContains(t, screen(m), "No changes.")
+		assertContains(t, screen(m), "No changes")
 		if cancelled {
 			cancel()
 			<-done
@@ -468,9 +468,9 @@ func TestDiffToggleKeepsLastEditInView(t *testing.T) {
 		press(m, tea.KeyEnter, tea.KeyPgDown, tea.KeyPgDown, tea.KeyPgDown)
 		assertContains(t, screen(m), "+ changed-45")
 		press(m, 'f')
-		assertContains(t, screen(m), "Full files", "+ changed-45")
+		assertContains(t, screen(m), "full files", "+ changed-45")
 		press(m, 'f')
-		assertContains(t, screen(m), "Changes only", "+ changed-45")
+		assertContains(t, screen(m), "changes only", "+ changed-45")
 	}
 }
 

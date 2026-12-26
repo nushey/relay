@@ -121,6 +121,12 @@ func (l *limits) record(provider string, groups []harness.UsageGroup, now time.T
 	return warnings
 }
 
+func (l *limits) providers() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Collect(maps.Keys(l.windows))
+}
+
 func (l *limits) lowest(provider string, now time.Time) map[string]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()

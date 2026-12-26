@@ -77,7 +77,7 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 
 ### Reasoning effort
 
-Some models offer reasoning effort levels, which differ by CLI and model. `/effort` lists the levels of the active model; it takes no arguments. `/model`, `F2`, and `/default` also ask for a level after you choose a model that has them; `Esc` cancels the switch or the save. The header shows the active effort next to the model. Until you choose one, the CLI uses its own default.
+Some models offer reasoning effort levels, which differ by CLI and model. `/effort` lists the levels of the active model; it takes no arguments. `/model`, `F2`, and `/default` also ask for a level after you choose a model that has them; `Esc` cancels the switch or the save. The status line shows the active effort next to the model. Until you choose one, the CLI uses its own default.
 
 To set the effort of a delegated task, name it in your request:
 
@@ -101,9 +101,15 @@ Pick a file in the tree with the arrow keys and `Enter`. It opens side by side, 
 
 When output is piped, `/diff` prints the same comparison as a plain-text patch.
 
+### Reading the screen
+
+- **Steps:** while a turn runs, Relay shows its last eight steps. When the answer arrives they fold into one line with the number of steps, the files edited, and the steps that failed. `Ctrl+O` opens and folds them again.
+- **Status line:** the last row shows the model and effort, the repository and branch, and the permission mode. Narrow terminals drop the branch first, then the repository, then the effort.
+- **Outside the screen:** the window title starts with `▲` when Relay needs you. If the terminal reports that you are in another window, Relay also sends a notification when a turn ends or needs an answer. Both depend on what your terminal supports.
+
 ### Context and quota warnings
 
-The header shows how full the active conversation is and the quota left for the active CLI, once the CLI reports them: the lowest 5-hour and weekly values (`5h 61% wk 87% left`), or only the lowest named limit (`wk 8% left`) when both do not fit or a low limit is neither of those. Narrow terminals drop the branch first, then the repository, then these figures. If only one figure fits, a highlighted one wins, otherwise context.
+Relay shows these figures in the status line only when they need attention. `/context` and `/usage` show them at any time, and `F2` lists the quota left next to each model once its CLI reports it (`5h 61% wk 87% left`).
 
 - **Context:** when a turn leaves the conversation at 400,000 tokens or more, or at 80% of the model's window, Relay suggests `/renew`. If the CLI does not report the window size, only the token limit applies.
 - **Quota:** Relay checks quota in the background at startup and after turns, at most every 5 minutes per CLI. When a window has 10% or less left, it suggests `/model`. Some windows apply to a single model, so check the window name.
@@ -116,9 +122,11 @@ Relay only warns; it never switches or renews on its own. A failed check is sile
 | --- | --- |
 | `F2` | Open the model picker. |
 | `F3` | Toggle or cycle through delegated task details. |
+| `Ctrl+O` | Show or fold the steps of every turn. |
 | `Shift+Tab` | Cycle permission modes. |
 | `Shift+Enter` or `Ctrl+J` | Insert a newline. |
-| `↑` / `↓` | Recall prompts, navigate lists, or scroll details and approvals. |
+| `↑` / `↓` | Recall prompts, or move through lists and approval choices. |
+| `PgUp` / `PgDn` | Scroll the chat, or a long command waiting for approval. |
 | `Esc` | Close a panel, deny a prompt, or cancel the active turn. |
 | `Ctrl+C` | Clear input or cancel the active turn; press again to quit. |
 
@@ -128,7 +136,7 @@ Sessions start in `ask`. The selected mode applies to both the active model and 
 
 | Mode | Behavior |
 | --- | --- |
-| `ask` | Prompts for approval (`y` once, `s` for session when available, `n` deny). |
+| `ask` | Prompts for approval: allow once (`y`), allow for the session when available (`s`), or deny (`n`, the default). `Enter` confirms. |
 | `auto` | Each CLI decides when to ask for approval. |
 | `yolo` | Runs commands and edits without approval, even outside the project. |
 

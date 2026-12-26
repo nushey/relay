@@ -89,7 +89,7 @@ func (m *model) listPanel(p *panel) {
 		placeholder, enter = "Filter models", "switch"
 		l.empty = "No matching models"
 		for _, target := range m.matches() {
-			l.items = append(l.items, listItem{label: target, tag: current(target == m.status.Target)})
+			l.items = append(l.items, m.modelItem(target, target, m.status.Target))
 		}
 	case m.pickingDefault:
 		placeholder, enter = "Filter models, choose the default", "save"
@@ -98,7 +98,7 @@ func (m *model) listPanel(p *panel) {
 			total++
 		}
 		for _, option := range m.defaultMatches() {
-			l.items = append(l.items, listItem{label: option.label, tag: current(option.value == m.status.DefaultTarget)})
+			l.items = append(l.items, m.modelItem(option.label, option.value, m.status.DefaultTarget))
 		}
 	case m.pickingSkill:
 		placeholder, enter, total = "Filter skills", "insert", len(m.skills)
@@ -118,6 +118,12 @@ func (m *model) listPanel(p *panel) {
 	p.cursorX, p.cursorRow = min(p.width-1, 2+column), len(p.rows)
 	p.add(line{{styleDim, "› "}, text}.band(p.width, line{{styleDim, fmt.Sprintf("%d of %d", len(l.items), total)}}))
 	p.keys = "↑↓ choose   enter " + enter + "   esc close"
+}
+
+func (m *model) modelItem(label, target, chosen string) listItem {
+	provider, _, _ := strings.Cut(target, "/")
+	quota := m.status.Quotas[provider]
+	return listItem{label: label, detail: quota.Left, urgent: quota.Low, tag: current(target == chosen)}
 }
 
 func current(yes bool) string {

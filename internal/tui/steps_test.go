@@ -34,11 +34,11 @@ func TestStepsFoldWhenTheAnswerArrives(t *testing.T) {
 		s.ID, s.Done = fmt.Sprint(i), true
 		m.Update(stepMsg(s))
 		if i == 3 {
-			m.addEntry(Entry{Role: RoleSystem, Text: "Allowed once", Fold: true})
+			m.addEntry(Entry{Role: RoleSystem, Text: "Allowed once · " + strings.Repeat("long ", 40), Fold: true})
 			m.addEntry(Entry{Role: RoleSystem, Text: "Denied · rm"})
 		}
 	}
-	if rows := plainRows(m); !slices.Contains(rows, "  web     3 searches") || !slices.Contains(rows, "  Allowed once") || len(rows) != 10 {
+	if rows := plainRows(m); !slices.Contains(rows, "  web     3 searches") || !strings.HasSuffix(rows[4], "…") || !strings.HasPrefix(rows[4], "  Allowed once") || len(rows) != 10 {
 		t.Fatalf("live rows = %q", rows)
 	}
 	m.addEntry(Entry{Role: RoleOrchestrator, Text: "Done"})

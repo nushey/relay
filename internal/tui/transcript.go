@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func (m *model) addEntry(e Entry) {
@@ -134,7 +135,11 @@ func noteRows(e Entry, width int) []string {
 	if strings.Contains(text, "\n") {
 		style = styleMuted
 	}
-	for _, row := range wrapWords(text, max(1, width-3)) {
+	wrapped := wrapWords(text, max(1, width-3))
+	if e.Fold {
+		wrapped = []string{ansi.Truncate(oneLine(text), max(1, width-3), "…")}
+	}
+	for _, row := range wrapped {
 		rows = append(rows, line{{style, "  " + row}}.render(width, nil))
 	}
 	return rows
