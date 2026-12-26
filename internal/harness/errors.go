@@ -9,15 +9,18 @@ const (
 	KindSessionNotFound ErrorKind = "session_not_found"
 	KindAuth            ErrorKind = "auth"
 	KindModeRejected    ErrorKind = "mode_rejected"
+	KindEffortRejected  ErrorKind = "effort_rejected"
 	KindProtocol        ErrorKind = "protocol"
 )
 
 var (
-	ErrQuota               = errors.New("quota exhausted")
-	ErrSessionNotFound     = errors.New("native session not found")
-	ErrAuth                = errors.New("authentication required")
-	ErrModeRejected        = errors.New("mode rejected")
-	ErrLiveModeUnsupported = errors.New("live mode switching unsupported")
+	ErrQuota                 = errors.New("quota exhausted")
+	ErrSessionNotFound       = errors.New("native session not found")
+	ErrAuth                  = errors.New("authentication required")
+	ErrModeRejected          = errors.New("mode rejected")
+	ErrLiveModeUnsupported   = errors.New("live mode switching unsupported")
+	ErrEffortRejected        = errors.New("effort rejected")
+	ErrLiveEffortUnsupported = errors.New("live effort switching unsupported")
 )
 
 type Error struct {
@@ -41,6 +44,8 @@ func (e *Error) Is(target error) bool {
 		return e.Kind == KindAuth
 	case ErrModeRejected:
 		return e.Kind == KindModeRejected
+	case ErrEffortRejected:
+		return e.Kind == KindEffortRejected
 	}
 	return false
 }

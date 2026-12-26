@@ -60,22 +60,29 @@ type acpModelState struct {
 	} `json:"configOptions"`
 }
 
-func (s acpModelState) modelOptions() (config, current string, ids []string) {
+func (s acpModelState) selectOption(category string) (config, current string, values []string) {
 	for _, option := range s.Config {
-		if option.Category == "model" && option.Type == "select" {
+		if option.Category == category && option.Type == "select" {
 			_ = json.Unmarshal(option.Current, &current)
 			for _, item := range option.Options {
 				if item.Value != "" {
-					ids = append(ids, item.Value)
+					values = append(values, item.Value)
 				}
 				for _, nested := range item.Options {
 					if nested.Value != "" {
-						ids = append(ids, nested.Value)
+						values = append(values, nested.Value)
 					}
 				}
 			}
-			return option.ID, current, ids
+			return option.ID, current, values
 		}
+	}
+	return "", "", nil
+}
+
+func (s acpModelState) modelOptions() (config, current string, ids []string) {
+	if config, current, ids = s.selectOption("model"); config != "" {
+		return config, current, ids
 	}
 	for _, item := range s.Models.Available {
 		if item.ID != "" {
@@ -83,6 +90,10 @@ func (s acpModelState) modelOptions() (config, current string, ids []string) {
 		}
 	}
 	return "", s.Models.Current, ids
+}
+
+func (s acpModelState) thoughtLevelOptions() (configID, current string, levels []string) {
+	return s.selectOption("thought_level")
 }
 
 func (a *agent) dispatch() {

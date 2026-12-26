@@ -15,6 +15,7 @@ const (
 type Request struct {
 	Harness string `json:"harness,omitempty"`
 	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
 	Task    string `json:"task"`
 	Context string `json:"context,omitempty"`
 	Access  Access `json:"access,omitempty"`
@@ -37,6 +38,7 @@ type Job struct {
 	ID            string   `json:"id"`
 	Harness       string   `json:"harness"`
 	Model         string   `json:"model,omitempty"`
+	Effort        string   `json:"effort,omitempty"`
 	Observed      string   `json:"observed_model,omitempty"`
 	State         JobState `json:"state"`
 	Result        string   `json:"result,omitempty"`

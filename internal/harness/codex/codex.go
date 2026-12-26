@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -48,6 +50,10 @@ type agent struct {
 	edits    map[string][]string
 	grace    time.Duration
 	usage    atomic.Value
+
+	effortMu      sync.Mutex
+	effort        string
+	pendingEffort string
 }
 
 func open(ctx context.Context, command func(context.Context, string, ...string) *exec.Cmd, options harness.Options, model, resume string) (*agent, error) {
@@ -112,14 +118,20 @@ func (c *agent) openThread(ctx context.Context, model, resume string) error {
 		c.threadID = resume
 		params["excludeTurns"] = true
 	}
+	config := map[string]any{}
 	if c.options.Executable != "" {
-		server := "mcp_servers." + harness.MCPServerName()
-		params["config"] = map[string]any{server: map[string]any{
+		config["mcp_servers."+harness.MCPServerName()] = map[string]any{
 			"command":  c.options.Executable,
 			"args":     []string{"mcp"},
 			"env":      harness.MCPEnv(c.options),
 			"required": true,
-		}}
+		}
+	}
+	if c.options.Effort != "" {
+		config["model_reasoning_effort"] = c.options.Effort
+	}
+	if len(config) > 0 {
+		params["config"] = config
 	}
 	if model != "" {
 		params["model"] = model
@@ -149,6 +161,7 @@ func (c *agent) openThread(ctx context.Context, model, resume string) error {
 		Sandbox  struct {
 			Type string `json:"type"`
 		} `json:"sandbox"`
+		Effort string `json:"reasoningEffort"`
 	}
 	if err := c.call(ctx, method, params, &thread); err != nil {
 		return err
@@ -165,8 +178,12 @@ func (c *agent) openThread(ctx context.Context, model, resume string) error {
 	if managed && (string(thread.Approval) != strconv.Quote(policy.approval) || thread.Reviewer != policy.reviewer || thread.Sandbox.Type != policy.applied) {
 		return c.options.Mode.Rejected("codex", "Codex", fmt.Sprintf("%s, %s, %s", thread.Approval, thread.Reviewer, thread.Sandbox.Type))
 	}
+	if c.options.Effort != "" && thread.Effort != c.options.Effort {
+		return harness.NewError("codex", harness.KindEffortRejected, fmt.Sprintf("Codex did not apply effort %q, it reported %q", c.options.Effort, thread.Effort), nil)
+	}
 	c.threadID = thread.Thread.ID
 	c.model = thread.Model
+	c.effort = thread.Effort
 	return nil
 }
 
@@ -177,6 +194,39 @@ func (c *agent) ID() string {
 func (c *agent) Context() harness.ContextUsage {
 	usage, _ := c.usage.Load().(harness.ContextUsage)
 	return usage
+}
+
+func (c *agent) SetEffort(_ context.Context, effort string) error {
+	if effort == "" {
+		return harness.ErrLiveEffortUnsupported
+	}
+	c.effortMu.Lock()
+	defer c.effortMu.Unlock()
+	c.pendingEffort = effort
+	return nil
+}
+
+func (c *agent) Effort() string {
+	c.effortMu.Lock()
+	defer c.effortMu.Unlock()
+	return cmp.Or(c.pendingEffort, c.effort)
+}
+
+func (c *agent) requestedEffort() string {
+	c.effortMu.Lock()
+	defer c.effortMu.Unlock()
+	return c.pendingEffort
+}
+
+func (c *agent) settleEffort(sent string, applied bool) {
+	c.effortMu.Lock()
+	defer c.effortMu.Unlock()
+	if applied {
+		c.effort = sent
+	}
+	if c.pendingEffort == sent {
+		c.pendingEffort = ""
+	}
 }
 
 func (c *agent) Model() string {

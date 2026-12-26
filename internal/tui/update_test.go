@@ -64,3 +64,12 @@ func TestMultilineSkillDescriptionsNormalized(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusAndJobEffortAreSanitized(t *testing.T) {
+	m := &model{ctx: t.Context(), width: 100, height: 40, jobBarRow: -1}
+	m.Update(statusMsg{Effort: "hi\x1bgh"})
+	m.Update(jobsMsg{{ID: "j1", Effort: "lo\x1bw"}})
+	if m.status.Effort != "high" || m.jobs[0].Effort != "low" {
+		t.Fatalf("status effort = %q, job effort = %q", m.status.Effort, m.jobs[0].Effort)
+	}
+}

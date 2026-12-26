@@ -1,6 +1,7 @@
 package session
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -45,5 +46,38 @@ func TestAliasesStayValidWithoutBeingListed(t *testing.T) {
 	}
 	if len(c.Models()["a"]) != 1 || c.Available("b", "one") {
 		t.Fatal(c.Models())
+	}
+}
+
+func TestEffortCatalog(t *testing.T) {
+	c := New(map[string][]string{"a": {"model-one", "plain"}})
+	c.SetModelSpecs(map[string][]ModelSpec{"a": {
+		{ID: "model-one", Aliases: []string{"one", "plain"}, Effort: EffortSpec{Levels: []string{"low", "high"}, Default: "low"}},
+		{ID: "plain"},
+	}})
+	for _, model := range []string{"model-one", "one"} {
+		spec := c.Efforts("a", model)
+		if !slices.Equal(spec.Levels, []string{"low", "high"}) || spec.Default != "low" {
+			t.Fatal(model, spec)
+		}
+		spec.Levels[0] = "changed"
+		if c.Efforts("a", model).Levels[0] != "low" {
+			t.Fatal("catalog levels shared with caller")
+		}
+	}
+	for _, test := range []struct {
+		name, model, effort, want string
+	}{
+		{"a", "one", "", ""},
+		{"a", "one", "high", ""},
+		{"b", "missing", "", ""},
+		{"a", "one", "max", `unsupported effort "max" for a/one; supported: low, high`},
+		{"a", "plain", "low", "a/plain does not support effort; omit it"},
+		{"b", "one", "low", "b/one does not support effort; omit it"},
+	} {
+		err := c.ValidateEffort(test.name, test.model, test.effort)
+		if (test.want == "") != (err == nil) || err != nil && err.Error() != test.want {
+			t.Fatal(test, err)
+		}
 	}
 }

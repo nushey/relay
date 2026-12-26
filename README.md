@@ -57,8 +57,9 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 | Command | Purpose |
 | --- | --- |
 | `/models` | List available models by CLI. |
-| `/model [CLI/model]` | Pick or switch the active model. |
-| `/default [CLI/model]` | Set the startup model for all projects (`/default -` clears it). |
+| `/model [CLI/model]` | Pick or switch the active model, then its effort level if it has any. |
+| `/effort` | Pick the reasoning effort level of the active model. |
+| `/default [CLI/model]` | Show or set the startup model and effort for all projects (`/default -` clears both). |
 | `/mode [ask\|auto\|yolo]` | Show or change the permission mode. |
 | `/skill [filter]` | Search and insert a skill from the active CLI. |
 | `/jobs` | View delegated task status and results. |
@@ -73,6 +74,14 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 | `/renew` | Start a clean chat on the current model that receives the previous context. |
 | `/help` | List available commands. |
 | `/exit` | Quit Relay. |
+
+### Reasoning effort
+
+Some models offer reasoning effort levels, which differ by CLI and model. `/effort` lists the levels of the active model; it takes no arguments. `/model`, `F2`, and `/default` also ask for a level after you choose a model that has them; `Esc` cancels the switch or the save. The header shows the active effort next to the model. Until you choose one, the CLI uses its own default.
+
+To set the effort of a delegated task, name it in your request:
+
+> Ask Claude Code to review my uncommitted changes with high effort without editing any files.
 
 ### Reviewing changes
 

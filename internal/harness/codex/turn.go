@@ -3,7 +3,9 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/nushey/relay/internal/harness"
@@ -40,11 +42,22 @@ func (c *agent) turn(ctx, wait context.Context, input string) (string, error) {
 		"threadId": c.threadID,
 		"input":    []map[string]string{{"type": "text", "text": input}},
 	}
+	effort := c.requestedEffort()
+	if effort != "" {
+		params["effort"] = effort
+	}
 	if err := c.call(wait, "turn/start", params, &started); err != nil {
+		if effort != "" && effortRejected(err) {
+			c.settleEffort(effort, false)
+			return "", harness.NewError("codex", harness.KindEffortRejected, err.Error(), err)
+		}
 		return "", err
 	}
 	if started.Turn.ID == "" {
 		return "", harness.NewError("codex", harness.KindProtocol, "Codex did not return a turn ID", nil)
+	}
+	if effort != "" {
+		c.settleEffort(effort, true)
 	}
 	stop := context.AfterFunc(ctx, func() {
 		c.HoldTree()
@@ -117,6 +130,17 @@ func (c *agent) turn(ctx, wait context.Context, input string) (string, error) {
 			return text, harness.NewError("codex", harness.KindProtocol, fmt.Sprintf("Codex turn %s", event.Turn.Status), nil)
 		}
 	}
+}
+
+func effortRejected(err error) bool {
+	var rpc *harness.Error
+	if !errors.As(err, &rpc) || rpc.Kind != harness.KindProtocol {
+		return false
+	}
+	message := strings.ToLower(rpc.Message)
+	mentions := func(term string) bool { return strings.Contains(message, term) }
+	return mentions("reasoning effort") || mentions("effort") && slices.ContainsFunc(
+		[]string{"invalid", "unsupported", "unknown", "not supported", "not offered", "rejected", "unrecognized", "disallowed"}, mentions)
 }
 
 func (m rpcMessage) turnEvent() bool {

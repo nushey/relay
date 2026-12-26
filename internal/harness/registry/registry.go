@@ -16,6 +16,7 @@ import (
 type Discovery struct {
 	Models      map[string][]string
 	Aliases     map[string][]string
+	Specs       map[string][]harness.ModelSpec
 	Skills      map[string][]harness.Skill
 	Unavailable map[string]string
 }
@@ -47,6 +48,7 @@ func discoverAll(ctx context.Context, list []harness.Provider) Discovery {
 	d := Discovery{
 		Models:      map[string][]string{},
 		Aliases:     map[string][]string{},
+		Specs:       map[string][]harness.ModelSpec{},
 		Skills:      map[string][]harness.Skill{},
 		Unavailable: map[string]string{},
 	}
@@ -58,14 +60,15 @@ func discoverAll(ctx context.Context, list []harness.Provider) Discovery {
 		probes.Go(func() {
 			models, err := p.Discover(ctx)
 			name := p.Name()
+			ids, aliases, specs := catalog(models)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
 				d.Unavailable[name] = err.Error()
-			} else if len(models.IDs) == 0 {
+			} else if len(ids) == 0 {
 				d.Unavailable[name] = "no models available"
 			} else {
-				d.Models[name], d.Aliases[name] = models.IDs, models.Aliases
+				d.Models[name], d.Aliases[name], d.Specs[name] = ids, aliases, specs
 				if len(models.Skills) > 0 {
 					d.Skills[name] = models.Skills
 				}
@@ -74,6 +77,14 @@ func discoverAll(ctx context.Context, list []harness.Provider) Discovery {
 	}
 	probes.Wait()
 	return d
+}
+
+func catalog(models harness.Models) (ids, aliases []string, specs []harness.ModelSpec) {
+	for _, item := range models.Items {
+		ids = append(ids, item.ID)
+		aliases = append(aliases, item.Aliases...)
+	}
+	return ids, aliases, models.Items
 }
 
 func UsageAll(ctx context.Context, names []string) []harness.ProviderUsage {

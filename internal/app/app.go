@@ -26,6 +26,7 @@ type app struct {
 	publishMu     sync.Mutex
 	options       harness.Options
 	defaultTarget string
+	defaultEffort string
 	loading       string
 	principal     func(context.Context, string, string, string) (harness.Agent, error)
 	subagent      func(context.Context, harness.Options, string, string, string) (harness.Agent, error)

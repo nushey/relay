@@ -12,6 +12,18 @@ func TestAgentConformance(t *testing.T) {
 		Name: "codex", Prompt: "delegate", Secret: "bridge-secret",
 		RedactsApproval: true,
 		Context:         harness.ContextUsage{Used: 1200, Window: 272000},
+		Effort:          "high",
+		NextEffort:      "ultra",
+		OpenEffort: func(t *testing.T, options harness.Options) (harness.Agent, error) {
+			return openTest(t, "effort", options)
+		},
+		RejectEffort: func(t *testing.T) (harness.Agent, error) {
+			agent, err := openTest(t, "effort-mismatch", harness.Options{Effort: "high"})
+			if err != nil {
+				return nil, err
+			}
+			return agent, nil
+		},
 		Open: func(t *testing.T, options harness.Options) (harness.Agent, error) {
 			return openTest(t, "chatgpt", options)
 		},

@@ -368,3 +368,38 @@ func TestRetryKeepsPreservedPaths(t *testing.T) {
 		t.Fatal(job, err)
 	}
 }
+
+func TestRetryEffortFollowsNewTarget(t *testing.T) {
+	for name, test := range map[string]struct {
+		target, want string
+		warned       bool
+	}{
+		"supported":   {target: "b/two", want: "high"},
+		"unsupported": {target: "b/three", warned: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New(map[string][]string{"a": {"one"}, "b": {"two", "three"}})
+			c.SetModelSpecs(map[string][]ModelSpec{"b": {{ID: "two", Effort: EffortSpec{Levels: []string{"high"}}}, {ID: "three"}}})
+			c.Restore(&History{
+				Jobs:       []Job{{ID: "job", Harness: "a", Model: "one", Effort: "high", Task: "x", State: StatePaused}},
+				PausedJobs: []Pause{{Input: "x", Job: "job"}},
+			})
+			var report, ran string
+			turn := func(_ context.Context, input string) (string, error) {
+				report = input
+				return "", nil
+			}
+			work := func(_ context.Context, job Job, _ string) (string, string, error) {
+				ran = job.Effort
+				return "done", "", nil
+			}
+			if _, err := c.RetryJob(t.Context(), "", test.target, "", turn, work, func(Job) {}); err != nil {
+				t.Fatal(err)
+			}
+			job, err := c.Lookup("job")
+			if err != nil || job.Effort != test.want || ran != test.want || strings.Contains(report, `effort "high" is not supported by `+test.target) != test.warned {
+				t.Fatal(job, ran, report, err)
+			}
+		})
+	}
+}

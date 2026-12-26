@@ -37,6 +37,7 @@ type Choice struct {
 
 type Options struct {
 	Mode                         Mode
+	Effort                       string
 	Executable, Endpoint, Secret string
 	WorkDir, GrantRoot           string
 	ReadOnly                     bool

@@ -83,6 +83,27 @@ func (c *conversation) setTarget(name, model string) {
 	c.stateMu.Unlock()
 }
 
+func (c *conversation) effort() string {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.history.Effort
+}
+
+func (c *conversation) setEffort(effort string) {
+	c.stateMu.Lock()
+	c.history.Effort = effort
+	c.stateMu.Unlock()
+}
+
+func (c *conversation) effectiveEffort() string {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if c.history.Effort == "" && c.agent != nil {
+		return c.agent.Effort()
+	}
+	return c.history.Effort
+}
+
 func (c *conversation) active() (string, harness.Agent) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
@@ -112,11 +133,11 @@ func (c *conversation) refreshNativeIDLocked() {
 	}
 }
 
-func (c *conversation) swap(agent harness.Agent, release context.CancelFunc, name, model string, mode harness.Mode, fresh bool) {
+func (c *conversation) swap(agent harness.Agent, release context.CancelFunc, name, model, effort string, mode harness.Mode, fresh bool) {
 	c.stateMu.Lock()
 	prev, prevRelease := c.agent, c.release
 	c.agent, c.release, c.agentMode, c.fresh, c.unproven = agent, release, mode, fresh, fresh
-	c.history.Harness, c.history.Model, c.history.NativeID, c.history.Observed = name, model, agent.ID(), agent.Model()
+	c.history.Harness, c.history.Model, c.history.Effort, c.history.NativeID, c.history.Observed = name, model, effort, agent.ID(), agent.Model()
 	c.stateMu.Unlock()
 	closeAgent(prev, prevRelease)
 }

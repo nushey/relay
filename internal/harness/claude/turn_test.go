@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"reflect"
@@ -157,5 +158,86 @@ func TestClaudeCancelWhileWaitingForContext(t *testing.T) {
 	defer agent.Close()
 	if _, err := agent.Turn(ctx, "work"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled turn error = %v", err)
+	}
+}
+
+func TestClaudeEffort(t *testing.T) {
+	agent, err := open(t.Context(), fakeClaude(t, "effort"), harness.Options{Host: harnesstest.Host{}}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	for _, effort := range []string{"", "high", "low", ""} {
+		if err := agent.SetEffort(t.Context(), effort); err != nil {
+			t.Fatal(err)
+		}
+		want := cmp.Or(effort, "omitted")
+		if result, err := agent.Turn(t.Context(), "work"); err != nil || result != want || agent.Effort() != effort {
+			t.Fatalf("effort %q: result = %q, Effort() = %q, err = %v", effort, result, agent.Effort(), err)
+		}
+	}
+}
+
+func TestClaudeUnknownEffortWarning(t *testing.T) {
+	agent, err := open(t.Context(), fakeClaude(t, "unknown-effort"), harness.Options{Host: harnesstest.Host{}, Effort: "bogus"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	if _, err := agent.Turn(t.Context(), "work"); !errors.Is(err, harness.ErrEffortRejected) {
+		t.Fatalf("turn error = %v", err)
+	}
+	if result, err := agent.Turn(t.Context(), "work"); err != nil || result != "finished" || agent.Effort() != "" {
+		t.Fatalf("turn after rejection = %q, Effort() = %q, err = %v", result, agent.Effort(), err)
+	}
+}
+
+func TestClaudeRejectedEffortReverts(t *testing.T) {
+	for name, test := range map[string]struct {
+		set  []string
+		turn bool
+		want string
+	}{
+		"to confirmed level":    {set: []string{"high"}, turn: true, want: "high"},
+		"to unconfirmed level":  {set: []string{"low"}, want: "low"},
+		"past a repeated value": {set: []string{"low", "bogus", "bogus"}, want: "low"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			agent, err := open(t.Context(), fakeClaude(t, "unknown-effort"), harness.Options{Host: harnesstest.Host{}}, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer agent.Close()
+			for _, effort := range test.set {
+				if err := agent.SetEffort(t.Context(), effort); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.turn {
+				if _, err := agent.Turn(t.Context(), "work"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := agent.SetEffort(t.Context(), "bogus"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := agent.Turn(t.Context(), "work"); !errors.Is(err, harness.ErrEffortRejected) {
+				t.Fatalf("turn error = %v", err)
+			}
+			if result, err := agent.Turn(t.Context(), "work"); err != nil || result != "finished" || agent.Effort() != test.want {
+				t.Fatalf("turn after rejection = %q, Effort() = %q, err = %v", result, agent.Effort(), err)
+			}
+		})
+	}
+}
+
+func TestClaudeContextTimeoutKeepsEffortRejection(t *testing.T) {
+	agent, err := open(t.Context(), fakeClaude(t, "context-late-warning"), harness.Options{Host: harnesstest.Host{}, ReportContext: true, Effort: "bogus"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	if _, err := agent.Turn(t.Context(), "work"); !errors.Is(err, harness.ErrEffortRejected) || agent.Effort() != "" {
+		t.Fatalf("Effort() = %q, turn error = %v", agent.Effort(), err)
 	}
 }

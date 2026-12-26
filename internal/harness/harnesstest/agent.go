@@ -8,10 +8,12 @@ import (
 
 type Agent struct {
 	NativeID, ModelName string
+	EffortValue         string
 	Closed              bool
 	Usage               harness.ContextUsage
 	OnTurn              func(context.Context, string) (string, error)
 	OnSetMode           func(context.Context, harness.Mode) error
+	OnSetEffort         func(context.Context, string) error
 	OnSkills            func() []harness.Skill
 }
 
@@ -23,6 +25,15 @@ func (a *Agent) SetMode(ctx context.Context, mode harness.Mode) error {
 	}
 	return a.OnSetMode(ctx, mode)
 }
+
+func (a *Agent) SetEffort(ctx context.Context, effort string) error {
+	if a.OnSetEffort == nil {
+		return harness.ErrLiveEffortUnsupported
+	}
+	return a.OnSetEffort(ctx, effort)
+}
+
+func (a *Agent) Effort() string { return a.EffortValue }
 
 func (a *Agent) Skills() []harness.Skill {
 	if a.OnSkills == nil {

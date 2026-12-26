@@ -26,7 +26,7 @@ func (p fakeProvider) Usage(ctx context.Context) harness.ProviderUsage { return 
 
 func TestPartialDiscoveryRunsConcurrently(t *testing.T) {
 	var started sync.WaitGroup
-	started.Add(3)
+	started.Add(4)
 	probe := func(models harness.Models, err error) func(context.Context) (harness.Models, error) {
 		return func(ctx context.Context) (harness.Models, error) {
 			started.Done()
@@ -41,12 +41,24 @@ func TestPartialDiscoveryRunsConcurrently(t *testing.T) {
 			}
 		}
 	}
+	specs := []harness.ModelSpec{
+		{ID: "large", Aliases: []string{"big"}, Effort: harness.EffortSpec{Levels: []string{"low", "high"}, Default: "low"}},
+		{ID: "small"},
+	}
+	plain := []harness.ModelSpec{{ID: "current", Aliases: []string{"short"}}}
 	d := discoverAll(t.Context(), []harness.Provider{
+		fakeProvider{name: "specified", discover: probe(harness.Models{Items: specs}, nil)},
 		fakeProvider{name: "missing", discover: probe(harness.Models{}, os.ErrNotExist)},
 		fakeProvider{name: "signed-out", discover: probe(harness.Models{}, os.ErrPermission)},
-		fakeProvider{name: "ready", discover: probe(harness.Models{IDs: []string{"current"}, Aliases: []string{"short"}, Skills: []harness.Skill{{Name: "plan", Description: "Plan"}}}, nil)},
+		fakeProvider{name: "ready", discover: probe(harness.Models{Items: plain, Skills: []harness.Skill{{Name: "plan", Description: "Plan"}}}, nil)},
 	})
-	if len(d.Models) != 1 || len(d.Unavailable) != 2 || d.Models["ready"][0] != "current" || d.Aliases["ready"][0] != "short" || len(d.Skills["ready"]) != 1 || d.Skills["ready"][0].Name != "plan" {
+	if !reflect.DeepEqual(d.Models["specified"], []string{"large", "small"}) || !reflect.DeepEqual(d.Aliases["specified"], []string{"big"}) || !reflect.DeepEqual(d.Specs["specified"], specs) {
+		t.Fatal(d)
+	}
+	if !reflect.DeepEqual(d.Specs["ready"], plain) {
+		t.Fatal(d.Specs["ready"])
+	}
+	if len(d.Models) != 2 || len(d.Unavailable) != 2 || d.Models["ready"][0] != "current" || d.Aliases["ready"][0] != "short" || len(d.Skills["ready"]) != 1 || d.Skills["ready"][0].Name != "plan" {
 		t.Fatal(d)
 	}
 	order := DefaultOrder()
