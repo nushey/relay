@@ -142,7 +142,7 @@ func TestSessionGrantsAndDenials(t *testing.T) {
 		t.Fatalf("job = %+v", job)
 	}
 	wantTitle := jobLabel(a.conversation.history.Jobs[0])
-	if !slices.Contains(a.conversation.history.Entries, session.Entry{Role: session.RoleSubagent, Title: wantTitle, Text: "done"}) {
+	if !slices.Contains(a.conversation.history.Entries, session.Entry{Role: session.RoleSubagent, Title: wantTitle, Text: "done", JobID: a.conversation.history.Jobs[0].ID}) {
 		t.Fatalf("expected structured subagent entry with title %q and result, got %+v", wantTitle, a.conversation.history.Entries)
 	}
 	if !strings.Contains(output.String(), "Subagent · fake/m wants to run a command\ngit push") {

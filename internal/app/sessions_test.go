@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
+	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
@@ -95,7 +97,7 @@ func TestNewAndClearResetSession(t *testing.T) {
 			if !slices.Equal(opened, []string{"fake/m:"}) {
 				t.Fatalf("opened = %v, want [fake/m:]", opened)
 			}
-			if a.conversation.history.ID != "" || len(a.conversation.history.Entries) != 0 || len(a.conversation.history.Jobs) != 0 || a.conversation.history.NativeID != "fresh-thread" {
+			if a.conversation.history.ID != "" || len(a.conversation.history.Entries) != 0 || len(a.conversation.history.Jobs) != 0 || a.conversation.history.NativeID != "fresh-thread" || a.conversation.history.Renewal != nil {
 				t.Fatalf("history not reset: %+v", a.conversation.history)
 			}
 			if a.prompter.grants != nil || a.prompter.edits || a.activity.jobActivity != nil || a.modes.workers != nil {
@@ -899,5 +901,203 @@ func TestNewSessionDropsAPendingRecoveryMenu(t *testing.T) {
 	a.recoveryPending = true
 	if handled, err := a.command(t.Context(), "/new"); !handled || err != nil || a.recoveryPending {
 		t.Fatal(handled, err, a.recoveryPending)
+	}
+}
+
+func savedSession(t *testing.T, store *session.Store, id string) session.History {
+	t.Helper()
+	h, err := store.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func historyRequests(page session.HistoryPage) (requests []string, earlier []int) {
+	for _, exchange := range page.Exchanges {
+		requests = append(requests, exchange.Messages[0].Text)
+		earlier = append(earlier, exchange.EarlierChat)
+	}
+	return requests, earlier
+}
+
+func TestRenewalChainIsReadableAfterReload(t *testing.T) {
+	a, _, _ := renewable(t)
+	ids := []string{a.conversation.id()}
+	for _, text := range []string{"second chat", "third chat"} {
+		renew(t, a)
+		if err := a.chat(t.Context(), text); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, a.conversation.id())
+	}
+	for i := 1; i < len(ids); i++ {
+		want := &session.Renewal{Previous: ids[i-1], Entries: len(savedSession(t, a.store, ids[i-1]).Entries)}
+		if got := savedSession(t, a.store, ids[i]).Renewal; !reflect.DeepEqual(got, want) {
+			t.Fatalf("renewal = %+v, want %+v", got, want)
+		}
+	}
+	first := savedSession(t, a.store, ids[0])
+	first.Entries = append(first.Entries, session.Entry{Role: session.RoleUser, Text: "added after renewal"})
+	if err := a.store.Save(&first); err != nil {
+		t.Fatal(err)
+	}
+
+	b := newApp(a.store, func(tui.Prompt) string { return ids[2] }, tui.UI{})
+	b.setUI(captureUI(&strings.Builder{}))
+	b.discoverAll = func(context.Context) registry.Discovery {
+		return registry.Discovery{Models: map[string][]string{"fake": {"m"}}}
+	}
+	b.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: resume, ModelName: model}, nil
+	}
+	if found, err := b.discover(t.Context()); err != nil || !found {
+		t.Fatal(found, err)
+	}
+	if err := b.resumeSession(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	page, err := b.coord.SessionHistory(session.HistoryRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests, earlier := historyRequests(page)
+	if !slices.Equal(requests, []string{"build the parser", "second chat", "third chat"}) || !slices.Equal(earlier, []int{2, 1, 0}) || page.NextCursor != "" || len(page.Notes) != 0 {
+		t.Fatalf("page = %+v", page)
+	}
+}
+
+func TestRenewedCutSurvivesReload(t *testing.T) {
+	const hint = "session_history"
+	a, r, _ := renewable(t)
+	a.conversation.addEntry(session.Entry{Role: session.RoleUser, Text: strings.Repeat("é", 7000)})
+	var ids []string
+	for _, text := range []string{"second chat", "third chat"} {
+		renew(t, a)
+		if err := a.chat(t.Context(), text); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, a.conversation.id())
+	}
+	for _, id := range ids {
+		saved := savedSession(t, a.store, id)
+		if saved.Renewal == nil || !saved.Renewal.Truncated || strings.Contains(saved.Carried, hint) {
+			t.Fatalf("renewal = %+v", saved.Renewal)
+		}
+	}
+	a.prompter.ask = func(tui.Prompt) string { return ids[1] }
+	for _, command := range []string{"/new", "/resume", "/model alt/x"} {
+		if _, err := a.command(t.Context(), command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.chat(t.Context(), "after switch"); err != nil {
+		t.Fatal(err)
+	}
+	got := r.inputs[fmt.Sprintf("thread-%d", len(r.agents))]
+	if n := strings.Count(got[len(got)-1], hint); n != 1 {
+		t.Fatalf("hint %d times in:\n%s", n, got[len(got)-1])
+	}
+}
+
+func TestHistoryCursorFailsInAnotherChat(t *testing.T) {
+	for _, command := range []string{"/new", "/clear", "/renew", "/resume"} {
+		t.Run(command, func(t *testing.T) {
+			store := tempStore(t, false)
+			other := session.History{Harness: "fake", Model: "m", Entries: []session.Entry{{Role: session.RoleUser, Text: "unrelated"}}}
+			if err := store.Save(&other); err != nil {
+				t.Fatal(err)
+			}
+			a := fakeApp(t, store, session.History{Entries: []session.Entry{
+				{Role: session.RoleUser, Text: strings.Repeat("a", 8000)},
+				{Role: session.RoleUser, Text: strings.Repeat("b", 8000)},
+			}}, nil, nil)
+			a.coord.Source = historySource{&a.conversation, a.store}
+			a.prompter.ask = func(tui.Prompt) string { return other.ID }
+			a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+				return &harnesstest.Agent{NativeID: "fresh", ModelName: model}, nil
+			}
+			first, err := a.coord.SessionHistory(session.HistoryRequest{})
+			if err != nil || first.NextCursor == "" {
+				t.Fatal(first.NextCursor, err)
+			}
+			next := session.HistoryRequest{Cursor: first.NextCursor}
+			if err := a.save(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.coord.SessionHistory(next); err != nil {
+				t.Fatalf("cursor lost by the first save: %v", err)
+			}
+			if handled, err := a.command(t.Context(), command); !handled || err != nil {
+				t.Fatal(handled, err)
+			}
+			if _, err := a.coord.SessionHistory(next); !errors.Is(err, session.ErrHistoryCursor) {
+				t.Fatalf("cursor after %s = %v", command, err)
+			}
+		})
+	}
+}
+
+func TestRenewedHistoryShowsOnlyVerifiedDelegations(t *testing.T) {
+	store := tempStore(t, false)
+	old := session.History{
+		Harness: "fake",
+		Model:   "m",
+		Entries: []session.Entry{
+			{Role: session.RoleUser, Text: "build"},
+			{Role: session.RoleSubagent, Title: "[legacy] fake/m · completed", Text: "legacy result"},
+			{Role: session.RoleSubagent, Title: "[current] fake/m · completed", Text: "current result", JobID: "current"},
+		},
+		Jobs: []session.Job{
+			{ID: "legacy", Harness: "fake", Model: "m", State: session.StateCompleted, Task: "legacy task"},
+			{ID: "current", Harness: "fake", Model: "m", State: session.StateCompleted, Task: "current task"},
+			{ID: "lost", Harness: "fake", Model: "m", State: session.StateRunning, Task: "vanished work"},
+		},
+	}
+	if err := store.Save(&old); err != nil {
+		t.Fatal(err)
+	}
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.coord.Source = historySource{&a.conversation, a.store}
+	a.prompter.ask = func(tui.Prompt) string { return old.ID }
+	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: cmp.Or(resume, "fresh"), ModelName: model}, nil
+	}
+	if err := a.resumeSession(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	renew(t, a)
+	saved := savedSession(t, store, old.ID)
+	if len(saved.Jobs) != 3 || saved.Jobs[2].State != session.StateInterrupted || saved.Jobs[2].Task != "vanished work" {
+		t.Fatalf("saved jobs = %+v", saved.Jobs)
+	}
+	later := saved
+	later.Entries = append(slices.Clone(saved.Entries), session.Entry{Role: session.RoleSubagent, Text: "late result", JobID: "late"})
+	later.Jobs = append(slices.Clone(saved.Jobs), session.Job{ID: "late", Harness: "fake", Model: "m", State: session.StateCompleted, Task: "afterthought"})
+	if err := store.Save(&later); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := a.coord.SessionHistory(session.HistoryRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Exchanges) != 1 {
+		t.Fatalf("page = %+v", page)
+	}
+	var delegated []string
+	for _, d := range page.Exchanges[0].Delegations {
+		delegated = append(delegated, d.ID)
+	}
+	if !slices.Equal(delegated, []string{"legacy", "current"}) {
+		t.Fatalf("delegations = %q", delegated)
+	}
+	for _, query := range []string{"vanished", "afterthought"} {
+		if page, err := a.coord.SessionHistory(session.HistoryRequest{Query: query}); err != nil || len(page.Exchanges) != 0 {
+			t.Fatalf("%s = %+v, %v", query, page, err)
+		}
+	}
+	if got := savedSession(t, store, old.ID); !reflect.DeepEqual(got.Jobs, later.Jobs) {
+		t.Fatalf("saved jobs changed: %+v", got.Jobs)
 	}
 }

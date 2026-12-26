@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const contextSeparator = "\n\nContext:\n"
+
 func (c *Coordinator) Delegate(r Request) (Job, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -39,9 +41,9 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 	}
 	task := r.Task
 	if r.Context != "" {
-		task += "\n\nContext:\n" + r.Context
+		task += contextSeparator + r.Context
 	}
-	job := Job{ID: rand.Text(), Harness: name, Model: model, Effort: r.Effort, State: StateQueued, Task: task, Access: r.Access}
+	job := Job{ID: rand.Text(), Harness: name, Model: model, Effort: r.Effort, State: StateQueued, Task: task, TaskLength: len(r.Task), Access: r.Access}
 	c.jobs[job.ID] = job
 	if len(c.queue) == 0 {
 		c.Batch, c.warnings, c.blocked = nil, nil, false

@@ -222,7 +222,7 @@ func (t *turnRun) show(j session.Job) {
 		return
 	}
 	label := jobLabel(j)
-	t.conversation.addEntry(session.Entry{Role: session.RoleSubagent, Title: label, Text: j.Result})
+	t.conversation.addEntry(session.Entry{Role: session.RoleSubagent, Title: label, Text: j.Result, JobID: j.ID})
 	t.ui.Entry(tui.RoleSubagent, label, j.Result)
 	if j.Error != "" {
 		t.errorMessage(j.Error)

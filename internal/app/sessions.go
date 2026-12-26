@@ -59,6 +59,8 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 		return err
 	}
 	var carried, handoff string
+	var renewal *session.Renewal
+	var truncated bool
 	if renew {
 		if a.coord.IsPaused() {
 			if p := a.coord.Snapshot().Principal; p != nil && p.Undelivered() {
@@ -72,7 +74,7 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 		h.Paused, h.PausedJobs, h.Principal = nil, nil, nil
 		chat := h
 		chat.Jobs = nil
-		carried = session.CarryOver(&chat)
+		carried, truncated = session.CarryOverWithStatus(&chat)
 		if carried == session.CarryOver(&session.History{Carried: h.Carried}) {
 			a.system("Nothing to renew yet.")
 			return nil
@@ -88,7 +90,11 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 	}()
 	dirs := a.sessionWorktrees()
 	if renew || len(dirs) > 0 {
-		if err := a.saveStarted(); err != nil {
+		save := a.saveStarted
+		if renew {
+			save = a.save
+		}
+		if err := save(); err != nil {
 			return err
 		}
 	}
@@ -112,8 +118,11 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 		}
 		return err
 	}
+	if renew {
+		renewal = &session.Renewal{Previous: h.ID, Entries: len(h.Entries), Truncated: truncated}
+	}
 	a.conversation.close()
-	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model, Effort: h.Effort, Carried: carried})
+	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model, Effort: h.Effort, Carried: carried, Renewal: renewal})
 	a.coord.Handoff = handoff
 	a.updateStatus()
 	a.resetSessionState()

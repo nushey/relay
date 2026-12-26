@@ -15,6 +15,7 @@ type conversation struct {
 	saveMu    sync.Mutex
 	stateMu   sync.Mutex
 	history   session.History
+	chat      string
 	agent     harness.Agent
 	prompts   context.Context
 	release   context.CancelFunc
@@ -27,8 +28,18 @@ type conversation struct {
 
 func (c *conversation) load(h session.History) {
 	c.stateMu.Lock()
-	c.history = h
+	c.history, c.chat = h, rand.Text()
 	c.stateMu.Unlock()
+}
+
+func (c *conversation) Active() session.ActiveHistory {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	active := session.ActiveHistory{Chat: c.chat, History: c.snapshotLocked()}
+	if c.agent != nil {
+		active.NativeID = c.agent.ID()
+	}
+	return active
 }
 
 func (c *conversation) snapshot() session.History {

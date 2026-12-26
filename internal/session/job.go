@@ -49,6 +49,7 @@ type Job struct {
 	Result        string   `json:"result,omitempty"`
 	Error         string   `json:"error,omitempty"`
 	Task          string   `json:"task,omitempty"`
+	TaskLength    int      `json:"task_length,omitempty"`
 	Native        string   `json:"native_id,omitempty"`
 	Denied        []string `json:"denied_actions,omitempty"`
 	Access        Access   `json:"access,omitempty"`

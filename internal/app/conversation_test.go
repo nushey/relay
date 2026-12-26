@@ -281,3 +281,21 @@ func TestReopenBeforeTheNextSaveResumesTheReplacedNativeID(t *testing.T) {
 		t.Fatalf("resumed = %q", resumed)
 	}
 }
+
+func TestActiveSnapshotLeavesTheConversationUnchanged(t *testing.T) {
+	var c conversation
+	c.load(session.History{NativeID: "stored", Entries: []session.Entry{{Role: session.RoleUser, Text: "go"}}})
+	if got := c.Active(); got.NativeID != "" || got.History.NativeID != "stored" {
+		t.Fatalf("active without an agent = %+v", got)
+	}
+	c.agent = &harnesstest.Agent{NativeID: "live"}
+	first := c.Active()
+	first.History.Entries[0].Text = "changed"
+	if first.NativeID != "live" || c.history.NativeID != "stored" || c.history.Entries[0].Text != "go" || c.history.ID != "" {
+		t.Fatalf("active = %+v history = %+v", first, c.history)
+	}
+	c.load(c.history)
+	if first.Chat == "" || c.Active().Chat == first.Chat {
+		t.Fatalf("chat token kept across a load: %q", first.Chat)
+	}
+}

@@ -75,6 +75,7 @@ func TestClaudeReadOnlyMCPAutoAllow(t *testing.T) {
 		{tool: "mcp__" + server + "__list_models", wantAllow: true},
 		{tool: "mcp__" + server + "__agent_status", wantAllow: true},
 		{tool: "mcp__" + server + "__agent_result", wantAllow: true},
+		{tool: "mcp__" + server + "__session_history", wantAllow: true},
 		{tool: "mcp__" + server + "__delegate", wantAllow: false, wantPrompt: true},
 		{tool: "mcp__relay_other__list_models", wantAllow: false, wantPrompt: true},
 		{tool: "Edit", wantAllow: false, wantPrompt: true},

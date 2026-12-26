@@ -347,3 +347,43 @@ func TestSessionWithoutAttemptsKeepsItsPauses(t *testing.T) {
 		t.Fatalf("%+v", state)
 	}
 }
+
+func TestLoadSession(t *testing.T) {
+	root := t.TempDir()
+	store, err := openStore(root, "one", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := openStore(root, "two", "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &History{
+		Entries: []Entry{{Role: RoleSubagent, JobID: "job"}},
+		Jobs:    []Job{{ID: "job", Task: "task", TaskLength: 4}},
+		Renewal: &Renewal{Previous: "previous", Entries: 3, Truncated: true},
+	}
+	if err := store.Save(h); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Load(h.ID)
+	if err != nil || *got.Renewal != *h.Renewal || got.Entries[0].JobID != "job" || got.Jobs[0].TaskLength != 4 {
+		t.Fatal(got, err)
+	}
+	if _, err := other.Load(h.ID); err == nil {
+		t.Fatal("loaded a session from another directory")
+	}
+	for name, content := range map[string]string{"mismatch": `{"ID":"else"}`, "broken": "{", "anonymous": "{}"} {
+		if err := os.WriteFile(filepath.Join(store.dir, name+".json"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Load(name); err == nil {
+			t.Fatal("loaded", name)
+		}
+	}
+	for _, id := range []string{"", "missing", "../" + h.ID, filepath.Join(store.dir, h.ID)} {
+		if _, err := store.Load(id); err == nil {
+			t.Fatal("loaded", id)
+		}
+	}
+}

@@ -33,11 +33,18 @@ type Entry struct {
 	Title     string `json:"title,omitempty"`
 	Text      string `json:"text,omitempty"`
 	Cancelled bool   `json:"cancelled,omitempty"`
+	JobID     string `json:"job_id,omitempty"`
 }
 
 func (e Entry) Request() bool {
 	command, _, _ := strings.Cut(e.Text, " ")
 	return e.Role == RoleUser && command != "/model" && command != "/retry"
+}
+
+type Renewal struct {
+	Previous  string `json:"previous"`
+	Entries   int    `json:"entries"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 type History struct {
@@ -54,7 +61,8 @@ type History struct {
 	Batch                    []string `json:",omitempty"`
 	Principal                *Pause
 	Handoff                  string
-	Carried                  string `json:",omitempty"`
+	Carried                  string   `json:",omitempty"`
+	Renewal                  *Renewal `json:",omitempty"`
 }
 
 type Store struct {
@@ -257,6 +265,28 @@ func (s *Store) ListProject() (list []History, skipped []string, err error) {
 	return list, skipped, nil
 }
 
+func (s *Store) Load(id string) (History, error) {
+	if id == "" || filepath.Base(id) != id {
+		return History{}, errors.New("invalid session ID")
+	}
+	return readSession(filepath.Join(s.dir, id+".json"))
+}
+
+func readSession(path string) (History, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return History{}, err
+	}
+	var h History
+	if err := json.Unmarshal(data, &h); err != nil {
+		return History{}, err
+	}
+	if h.ID == "" || filepath.Base(path) != h.ID+".json" {
+		return History{}, errors.New("invalid session file")
+	}
+	return h, nil
+}
+
 func (s *Store) List() ([]History, []string, error) { return listDir(s.dir) }
 
 func listDir(dir string) (list []History, skipped []string, err error) {
@@ -269,9 +299,8 @@ func listDir(dir string) (list []History, skipped []string, err error) {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		data, err := os.ReadFile(path)
-		var h History
-		if err != nil || json.Unmarshal(data, &h) != nil || h.ID == "" || entry.Name() != h.ID+".json" {
+		h, err := readSession(path)
+		if err != nil {
 			skipped = append(skipped, path)
 			continue
 		}

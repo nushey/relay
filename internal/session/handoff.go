@@ -22,6 +22,7 @@ const (
 	cutMarker      = "\n[… cut …]\n"
 	activityTitle  = "Interrupted activity, oldest first (finished does not imply success):"
 	activityGap    = "[earlier activity omitted: %d]"
+	historyHint    = "Parts of this conversation are missing here; read them with the session_history tool."
 )
 
 type activityEntry struct {
@@ -41,11 +42,25 @@ func Handoff(h *History) string {
 	if h.Principal != nil {
 		attempts = h.Principal.Attempts
 	}
-	return buildHandoff(h, inspectNotice, nil, attempts)
+	text, truncated := buildHandoff(h, inspectNotice, nil, attempts)
+	if truncated || inheritedCut(h) {
+		text, _ = buildHandoff(h, historyHint+"\n"+inspectNotice, nil, attempts)
+	}
+	return text
 }
 
 func CarryOver(h *History) string {
-	return buildHandoff(h, "", nil, nil)
+	text, _ := CarryOverWithStatus(h)
+	return text
+}
+
+func CarryOverWithStatus(h *History) (string, bool) {
+	text, truncated := buildHandoff(h, "", nil, nil)
+	return text, truncated || inheritedCut(h)
+}
+
+func inheritedCut(h *History) bool {
+	return h.Renewal != nil && h.Renewal.Truncated
 }
 
 func jobHandoff(h History, job Job, attempts []Attempt) string {
@@ -54,7 +69,8 @@ func jobHandoff(h History, job Job, attempts []Attempt) string {
 	if evidence := unmergedEvidence(job); evidence != "" {
 		notes = append(notes, "Edits from an earlier isolated attempt at this task were not merged into your working directory; Relay kept a "+evidence+".")
 	}
-	return buildHandoff(&h, inspectNotice, notes, attempts)
+	text, _ := buildHandoff(&h, inspectNotice, notes, attempts)
+	return text
 }
 
 func unmergedEvidence(j Job) string {
@@ -70,7 +86,7 @@ func unmergedEvidence(j Job) string {
 	return ""
 }
 
-func buildHandoff(h *History, notice string, lines []string, attempts []Attempt) string {
+func buildHandoff(h *History, notice string, lines []string, attempts []Attempt) (string, bool) {
 	if len(h.PausedJobs) > 1 {
 		lines = append(lines, fmt.Sprintf("Pending: %d subagents paused on quota are waiting for retry.", len(h.PausedJobs)))
 	} else if len(h.PausedJobs) == 1 || h.Paused != nil {
@@ -112,14 +128,15 @@ func buildHandoff(h *History, notice string, lines []string, attempts []Attempt)
 	for _, line := range lines {
 		budget -= cost(line)
 	}
-	lines = slices.Insert(lines, pending, conversationLines(h.Carried, list, activityEntries(attempts), budget)...)
+	conversation, truncated := conversationLines(h.Carried, list, activityEntries(attempts), budget)
+	lines = slices.Insert(lines, pending, conversation...)
 	if len(lines) == 0 {
-		return ""
+		return "", false
 	}
 	if notice != "" {
 		lines = append(lines, notice)
 	}
-	return handoffHeader + "\n" + strings.Join(lines, "\n")
+	return handoffHeader + "\n" + strings.Join(lines, "\n"), truncated
 }
 
 func exchanges(entries []Entry) []exchange {
@@ -151,21 +168,22 @@ func omitPending(list []exchange) []exchange {
 	return list
 }
 
-func carriedContext(handoff string, free int) string {
+func carriedContext(handoff string, free int) (string, bool) {
 	if handoff == "" {
-		return ""
+		return "", false
 	}
 	text := strings.TrimPrefix(handoff, handoffHeader+"\n")
 	text = strings.TrimPrefix(text, carriedTitle+"\n")
 	room := free - cost(carriedTitle) - 1
-	if utf8.RuneCountInString(text) > room {
+	truncated := utf8.RuneCountInString(text) > room
+	if truncated {
 		keep := room - utf8.RuneCountInString(cutMarker)
 		if keep <= 0 {
-			return carriedOmitted
+			return carriedOmitted, true
 		}
-		text = headTail(text, keep/3, keep-keep/3)
+		text, _ = headTail(text, keep/3, keep-keep/3)
 	}
-	return carriedTitle + "\n" + text
+	return carriedTitle + "\n" + text, truncated
 }
 
 func activityEntries(attempts []Attempt) []activityEntry {
@@ -241,7 +259,7 @@ func fitActivity(entries []activityEntry, budget int) []string {
 	return activityLines(entries, first)
 }
 
-func conversationLines(carried string, list []exchange, activity []activityEntry, budget int) []string {
+func conversationLines(carried string, list []exchange, activity []activityEntry, budget int) ([]string, bool) {
 	if len(list) == 0 {
 		reserved := 0
 		if carried != "" {
@@ -249,27 +267,33 @@ func conversationLines(carried string, list []exchange, activity []activityEntry
 		}
 		shown := fitActivity(activity, budget-reserved)
 		if carried == "" {
-			return shown
+			return shown, false
 		}
-		return append([]string{carriedContext(carried, budget-totalCost(shown))}, shown...)
+		fitted, truncated := carriedContext(carried, budget-totalCost(shown))
+		return append([]string{fitted}, shown...), truncated
 	}
 	const title = "Conversation:"
 	messages := make([]string, len(list))
 	replies := make([]string, len(list))
 	full := cost(title)
+	truncated := false
 	for i, e := range list {
 		speaker := "- User: "
 		if e.cancelled {
 			speaker = "- User (cancelled): "
 		}
-		messages[i] = speaker + headTail(e.message, itemHead, itemTail)
+		message, cut := headTail(e.message, itemHead, itemTail)
+		messages[i] = speaker + message
+		truncated = truncated || cut
 		if reply := strings.Join(e.replies, "\n"); strings.TrimSpace(reply) != "" {
-			replies[i] = "  Orchestrator: " + headTail(reply, itemHead, itemTail)
+			reply, cut = headTail(reply, itemHead, itemTail)
+			replies[i] = "  Orchestrator: " + reply
+			truncated = truncated || cut
 		}
 		full += cost(messages[i]) + cost(replies[i])
 	}
 	carriedRoom := max(budget-full, cost(carriedTitle)+itemHead+itemTail+1)
-	wanted := carriedContext(carried, carriedRoom)
+	wanted, carriedCut := carriedContext(carried, carriedRoom)
 	shownActivity := activityLines(activity, 0)
 	full += cost(wanted) + totalCost(shownActivity)
 	shownCarried, shownMessages, shownReplies := wanted, messages, replies
@@ -318,7 +342,8 @@ func conversationLines(carried string, list []exchange, activity []activityEntry
 		}
 		shownActivity = fitActivity(activity, budget-used+reserved)
 		used += totalCost(shownActivity) - reserved
-		fitted := carriedContext(carried, min(carriedRoom, budget-used+cost(shownCarried)))
+		var fitted string
+		fitted, carriedCut = carriedContext(carried, min(carriedRoom, budget-used+cost(shownCarried)))
 		used += cost(fitted) - cost(shownCarried)
 		shownCarried = fitted
 		for i := latest - 1; i > 0 && admitMessage(i); i-- {
@@ -348,7 +373,8 @@ func conversationLines(carried string, list []exchange, activity []activityEntry
 	if omitted > 0 {
 		lines = append(lines, fmt.Sprintf(messagesGap, omitted))
 	}
-	return append(lines, shownActivity...)
+	truncated = truncated || carriedCut || !slices.Equal(shownMessages, messages) || !slices.Equal(shownReplies, replies)
+	return append(lines, shownActivity...), truncated
 }
 
 func totalCost(lines []string) int {
@@ -366,12 +392,12 @@ func cost(line string) int {
 	return utf8.RuneCountInString(line) + 1
 }
 
-func headTail(text string, head, tail int) string {
+func headTail(text string, head, tail int) (string, bool) {
 	runes := []rune(strings.TrimRight(strings.TrimLeft(text, "\r\n"), " \t\r\n"))
 	if len(runes) <= head+tail {
-		return string(runes)
+		return string(runes), false
 	}
-	return string(runes[:head]) + cutMarker + string(runes[len(runes)-tail:])
+	return string(runes[:head]) + cutMarker + string(runes[len(runes)-tail:]), true
 }
 
 func snippet(text string, limit int) string {

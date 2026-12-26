@@ -1,6 +1,9 @@
 package session
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +50,71 @@ func TestDelegateEffort(t *testing.T) {
 	job, err := c.Delegate(Request{Task: "t", Model: "one", Effort: "low"})
 	if err != nil || job.Effort != "low" {
 		t.Fatal(job, err)
+	}
+}
+
+func TestDelegateKeepsTheTaskBoundaryAcrossReloadAndRetry(t *testing.T) {
+	const task, private = "say\n\nContext:\nliterally", "private notes"
+	c := New(map[string][]string{"a": {"one"}})
+	var inputs []string
+	work := func(err error) Worker {
+		return func(_ context.Context, _ Job, input string) (string, string, error) {
+			inputs = append(inputs, input)
+			return "", "", err
+		}
+	}
+	turn := func(context.Context, string) (string, error) {
+		if len(inputs) == 0 {
+			if _, err := c.Delegate(Request{Task: task, Context: private, Model: "one"}); err != nil {
+				return "", err
+			}
+		}
+		return "", nil
+	}
+	if _, err := c.Chat(context.Background(), "go", turn, work(ErrQuota), func(Job) {}); !errors.Is(err, ErrQuota) {
+		t.Fatal(err)
+	}
+	store, err := openStore(t.TempDir(), "one", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := c.Snapshot()
+	h := &History{PausedJobs: snapshot.PausedJobs, Batch: snapshot.Batch}
+	for _, job := range snapshot.Jobs {
+		h.Jobs = append(h.Jobs, job)
+	}
+	if err := store.Save(h); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.Load(h.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c = reload(c, loaded)
+	if _, err := c.RetryJob(context.Background(), "", "", loaded, turn, work(nil), func(Job) {}); err != nil {
+		t.Fatal(err)
+	}
+	combined := task + "\n\nContext:\n" + private
+	if len(inputs) != 2 || inputs[0] != combined || !strings.HasSuffix(inputs[1], combined) {
+		t.Fatalf("%q", inputs)
+	}
+	if got := loaded.Jobs[0].verifiedTask(); got != task {
+		t.Fatal(got)
+	}
+}
+
+func TestVerifiedTask(t *testing.T) {
+	for name, test := range map[string]struct {
+		job  Job
+		want string
+	}{
+		"new":              {Job{Task: "a\n\nContext:\nb", TaskLength: 1}, "a"},
+		"legacy plain":     {Job{Task: "a"}, "a"},
+		"legacy separator": {Job{Task: "a\n\nContext:\nb"}, ""},
+		"wrong boundary":   {Job{Task: "a\n\nContext:\nb", TaskLength: 2}, ""},
+	} {
+		if got := test.job.verifiedTask(); got != test.want {
+			t.Fatal(name, got)
+		}
 	}
 }

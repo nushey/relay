@@ -109,6 +109,9 @@ func TestHandoffUsesExactBudget(t *testing.T) {
 		if strings.Contains(got, "omitted") != omitted || utf8.RuneCountInString(got) > handoffLimit {
 			t.Fatal(extra, utf8.RuneCountInString(got))
 		}
+		if strings.Count(got, historyHint) != extra {
+			t.Fatal(extra, "history hint")
+		}
 		if !omitted && utf8.RuneCountInString(got) != handoffLimit {
 			t.Fatal(utf8.RuneCountInString(got))
 		}
@@ -485,7 +488,7 @@ func TestHandoffOmitsCarriedContextWithoutRoomForAnyOfIt(t *testing.T) {
 				return []Attempt{{Harness: "a", Model: "one", Activity: []Activity{{Action: "read", Done: true, Paths: []string{strings.Repeat("長", size)}}}}}
 			}
 			h.Principal = &Pause{Batch: []string{"j1"}, Attempts: attempt(1)}
-			free := handoffLimit - utf8.RuneCountInString(Handoff(h))
+			free := handoffLimit - utf8.RuneCountInString(Handoff(h)) - utf8.RuneCountInString("\n"+historyHint)
 			h.Carried = strings.Repeat("前", handoffLimit)
 			smallest := utf8.RuneCountInString("\n"+carriedTitle+"\n"+cutMarker) + 1
 			for spare, kept := range map[int]bool{smallest - 1: false, smallest: true} {
@@ -594,5 +597,84 @@ func TestHandoffNamesBothArtifactsOfAConflictingWriter(t *testing.T) {
 	got += jobHandoff(History{}, conflicting, nil)
 	if strings.Contains(got, "/secret") || !strings.Contains(got, "Relay kept a saved patch and preserved worktree.") {
 		t.Fatal(got)
+	}
+}
+
+func TestHandoffMentionsHistoryOnlyForCutConversation(t *testing.T) {
+	long := strings.Repeat("é", itemHead+itemTail+1)
+	marked := "before" + cutMarker + carriedOmitted + "\n" + replyOmitted + "\n" + fmt.Sprintf(messagesGap, 3)
+	crowded := func() *History {
+		var pairs []string
+		for range 5 {
+			pairs = append(pairs, strings.Repeat("q", 5000), "ok")
+		}
+		return conversation(pairs...)
+	}
+	replies := func() *History {
+		reply := strings.Repeat("r", 5000)
+		return conversation("a", reply, "b", reply, "c", reply, "d", reply, "e", reply)
+	}
+	carried := func(text string, truncated bool) *History {
+		return &History{Carried: text, Renewal: &Renewal{Truncated: truncated}}
+	}
+	pendingOnly := conversation(long, "")
+	pendingOnly.Principal = &Pause{Input: long}
+	pendingReplied := conversation(long, "partial")
+	pendingReplied.Principal = &Pause{Input: long}
+	activity := conversation("short", "ok")
+	activity.Principal = &Pause{Batch: []string{"j1"}, Attempts: []Attempt{{Activity: []Activity{{Action: "read", Paths: []string{strings.Repeat("p", 2*handoffLimit)}}}}}}
+	for name, test := range map[string]struct {
+		history *History
+		cut     bool
+	}{
+		"message cut":          {conversation(long, "ok"), true},
+		"reply cut":            {conversation("ask", long), true},
+		"messages omitted":     {crowded(), true},
+		"replies omitted":      {replies(), true},
+		"carried cut":          {carried(strings.Repeat("z", 2*handoffLimit), false), true},
+		"inherited cut":        {carried("short", true), true},
+		"complete carried":     {carried("short", false), false},
+		"literal markers":      {conversation(marked, marked), false},
+		"pending only":         {pendingOnly, false},
+		"pending with reply":   {pendingReplied, false},
+		"activity only":        {activity, false},
+		"empty renewed thread": {carried("", true), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := Handoff(test.history)
+			want := 0
+			if test.cut {
+				want = 1
+			}
+			if n := strings.Count(got, historyHint); n != want || utf8.RuneCountInString(got) > handoffLimit {
+				t.Fatal(n, utf8.RuneCountInString(got))
+			}
+			if test.cut && !strings.HasSuffix(got, "\n"+historyHint+"\n"+inspectNotice) {
+				t.Fatal("hint misplaced")
+			}
+			for kind, other := range map[string]string{
+				"carried": CarryOver(test.history),
+				"worker":  jobHandoff(*test.history, Job{}, nil),
+			} {
+				if strings.Contains(other, historyHint) {
+					t.Error(kind, "mentions history")
+				}
+			}
+		})
+	}
+}
+
+func TestCarryOverReportsLostConversation(t *testing.T) {
+	h := conversation(strings.Repeat("é", itemHead+itemTail+1), "ok")
+	carried, truncated := CarryOverWithStatus(h)
+	if !truncated {
+		t.Fatal("cut not reported")
+	}
+	next := &History{Carried: carried, Renewal: &Renewal{Truncated: truncated}}
+	if _, truncated := CarryOverWithStatus(next); !truncated {
+		t.Fatal("inherited cut not reported")
+	}
+	if _, truncated := CarryOverWithStatus(conversation("short", "ok")); truncated {
+		t.Fatal("complete conversation reported as cut")
 	}
 }

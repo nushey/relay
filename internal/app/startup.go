@@ -190,11 +190,17 @@ func (a *app) discover(ctx context.Context) (bool, error) {
 	a.coord = session.New(discovery.Models)
 	a.coord.SetModelSpecs(modelSpecs(discovery.Specs))
 	a.coord.Aliases = discovery.Aliases
+	a.coord.Source = historySource{&a.conversation, a.store}
 	restored := a.conversation.snapshot()
 	a.coord.Restore(&restored)
 	a.prepareWorktrees(ctx)
 	a.publishModels()
 	return true, nil
+}
+
+type historySource struct {
+	*conversation
+	*session.Store
 }
 
 func (a *app) converse(ctx context.Context) error {

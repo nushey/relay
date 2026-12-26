@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/nushey/relay/internal/app"
+	"github.com/nushey/relay/internal/bridge"
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/harness/registry"
@@ -30,6 +31,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "mcp" {
+		check(bridge.Serve(context.Background()) == nil, "serve Relay MCP")
+		return
+	}
 	switch strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") {
 	case "codex":
 		simulateCodex()
@@ -726,7 +731,11 @@ func simulateClaude() {
 				model = value
 			}
 		}
-		if record("claude", model, request.Message.Content) {
+		quota := record("claude", model, request.Message.Content)
+		if report := os.Getenv(simulatedHistory); principal && report != "" {
+			readHistory(args, report)
+		}
+		if quota {
 			fmt.Println(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}`)
 			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true}`)
 		} else {

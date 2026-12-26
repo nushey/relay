@@ -469,3 +469,115 @@ func TestNewPausesRequestRecoveryOnce(t *testing.T) {
 		t.Fatal(err, "waiting sibling flagged as a new pause")
 	}
 }
+
+func readUntouched(t *testing.T, a *app) string {
+	t.Helper()
+	files := func() map[string]string {
+		paths, err := filepath.Glob(filepath.Join(filepath.Dir(a.store.WorktreesDir()), "*.json"))
+		if err != nil {
+			t.Error(err)
+		}
+		saved := map[string]string{}
+		for _, path := range paths {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Error(err)
+			}
+			saved[path] = string(data)
+		}
+		return saved
+	}
+	state, chat, jobs, saved := a.coord.Snapshot(), a.conversation.snapshot(), a.conversation.jobs(), files()
+	page, err := a.coord.SessionHistory(session.HistoryRequest{})
+	if err != nil {
+		t.Error(err)
+	}
+	if !reflect.DeepEqual(a.coord.Snapshot(), state) || !reflect.DeepEqual(a.conversation.snapshot(), chat) || !reflect.DeepEqual(a.conversation.jobs(), jobs) || !reflect.DeepEqual(files(), saved) {
+		t.Error("reading the history changed the session")
+	}
+	raw, err := json.Marshal(page)
+	if err != nil {
+		t.Error(err)
+	}
+	return string(raw)
+}
+
+func TestHistoryReadsDuringTurnsAndPausesChangeNothing(t *testing.T) {
+	var a *app
+	var reads []string
+	turns, quotas := 0, 2
+	a = fakeApp(t, tempStore(t, false), session.History{}, func(*app, string) (string, error) {
+		turns++
+		if turns > 1 {
+			return "reported", nil
+		}
+		a.conversation.agent.(*harnesstest.Agent).NativeID = "live-thread"
+		reads = append(reads, readUntouched(t, a))
+		for _, task := range []string{"steady", "flaky"} {
+			if _, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: task, Access: session.AccessRead}); err != nil {
+				return "", err
+			}
+		}
+		return "queued", nil
+	}, func(_, task string) (string, error) {
+		if taskName(task) != "flaky" {
+			return "done", nil
+		}
+		if quotas < 2 {
+			reads = append(reads, readUntouched(t, a))
+		}
+		if quotas > 0 {
+			quotas--
+			return "", harness.ErrQuota
+		}
+		return "done", nil
+	})
+	a.coord.Source = historySource{&a.conversation, a.store}
+
+	for _, input := range []string{"go live-thread", "/retry fake/n", "/retry fake/n"} {
+		if err := a.chat(t.Context(), input); err != nil {
+			t.Fatal(err)
+		}
+		if input != "/retry fake/n" || a.coord.IsPaused() {
+			if !a.coord.IsPaused() {
+				t.Fatal("job not paused")
+			}
+			reads = append(reads, readUntouched(t, a))
+		}
+	}
+
+	if a.coord.IsPaused() || len(reads) != 5 {
+		t.Fatalf("paused=%v reads=%d", a.coord.IsPaused(), len(reads))
+	}
+	for _, read := range reads {
+		if strings.Contains(read, "live-thread") || !strings.Contains(read, "go [redacted]") {
+			t.Fatalf("read = %s", read)
+		}
+	}
+	jobs := a.conversation.jobs()
+	entries := map[string]int{}
+	for _, entry := range a.conversation.snapshot().Entries {
+		if entry.Role == session.RoleSubagent {
+			entries[entry.JobID]++
+		}
+	}
+	if len(jobs) != 2 || len(entries) != 2 || entries[jobs[1].ID] < 2 {
+		t.Fatalf("subagent entries by job = %v, jobs = %+v", entries, jobs)
+	}
+	page, err := a.coord.SessionHistory(session.HistoryRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, exchange := range page.Exchanges {
+		for _, d := range exchange.Delegations {
+			got = append(got, fmt.Sprintf("%s %s %s", d.ID, d.Target, d.State))
+		}
+	}
+	want := []string{jobs[0].ID + " fake/m completed", jobs[1].ID + " fake/n completed"}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("delegations = %q, want %q", got, want)
+	}
+}

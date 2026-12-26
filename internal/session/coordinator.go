@@ -1,6 +1,7 @@
 package session
 
 import (
+	"crypto/rand"
 	"errors"
 	"maps"
 	"slices"
@@ -24,6 +25,8 @@ type Coordinator struct {
 	Handoff            string
 	Aliases            map[string][]string
 	Hooks              BatchHooks
+	Source             HistorySource
+	cursorKey          []byte
 	WorktreesSupported bool
 	models             map[string][]string
 	efforts            map[string]map[string]EffortSpec
@@ -37,7 +40,7 @@ type Coordinator struct {
 }
 
 func New(models map[string][]string) *Coordinator {
-	return &Coordinator{models: models, jobs: make(map[string]Job)}
+	return &Coordinator{models: models, jobs: make(map[string]Job), cursorKey: []byte(rand.Text())}
 }
 
 func (c *Coordinator) Reset() error {
