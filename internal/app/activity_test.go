@@ -43,7 +43,7 @@ func TestWorkProgressGuardsAndNoDeadlock(t *testing.T) {
 
 func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 	store := tempStore(t, false)
-	var activities []harness.ActivityEvent
+	var activities []tui.Step
 	var published [][]tui.JobView
 	var a *app
 	a = fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
@@ -58,9 +58,7 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 	a.modes.current = harness.ModeYolo
 	a.prompter.ask = func(tui.Prompt) string { return "n" }
 	a.setUI(tui.UI{
-		Activity: func(id, label string, done bool) {
-			activities = append(activities, harness.ActivityEvent{ID: id, Step: harness.Step{Detail: label}, Done: done})
-		},
+		Activity: func(s tui.Step) { activities = append(activities, s) },
 		Jobs: func(jobs []tui.JobView) {
 			published = append(published, jobs)
 		},
@@ -104,7 +102,7 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 	sawLiveActivityAndDenial := slices.ContainsFunc(published, func(list []tui.JobView) bool {
 		return len(list) == 1 &&
 			list[0].State == "running" &&
-			reflect.DeepEqual(list[0].Activity, []tui.JobActivity{{ID: "s1", Label: "read foo.go", Done: true}}) &&
+			reflect.DeepEqual(list[0].Activity, []tui.Step{{ID: "s1", Verb: "tool", Detail: "read foo.go", Done: true}}) &&
 			reflect.DeepEqual(list[0].Denied, []string{"run a command: git push"})
 	})
 	if !sawLiveActivityAndDenial {
@@ -125,10 +123,10 @@ func TestLiveActivityRepeatedIDAppendsNewJobRow(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("expected 2 job activity rows, got %+v", got)
 	}
-	if got[0].Label != "first call" || !got[0].Done {
+	if got[0].Detail != "first call" || !got[0].Done {
 		t.Fatalf("completed row was overwritten: %+v", got[0])
 	}
-	if got[1].Label != "second call" || got[1].Done {
+	if got[1].Detail != "second call" || got[1].Done {
 		t.Fatalf("new row wrong: %+v", got[1])
 	}
 }

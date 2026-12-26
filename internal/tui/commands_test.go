@@ -35,7 +35,7 @@ func TestSlashCommandAutocomplete(t *testing.T) {
 			t.Fatalf("matches[%d] = %q, want %q", i, matches[i].Name, want)
 		}
 	}
-	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Commands") || !strings.Contains(view, "Show help") {
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "4 of 4") || !strings.Contains(view, "Show help") {
 		t.Fatalf("popup missing from view:\n%s", view)
 	}
 
@@ -82,7 +82,7 @@ func TestSlashCommandAutocomplete(t *testing.T) {
 	}
 }
 
-func TestCommandPopupFullListAndOverflow(t *testing.T) {
+func TestCommandListScrolls(t *testing.T) {
 	cmds := []CommandHint{
 		{Name: "/default", Description: "Set defaults"},
 		{Name: "/diff", Description: "Show diff"},
@@ -95,31 +95,19 @@ func TestCommandPopupFullListAndOverflow(t *testing.T) {
 		{Name: "/retry", Description: "Retry paused"},
 		{Name: "/skill", Description: "List skills"},
 	}
-	m := &model{config: Config{Commands: cmds}, width: 80, height: 24, jobBarRow: -1}
+	m := &model{config: Config{Commands: cmds}, width: 80, height: 24, jobRow: -1}
 	chat := make(chan string, 1)
 	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
 	typeText(m, "/")
 
-	tallView := ansi.Strip(m.View().Content)
-	if strings.Contains(tallView, "Commands (") || !strings.Contains(tallView, "Commands ") {
-		t.Fatalf("expected unclipped Commands header on 24-row terminal:\n%s", tallView)
-	}
-	for _, c := range cmds {
-		if !strings.Contains(tallView, c.Name) {
-			t.Fatalf("command %q missing on 24-row terminal:\n%s", c.Name, tallView)
-		}
-	}
-
-	m.height = 14
-	shortView := ansi.Strip(m.View().Content)
-	if !strings.Contains(shortView, "Commands (1/10)") {
-		t.Fatalf("expected overflow counter on short terminal:\n%s", shortView)
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "› /default") || !strings.Contains(view, "10 of 10") || !strings.Contains(view, "/mode ") || strings.Contains(view, "/skill") {
+		t.Fatalf("expected the first six commands:\n%s", view)
 	}
 	for range 9 {
 		m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	}
-	endView := ansi.Strip(m.View().Content)
-	if !strings.Contains(endView, "Commands (10/10)") || !strings.Contains(endView, "/skill") {
-		t.Fatalf("expected scrolled overflow counter and last command:\n%s", endView)
+	if view = ansi.Strip(m.View().Content); !strings.Contains(view, "› /skill") || strings.Contains(view, "/default") {
+		t.Fatalf("expected the last command:\n%s", view)
 	}
 }

@@ -31,7 +31,7 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 			Models:   func(list []string) { emit(modelsMsg(slices.Clone(list))) },
 			Skills:   func(list []Skill) { emit(skillsMsg(slices.Clone(list))) },
 			Work:     func(w Work) { emit(workMsg(w)) },
-			Activity: func(id, label string, done bool) { emit(activityMsg{id: id, label: label, done: done}) },
+			Activity: func(s Step) { emit(stepMsg(s)) },
 			Jobs:     func(list []JobView) { emit(jobsMsg(cloneJobs(list))) },
 			BindCycle: func(fn func()) {
 				cycleMu.Lock()
@@ -54,7 +54,7 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 		}
 	}
 	root, _ := os.Getwd()
-	program := tea.NewProgram(&model{ctx: ctx, config: cfg, events: events, onCycleMode: onCycle, width: 80, height: 24, jobBarRow: -1, markdown: markdownCache{root: root}}, tea.WithContext(ctx))
+	program := tea.NewProgram(&model{ctx: ctx, config: cfg, events: events, onCycleMode: onCycle, width: 80, height: 24, jobRow: -1, markdown: markdownCache{root: root}}, tea.WithContext(ctx))
 	_, uiErr := program.Run()
 	cancel()
 	runErr := <-done

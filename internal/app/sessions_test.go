@@ -46,7 +46,7 @@ func TestNewAndClearResetSession(t *testing.T) {
 			a.skills = map[string][]harness.Skill{"fake": {{Name: "review", Description: "Review"}}}
 			a.prompter.grants = map[string]bool{"go test": true}
 			a.prompter.edits = true
-			a.activity.jobActivity = map[string][]tui.JobActivity{"j1": {{ID: "a1", Label: "work", Done: true}}}
+			a.activity.jobActivity = map[string][]tui.Step{"j1": {{ID: "a1", Detail: "work", Done: true}}}
 			a.modes.workers = map[string]*workerSlot{"j1": {}}
 			a.coord.Handoff = "old handoff"
 			a.coord.Principal = &session.Pause{Input: "paused"}
@@ -206,7 +206,7 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 
 	a.conversation.history = s2
 	a.prompter.grants = map[string]bool{"go test": true}
-	a.activity.jobActivity = map[string][]tui.JobActivity{"old": {{ID: "a", Label: "x", Done: true}}}
+	a.activity.jobActivity = map[string][]tui.Step{"old": {{ID: "a", Detail: "x", Done: true}}}
 	oldAgent := a.conversation.agent
 
 	output.Reset()

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,7 +11,7 @@ import (
 )
 
 func TestOutputIsSanitizedAndScrolls(t *testing.T) {
-	m := &model{width: 50, height: 8}
+	m := &model{width: 50, height: 5}
 	m.Update(entryMsg{Role: RoleSystem, Text: "older\n\x1b]52;c;payload\x07\x1b[2J\nmiddle\nlater\nnewest"})
 	if strings.ContainsAny(m.entries[0].Text, "\x1b\x07") {
 		t.Fatalf("stored terminal controls: %q", m.entries[0].Text)
@@ -24,52 +25,37 @@ func TestOutputIsSanitizedAndScrolls(t *testing.T) {
 	}
 }
 
-func TestPermissionAndQuestionRendering(t *testing.T) {
-	m := &model{width: 80, height: 24}
-	m.addEntry(Entry{Role: RolePermission, Title: "Subagent · claude/sonnet", Action: "use bash", Text: `{"command":"go test ./...","cwd":"/repo"}`})
+func TestApprovalIsNotRepeatedInTheTranscript(t *testing.T) {
+	m := &model{width: 80, height: 24, jobRow: -1}
+	m.addEntry(Entry{Role: RolePermission, Title: "claude/sonnet", Action: "use bash", Text: "{}"})
 	reply := make(chan string, 1)
-	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow? [y once/s session/N] ", Session: true}, reply})
-	if len(m.entries) != 1 {
-		t.Fatalf("questionMsg duplicated prompt as system entry: %+v", m.entries)
-	}
+	m.Update(questionMsg{Prompt{Kind: Permission, Title: "claude/sonnet", Action: "use bash", Detail: `{"command":"go test ./...","cwd":"/repo"}`, Session: true}, reply})
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Permission · Subagent · claude/sonnet", "use bash", `"command": "go test ./..."`, "Allow? [y once/s session/N]", "[y] Allow once", "[s] Allow for this session", "[n] Deny"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("missing %q in permission view:\n%s", want, view)
+	for _, want := range []string{"▲ claude/sonnet wants to use bash", `"command": "go test ./..."`, "› n  Deny", "  y  Allow once", "  s  Allow for this session"} {
+		if strings.Count(view, want) != 1 {
+			t.Fatalf("%q appears %d times:\n%s", want, strings.Count(view, want), view)
 		}
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	<-reply
-
-	mLegacy := &model{width: 80, height: 24}
-	mLegacy.addEntry(Entry{Role: RolePermission, Title: "edit files", Text: "a.go"})
-	legacyPlain := ansi.Strip(strings.Join(mLegacy.rows(), "\n"))
-	if strings.Contains(legacyPlain, "Permission · edit files") || !strings.Contains(legacyPlain, "▎ edit files") {
-		t.Fatalf("legacy permission entry without Action rendered unexpectedly:\n%s", legacyPlain)
+	if view = ansi.Strip(m.View().Content); !strings.Contains(view, `Denied · use bash: {"command":"go test ./..."`) {
+		t.Fatalf("the decision does not say what was denied:\n%s", view)
 	}
+}
 
-	m2 := &model{width: 80, height: 24}
-	m2.addEntry(Entry{Role: RoleQuestion, Title: "Question 1/2 · Approach", Text: "Which option do you prefer?\n1. Minimal: Keep existing structure\n2. Rewrite: Start fresh"})
-	m2.Update(questionMsg{Prompt{Kind: Question, Text: "Option number (empty or Esc cancels): "}, reply})
-	if len(m2.entries) != 1 {
-		t.Fatalf("questionMsg duplicated question prompt as system entry: %+v", m2.entries)
-	}
-	qview := ansi.Strip(m2.View().Content)
-	for _, want := range []string{"Question 1/2 · Approach", "Which option do you prefer?", "1. Minimal", "Keep existing structure", "2. Rewrite", "Start fresh", "Option number (empty or Esc cancels):"} {
-		if !strings.Contains(qview, want) {
-			t.Fatalf("missing %q in question view:\n%s", want, qview)
+func TestQuestionRendering(t *testing.T) {
+	m := &model{width: 80, height: 24, jobRow: -1}
+	m.addEntry(Entry{Role: RoleQuestion, Title: "Question 1/2 · Approach", Text: "Which option do you prefer?\n1. Minimal: Keep existing structure\n2. Rewrite: Start fresh"})
+	m.Update(questionMsg{Prompt{Kind: Question, Text: "Option number (empty or Esc cancels): "}, make(chan string, 1)})
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Question 1/2 · Approach", "Which option do you prefer?", "1  Minimal   Keep existing structure", "2  Rewrite   Start fresh", "▲ Option number (empty or Esc cancels):"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in question view:\n%s", want, view)
 		}
 	}
-
-	for _, width := range []int{24, 40, 80} {
+	for _, width := range []int{8, 24, 40, 80} {
 		m.width = width
 		for _, row := range m.rows() {
-			if lipgloss.Width(row) > width {
-				t.Fatalf("permission row overflows width %d: %q", width, ansi.Strip(row))
-			}
-		}
-		m2.width = width
-		for _, row := range m2.rows() {
 			if lipgloss.Width(row) > width {
 				t.Fatalf("question row overflows width %d: %q", width, ansi.Strip(row))
 			}
@@ -77,52 +63,50 @@ func TestPermissionAndQuestionRendering(t *testing.T) {
 	}
 }
 
-func TestLiveActivityLifecycleAndSpacing(t *testing.T) {
-	m := &model{width: 80, height: 24, jobBarRow: -1}
-	m.Update(workMsg{Agent: "Orchestrator · claude/sonnet", Cancel: func() {}})
-	m.Update(activityMsg{id: "t1", label: "Running go test\x1b[2J", done: false})
-	m.Update(activityMsg{id: "t2", label: "Reading main.go", done: false})
+func TestTurnsNameTheSpeakerOnlyWhenItChanges(t *testing.T) {
+	m := &model{width: 60, height: 24}
+	for _, e := range []Entry{
+		{Role: RoleUser, Text: "one"},
+		{Role: RoleOrchestrator, Title: "codex/gpt", Text: "first"},
+		{Role: RoleUser, Text: "two"},
+		{Role: RoleOrchestrator, Title: "codex/gpt", Text: "second"},
+		{Role: RoleSubagent, Title: "claude/opus", Text: "third"},
+		{Role: RoleOrchestrator, Title: "codex/gpt", Text: "fourth"},
+		{Role: RoleError, Text: "claude stopped\nUse /retry"},
+		{Role: RoleSystem, Text: "Base branch set to dev"},
+	} {
+		m.addEntry(e)
+	}
+	var got []string
+	for _, row := range m.rows() {
+		got = append(got, strings.TrimRight(ansi.Strip(row), " "))
+	}
+	want := []string{"› one", "", "  codex/gpt", "  first", "", "› two", "", "  second", "", "  subagent claude/opus", "  third", "", "  codex/gpt", "  fourth", "", "✕ claude stopped", "  Use /retry", "", "  Base branch set to dev"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("rows = %q, want %q", got, want)
+	}
+}
 
-	if len(m.entries) != 2 {
-		t.Fatalf("entries = %+v, want 2", m.entries)
+func TestLiveStepsLifecycle(t *testing.T) {
+	m := &model{width: 80, height: 24, jobRow: -1}
+	m.Update(workMsg{Agent: "claude/sonnet", Cancel: func() {}})
+	m.Update(stepMsg{ID: "t1", Verb: "run", Detail: "go test\x1b[2J\nnow"})
+	m.Update(stepMsg{ID: "t2", Verb: "read", Detail: "main.go"})
+	if len(m.entries) != 2 || m.entries[0].Step.Detail != "go test[2J now" {
+		t.Fatalf("entries = %+v", m.entries)
 	}
-	if strings.Contains(m.entries[0].Title, "\x1b") {
-		t.Fatalf("activity label not sanitized: %q", m.entries[0].Title)
-	}
-
-	rows := m.rows()
-	if len(rows) != 2 {
-		t.Fatalf("consecutive activity entries should not have blank lines between them, got %d rows: %q", len(rows), rows)
-	}
-	plain := ansi.Strip(strings.Join(rows, "\n"))
-	if !strings.Contains(plain, "◌ Running go test") || !strings.Contains(plain, "◌ Reading main.go") {
-		t.Fatalf("missing running indicators:\n%s", plain)
-	}
-
-	m.Update(activityMsg{id: "t1", label: "Running go test", done: true})
-	if len(m.entries) != 2 || !m.entries[0].Done {
-		t.Fatalf("t1 should be updated in place: %+v", m.entries)
-	}
-	m.Update(workMsg{})
+	m.Update(stepMsg{ID: "t1", Verb: "run", Detail: "go test", Failure: "exit 1", Done: true})
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "✓ Running go test") || !strings.Contains(view, "◌ Reading main.go") {
-		t.Fatalf("activity not preserved after turn end:\n%s", view)
+	if len(m.entries) != 2 || !strings.Contains(view, "✕ run     go test ") || !strings.Contains(view, " exit 1 \n  read    main.go") {
+		t.Fatalf("t1 should be updated in place:\n%s", view)
 	}
-
 	m.scroll = 1
-	m.Update(activityMsg{id: "t3", label: "Editing file.go", done: false})
+	m.Update(stepMsg{ID: "t3", Verb: "edit", Detail: "file.go"})
 	if m.scroll != 2 {
-		t.Fatalf("scroll offset not preserved on new activity: scroll=%d", m.scroll)
+		t.Fatalf("scroll offset not preserved on a new step: scroll=%d", m.scroll)
 	}
-
-	m.Update(activityMsg{id: "t1", label: "Running go test second time", done: false})
-	if len(m.entries) != 4 {
-		t.Fatalf("reused completed activity id should append new row, got %+v", m.entries)
-	}
-	if !m.entries[0].Done || m.entries[0].Title != "Running go test" {
-		t.Fatalf("completed t1 entry was overwritten: %+v", m.entries[0])
-	}
-	if m.entries[3].Done || m.entries[3].ID != "t1" || m.entries[3].Title != "Running go test second time" {
-		t.Fatalf("new t1 entry wrong: %+v", m.entries[3])
+	m.Update(stepMsg{ID: "t1", Verb: "run", Detail: "go vet"})
+	if len(m.entries) != 4 || m.entries[0].Step.Detail != "go test" || m.entries[3].Step.Detail != "go vet" {
+		t.Fatalf("a reused id should append a new step: %+v", m.entries)
 	}
 }

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -11,79 +12,41 @@ func (m *model) View() tea.View {
 	width := max(1, m.width)
 	height := max(1, m.height)
 	if m.viewingDiff() {
-		m.jobBarRow, m.jobSpans = -1, nil
+		m.jobRow, m.jobIDs = -1, nil
 		return fullScreen(m.diffScreen(width, height), height)
 	}
-
-	panel, hints, cursorX, cursorRow := m.renderPanel(width, height)
-	jobIdx := m.selectedJobIdx()
-	if jobIdx >= 0 {
-		hints = "Esc Back to chat · F3 Next job · " + hints
-		if m.jobScroll > 0 {
-			hints = "↑ Scrolled · " + hints
-		}
-	} else {
-		if len(m.jobs) > 0 {
-			hints = "F3 Jobs · " + hints
-		}
-		if m.scroll > 0 {
-			hints = "↑ Scrolled · " + hints
-		}
+	p := m.panel(width, height)
+	space := max(0, height-len(p.rows))
+	screen := append(m.body(width, space), p.rows...)
+	cut := max(0, len(screen)-height)
+	screen = screen[cut:]
+	if m.jobRow >= 0 {
+		m.jobRow += space - cut
 	}
-
-	if m.quitArmed {
-		hints = "Press Ctrl+C again to quit"
-	}
-
-	screen := []string{m.renderHeader(width)}
-	if height >= 6 {
-		screen = append(screen, styleBorder.Render(strings.Repeat("─", width)))
-	}
-
-	jobBar := m.renderJobBar(width)
-	barLines := 0
-	if jobBar != "" {
-		barLines = 1
-	}
-
-	space := max(0, height-len(screen)-barLines-len(panel)-1)
-	if jobIdx >= 0 {
-		rows := m.renderJobDetail(m.jobs[jobIdx], width)
-		top := max(0, min(m.jobScroll, max(0, len(rows)-space)))
-		bottom := min(len(rows), top+space)
-		screen = append(screen, rows[top:bottom]...)
-		for i := bottom - top; i < space; i++ {
-			screen = append(screen, "")
-		}
-	} else if len(m.entries) == 0 && space >= 3 {
-		screen = append(screen, renderEmpty(width, space, m.status.Loading)...)
-	} else {
-		rows := m.rows()
-		bottom := max(0, len(rows)-m.scroll)
-		top := max(0, bottom-space)
-		screen = append(screen, rows[top:bottom]...)
-		for i := bottom - top; i < space; i++ {
-			screen = append(screen, "")
-		}
-	}
-
-	if jobBar != "" {
-		m.jobBarRow = len(screen)
-		screen = append(screen, jobBar)
-	} else {
-		m.jobBarRow = -1
-		m.jobSpans = nil
-	}
-
-	panelTop := len(screen)
-	screen = append(screen, panel...)
-	screen = append(screen, styleDim.Render(clip(" "+hints, width)))
-
 	view := fullScreen(screen, height)
-	if cursorRow >= 0 && panelTop+cursorRow < height {
-		view.Cursor = tea.NewCursor(cursorX, panelTop+cursorRow)
+	if row := space - cut + p.cursorRow; p.cursorRow >= 0 && row >= 0 {
+		view.Cursor = tea.NewCursor(p.cursorX, row)
 	}
 	return view
+}
+
+func (m *model) body(width, space int) []string {
+	var rows []string
+	top := 0
+	switch jobIdx := m.selectedJobIdx(); {
+	case jobIdx >= 0:
+		rows = m.renderJobDetail(m.jobs[jobIdx], width)
+		top = max(0, min(m.jobScroll, len(rows)-space))
+	case len(m.entries) == 0:
+		return renderEmpty(width, space, m.status.Loading)
+	default:
+		rows = m.rows()
+		top = max(0, len(rows)-m.scroll-space)
+		rows = rows[:max(0, len(rows)-m.scroll)]
+	}
+	screen := make([]string, space)
+	copy(screen, rows[top:])
+	return screen
 }
 
 func fullScreen(screen []string, height int) tea.View {
@@ -95,103 +58,79 @@ func fullScreen(screen []string, height int) tea.View {
 	return view
 }
 
-func (m *model) renderHeader(width int) string {
-	mark := "⇄ Relay"
-	if width < 56 {
-		mark = "⇄ R"
+func (m *model) statusLine(width int, keys string) string {
+	right := m.modeLine()
+	if m.quitArmed {
+		return line{{styleStrong, "  ctrl+c again to quit"}}.render(width, right)
 	}
-	left := " " + styleLime.Render(mark)
-	leftWidth := 1 + cells(mark)
-
-	badgeText, badgeStyled := m.statusBadge()
-	badgeWidth := cells(badgeText) + 1
-	right := badgeStyled + " "
-	modePlain := m.status.Mode
-	if m.status.Mode != "" {
-		modeStyled := modeStyle(m.status.Mode).Render(m.status.Mode)
-		if m.status.PendingMode != "" && m.status.PendingMode != m.status.Mode {
-			modePlain += " → " + m.status.PendingMode
-			modeStyled += styleDim.Render(" → ") + styleAmber.Render(m.status.PendingMode)
+	right = append(m.alerts(), right...)
+	if keys != "" {
+		return line{{styleDim, "  " + keys}}.render(width, right)
+	}
+	room := width - right.width() - 3
+	facts := m.facts()
+	for i, l := range facts {
+		if l.width() <= room || i == len(facts)-1 {
+			return l.render(width, right)
 		}
-		right = modeStyled + "  " + right
-		badgeWidth += cells(modePlain) + 2
 	}
-
-	avail := width - leftWidth - badgeWidth
-	if avail < 1 {
-		return clip(" "+strings.TrimLeft(modePlain+" "+mark, " "), width)
-	}
-
-	meta := ""
-	metaWidth := 0
-	repoLabel := m.status.Repo
-	if repoLabel != "" && m.status.Branch != "" {
-		repoLabel += " (" + m.status.Branch + ")"
-	} else if m.status.Branch != "" {
-		repoLabel = m.status.Branch
-	}
-	target := m.status.Target
-	if target != "" && m.status.Effort != "" {
-		target += " (" + m.status.Effort + ")"
-	}
-	figures, figuresWidth := "", 0
-	if target != "" {
-		figures, figuresWidth = m.figures(avail - 4 - cells(target))
-	}
-	room := avail - figuresWidth
-	switch {
-	case target != "" && repoLabel != "" && room >= cells(target)+cells(repoLabel)+7:
-		meta = "   " + stylePrimary.Render(target) + styleDim.Render(" · "+repoLabel)
-		metaWidth = 3 + cells(target) + 3 + cells(repoLabel)
-	case target != "" && m.status.Repo != "" && room >= cells(target)+cells(m.status.Repo)+7:
-		meta = "   " + stylePrimary.Render(target) + styleDim.Render(" · "+m.status.Repo)
-		metaWidth = 3 + cells(target) + 3 + cells(m.status.Repo)
-	case target != "" && avail >= 6:
-		clipped := clip(target, avail-4)
-		meta = "   " + stylePrimary.Render(clipped)
-		metaWidth = 3 + cells(clipped)
-	case repoLabel != "" && avail >= 6:
-		repo := clip(repoLabel, avail-4)
-		meta = "   " + styleDim.Render(repo)
-		metaWidth = 3 + cells(repo)
-	}
-
-	meta += figures
-	metaWidth += figuresWidth
-
-	gap := max(1, width-leftWidth-metaWidth-badgeWidth)
-	return left + meta + strings.Repeat(" ", gap) + right
+	return line{}.render(width, right)
 }
 
-func (m *model) figures(budget int) (styled string, width int) {
-	quota := m.status.Quota
-	contextWidth := 0
-	if m.status.Context != "" {
-		contextWidth = 3 + cells(m.status.Context)
+func (m *model) modeLine() line {
+	if m.status.Mode == "" {
+		return nil
 	}
-	bothFitShort := contextWidth > 0 && contextWidth+3+cells(m.status.QuotaShort) <= budget
-	if 3+cells(quota) > budget || bothFitShort && contextWidth+3+cells(quota) > budget {
-		quota = m.status.QuotaShort
+	mode := line{{modeStyle(m.status.Mode), m.status.Mode}}
+	if pending := m.status.PendingMode; pending != "" && pending != m.status.Mode {
+		mode = append(mode, span{styleDim, " → " + pending})
 	}
-	texts := [2]string{m.status.Context, quota}
-	high := [2]bool{m.status.ContextHigh, m.status.QuotaLow}
-	order := [2]int{0, 1}
-	if high[1] && !high[0] {
-		order = [2]int{1, 0}
-	}
-	var shown [2]string
-	for _, i := range order {
-		if texts[i] == "" || width+3+cells(texts[i]) > budget {
-			continue
+	return mode
+}
+
+func (m *model) alerts() line {
+	var alerts line
+	add := func(style lipgloss.Style, text string) {
+		gap := ""
+		if m.status.Mode != "" {
+			gap = "   "
 		}
-		style := styleDim
-		if high[i] {
-			style = styleAmber
-		}
-		width += 3 + cells(texts[i])
-		shown[i] = styleDim.Render(" · ") + style.Render(texts[i])
+		alerts = append(alerts, span{style, text}, span{styleDim, gap})
 	}
-	return shown[0] + shown[1], width
+	if m.scroll > 0 && m.selectedJobIdx() < 0 {
+		add(styleDim, fmt.Sprintf("%d lines below", m.scroll))
+	}
+	if m.status.State != "" {
+		add(styleAmber, "▲ "+m.status.State)
+	}
+	if m.status.ContextHigh {
+		add(styleAmber, m.status.Context)
+	}
+	if m.status.QuotaLow {
+		add(styleAmber, m.status.QuotaShort)
+	}
+	return alerts
+}
+
+func (m *model) facts() []line {
+	place := m.status.Repo
+	if m.status.Branch != "" {
+		place = strings.TrimSpace(place + " " + m.status.Branch)
+	}
+	target := m.status.Target
+	if target == "" {
+		return []line{{{styleDim, "  " + place}}, {{styleDim, "  " + m.status.Repo}}}
+	}
+	full := target
+	if m.status.Effort != "" {
+		full += " " + m.status.Effort
+	}
+	return []line{
+		{{styleMuted, "  " + full}, {styleDim, "   " + place}},
+		{{styleMuted, "  " + full}, {styleDim, "   " + m.status.Repo}},
+		{{styleMuted, "  " + full}},
+		{{styleMuted, "  " + target}},
+	}
 }
 
 func modeStyle(mode string) lipgloss.Style {
@@ -201,71 +140,28 @@ func modeStyle(mode string) lipgloss.Style {
 	case "auto":
 		return styleAmber
 	}
-	return styleMuted
-}
-
-func (m *model) statusBadge() (string, string) {
-	switch {
-	case m.kind() == Permission:
-		return "▲ Permission", styleAmber.Render("▲ Permission")
-	case m.kind() == Confirm:
-		return "▲ Confirmation", styleAmber.Render("▲ Confirmation")
-	case m.selecting():
-		return "● Select", styleLime.Render("● Select")
-	case m.picking:
-		return "● Select model", styleLime.Render("● Select model")
-	case m.pickingDefault:
-		return "● Default model", styleLime.Render("● Default model")
-	case m.pickingSkill:
-		return "● Select skill", styleLime.Render("● Select skill")
-	case m.question():
-		return "▲ Answer pending", styleAmber.Render("▲ Answer pending")
-	case m.chat() && m.status.State != "":
-		text := "● " + m.status.State
-		return text, styleAmber.Render(text)
-	case m.chat():
-		return "● Ready", styleLime.Render("● Ready")
-	case m.stopping:
-		return "◌ Cancelling…", styleAmber.Render("◌ Cancelling…")
-	case m.work.Cancel != nil:
-		text := "◌ Working " + m.elapsed()
-		return text, styleMuted.Render(text)
-	case m.status.Loading != "":
-		if len(m.entries) == 0 {
-			return "◌ Loading…", styleMuted.Render("◌ Loading…")
-		}
-		text := "◌ " + m.status.Loading
-		return text, styleMuted.Render(text)
-	default:
-		return "◌ Working…", styleMuted.Render("◌ Working…")
-	}
+	return styleDim
 }
 
 func renderEmpty(width, space int, loading string) []string {
-	lines := make([]string, space)
-	mid := space / 2
-	mark := clip("⇄ Relay", max(1, width))
-	if space >= 4 && mid > 0 {
-		mid--
+	rows := make([]string, space)
+	if space == 0 {
+		return rows
 	}
-	lines[mid] = centerStyled(mark, styleLime.Render(mark), width)
-	if mid+1 < space {
-		if loading != "" {
-			plain := clip("◌ "+loading, max(1, width-2))
-			styled := styleMuted.Render(plain)
-			if rest, ok := strings.CutPrefix(plain, "◌ "); ok {
-				styled = styleMuted.Render("◌ ") + styleMuted.Render(rest)
-			}
-			lines[mid+1] = centerStyled(plain, styled, width)
-		} else {
-			clipped := clip("Multi-model chat · F2 model · /help commands", max(1, width-2))
-			lines[mid+1] = centerStyled(clipped, styleDim.Render(clipped), width)
-		}
+	mark := line{{styleStrong, "⇄ Relay"}}
+	help := line{{styleMuted, "/"}, {styleDim, " commands   "}, {styleMuted, "f2"}, {styleDim, " model   "}, {styleMuted, "shift+tab"}, {styleDim, " mode"}}
+	if loading != "" {
+		help = line{{styleDim, loading}}
 	}
-	return lines
+	top := max(0, (space-3)/2)
+	rows[top] = centered(mark, width)
+	if top+2 < space {
+		rows[top+2] = centered(help, width)
+	}
+	return rows
 }
 
-func centerStyled(plain, styled string, width int) string {
-	pad := max(0, (width-cells(plain))/2)
-	return strings.Repeat(" ", pad) + styled
+func centered(l line, width int) string {
+	gap := strings.Repeat(" ", max(0, (width-l.width())/2))
+	return append(line{{stylePrimary, gap}}, l...).render(width, nil)
 }

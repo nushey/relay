@@ -45,7 +45,7 @@ func (a *app) chat(ctx context.Context, text string) error {
 	turnCtx, cancel := a.modes.beginTurn(ctx)
 	defer a.modes.endTurn(ctx)
 	defer cancel()
-	a.activity.setWork(tui.Work{Agent: "Orchestrator · " + a.conversation.target(), Cancel: cancel})
+	a.activity.setWork(tui.Work{Agent: a.conversation.target(), Cancel: cancel})
 	defer func() { a.activity.setWork(tui.Work{}) }()
 	a.coord.Hooks = batchHooks{a, ctx}
 	run := &turnRun{app: a, ctx: ctx, turnCtx: turnCtx}
@@ -134,7 +134,7 @@ func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
 		return "", nil
 	}
 	t.limits.use(name)
-	t.activity.working("Orchestrator · " + t.conversation.target())
+	t.activity.working(t.conversation.target())
 	text, err := t.conversation.turn(t.turnCtx, agent, input)
 	t.observe()
 	if text != "" {

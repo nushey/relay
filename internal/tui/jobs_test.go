@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,20 +17,20 @@ func finishedAndRunningJobs() []JobView {
 			Observed: "gpt-5",
 			Result:   "All **tests** passed.\n" + strings.Repeat("line\n", 15),
 			Denied:   []string{"run a command: rm -rf /"},
-			Activity: []JobActivity{{ID: "a1", Label: "go test ./...", Done: true}},
+			Activity: []Step{{ID: "a1", Verb: "run", Detail: "go test ./...", Done: true}},
 		},
 		{
 			ID:       "j2",
 			Target:   "claude/sonnet",
 			State:    "running",
 			Error:    "partial warning",
-			Activity: []JobActivity{{ID: "a2", Label: "Editing dialog.go", Done: false}},
+			Activity: []Step{{ID: "a2", Verb: "edit", Detail: "dialog.go"}},
 		},
 	}
 }
 
 func TestJobNavigation(t *testing.T) {
-	m := &model{width: 80, height: 18, jobBarRow: -1}
+	m := &model{width: 80, height: 18, jobRow: -1}
 	chat := make(chan string, 1)
 	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
 	m.Update(entryMsg{Role: RoleOrchestrator, Title: "claude/sonnet", Text: "Main chat message"})
@@ -49,11 +50,14 @@ func TestJobNavigation(t *testing.T) {
 	}
 
 	m.View()
-	if m.jobBarRow < 0 || len(m.jobSpans) != 2 {
-		t.Fatalf("job bar layout not recorded: row=%d spans=%+v", m.jobBarRow, m.jobSpans)
+	if m.jobRow < 0 || !slices.Equal(m.jobIDs, []string{"j2", "j1"}) {
+		t.Fatalf("job rows not recorded: row=%d ids=%v", m.jobRow, m.jobIDs)
 	}
-	first := m.jobSpans[0]
-	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: first.start + 1, Y: m.jobBarRow})
+	clickFirst := func() {
+		m.View()
+		m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 3, Y: m.jobRow + 1})
+	}
+	clickFirst()
 	if m.selectedJobID != "j1" {
 		t.Fatalf("clicking first job did not select j1, got %q", m.selectedJobID)
 	}
@@ -74,8 +78,8 @@ func TestJobNavigation(t *testing.T) {
 		t.Fatalf("second Esc should cancel turn, cancelled=%d", cancelled)
 	}
 
-	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: first.start + 1, Y: m.jobBarRow})
-	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: first.start + 1, Y: m.jobBarRow})
+	clickFirst()
+	clickFirst()
 	if m.selectedJobID != "" {
 		t.Fatalf("clicking selected job should toggle off, got %q", m.selectedJobID)
 	}

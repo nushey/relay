@@ -58,11 +58,20 @@ const (
 
 type Entry struct {
 	Role   Role
-	ID     string
 	Title  string
 	Action string
 	Text   string
-	Done   bool
+	Step   Step
+	Fold   bool
+}
+
+type Step struct {
+	ID      string
+	Verb    string
+	Detail  string
+	Files   []string
+	Failure string
+	Done    bool
 }
 
 type Status struct {
@@ -87,12 +96,6 @@ type Skill struct {
 	Description string
 }
 
-type JobActivity struct {
-	ID    string
-	Label string
-	Done  bool
-}
-
 type JobView struct {
 	ID            string
 	Target        string
@@ -101,7 +104,7 @@ type JobView struct {
 	Result        string
 	Error         string
 	Denied        []string
-	Activity      []JobActivity
+	Activity      []Step
 	Access        string
 	ConflictFiles []string
 	WorktreePath  string
@@ -147,7 +150,7 @@ type UI struct {
 	Models    func([]string)
 	Skills    func([]Skill)
 	Work      func(Work)
-	Activity  func(id, label string, done bool)
+	Activity  func(Step)
 	Jobs      func([]JobView)
 	BindCycle func(func())
 	Reset     func()
@@ -157,6 +160,13 @@ type UI struct {
 func (u UI) Entry(role Role, title, text string) {
 	if u.Emit != nil {
 		u.Emit(Entry{Role: role, Title: title, Text: text})
+	}
+}
+
+// Note emits a system line that folds away with the steps around it.
+func (u UI) Note(text string) {
+	if u.Emit != nil {
+		u.Emit(Entry{Role: RoleSystem, Text: text, Fold: true})
 	}
 }
 
@@ -184,9 +194,9 @@ func (u UI) SetWork(w Work) {
 	}
 }
 
-func (u UI) SetActivity(id, label string, done bool) {
+func (u UI) SetActivity(s Step) {
 	if u.Activity != nil {
-		u.Activity(id, label, done)
+		u.Activity(s)
 	}
 }
 

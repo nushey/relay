@@ -18,11 +18,15 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 	m.quitArmed = false
 	switch key.String() {
+	case "ctrl+o":
+		m.allSteps = !m.allSteps
+		m.clampScroll()
+		return nil
 	case "pgup":
-		m.scrollBy(max(1, m.pageStep()))
+		m.page(1)
 		return nil
 	case "pgdown":
-		m.scrollBy(-max(1, m.pageStep()))
+		m.page(-1)
 		return nil
 	}
 	if m.permission() {
@@ -50,11 +54,12 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *model) consentKey(key tea.KeyPressMsg) {
+	choices := m.approvals()
 	switch strings.ToLower(key.String()) {
 	case "up":
-		m.scrollBy(1)
+		m.consent = choices[max(0, m.approvalChoice()-1)].key
 	case "down":
-		m.scrollBy(-1)
+		m.consent = choices[min(len(choices)-1, m.approvalChoice()+1)].key
 	case "y", "n":
 		m.consent = strings.ToLower(key.String())
 	case "s":

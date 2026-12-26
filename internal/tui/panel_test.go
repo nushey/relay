@@ -22,7 +22,7 @@ func TestSessionGrantIsOfferedOnlyWhenAvailable(t *testing.T) {
 		t.Fatalf("session grant = %q", got)
 	}
 	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow?"}, reply})
-	if view := m.View().Content; !strings.Contains(view, "Allow once") || strings.Contains(view, "[s]") {
+	if view := m.View().Content; !strings.Contains(view, "Allow once") || strings.Contains(view, "  s  ") {
 		t.Fatal(view)
 	}
 	press('s')
@@ -32,12 +32,11 @@ func TestSessionGrantIsOfferedOnlyWhenAvailable(t *testing.T) {
 	}
 }
 
-func TestInputBoxGrows(t *testing.T) {
+func TestComposerGrows(t *testing.T) {
 	m := &model{width: 40, height: 30}
 	m.draft.insert(strings.Repeat("row\n", 14) + "last")
-	panel, _, _, cursorRow := m.renderPanel(40, 30)
-	if len(panel) != 12 || cursorRow != 10 {
-		t.Fatalf("panel rows = %d, cursor row = %d", len(panel), cursorRow)
+	if p := m.panel(40, 30); len(p.rows) != 12 || p.cursorRow != 10 {
+		t.Fatalf("panel rows = %d, cursor row = %d", len(p.rows), p.cursorRow)
 	}
 }
 
@@ -55,7 +54,7 @@ func TestPermissionShowsTheWholeCommand(t *testing.T) {
 			t.Fatalf("missing %q:\n%s", want, view)
 		}
 	}
-	if view = ask(strings.Repeat("echo step\n", 29) + "rm -rf /"); !strings.Contains(view, "⋯ 19 more lines") {
+	if view = ask(strings.Repeat("echo step\n", 29) + "rm -rf /"); !strings.Contains(view, "⋯ 15 more lines") {
 		t.Fatalf("hidden lines are not announced:\n%s", view)
 	}
 }

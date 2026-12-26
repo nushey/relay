@@ -28,7 +28,7 @@ func TestModelPickerUsesStructuredModels(t *testing.T) {
 	if !m.picking || !reflect.DeepEqual(m.models, []string{"codex/model-first", "claude/model-second"}) {
 		t.Fatalf("picker state = %v, choices = %v", m.picking, m.models)
 	}
-	if !strings.Contains(m.View().Content, "Switch model") {
+	if !strings.Contains(m.View().Content, "enter switch") {
 		t.Fatal("picker frame not rendered")
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
@@ -93,11 +93,11 @@ func TestSkillPickerFlow(t *testing.T) {
 		SkillTrigger: "/skill",
 		FormatSkill:  func(name string) string { return "/" + name + " " },
 		Commands: []CommandHint{
-			{Name: "/model", Description: "Switch model"},
+			{Name: "/model", Description: "enter switch"},
 			{Name: "/skill", Description: "List or insert a skill"},
 		},
 	}
-	m := &model{config: cfg, width: 80, height: 24, jobBarRow: -1, onCycleMode: func() { called++ }}
+	m := &model{config: cfg, width: 80, height: 24, jobRow: -1, onCycleMode: func() { called++ }}
 	chat := make(chan string, 1)
 	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
 
@@ -119,7 +119,7 @@ func TestSkillPickerFlow(t *testing.T) {
 		t.Fatalf("expected skill picker open with cleared draft: pickingSkill=%v draft=%q sent=%d", m.pickingSkill, string(m.draft.text), len(chat))
 	}
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Select skill (1/3)", "deploy", "Ship release artifacts", "review"} {
+	for _, want := range []string{"3 of 3", "deploy", "Ship release artifacts", "review"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in skill picker:\n%s", want, view)
 		}
@@ -195,10 +195,10 @@ func TestDefaultModelPickerFlow(t *testing.T) {
 		FormatDefault:  func(target string) string { return "/default " + target },
 		Commands: []CommandHint{
 			{Name: "/default", Description: "Set default model"},
-			{Name: "/model", Description: "Switch model"},
+			{Name: "/model", Description: "enter switch"},
 		},
 	}
-	m := &model{config: cfg, width: 80, height: 24, jobBarRow: -1, onCycleMode: func() { called++ }}
+	m := &model{config: cfg, width: 80, height: 24, jobRow: -1, onCycleMode: func() { called++ }}
 	chat := make(chan string, 1)
 	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
 
@@ -221,15 +221,11 @@ func TestDefaultModelPickerFlow(t *testing.T) {
 		t.Fatalf("expected default picker open with empty draft: pickingDefault=%v draft=%q sent=%d", m.pickingDefault, string(m.draft.text), len(chat))
 	}
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "Default model (1/3)") || strings.Contains(view, clearDefaultLabel) {
+	if !strings.Contains(view, "3 of 3") || strings.Contains(view, clearDefaultLabel) {
 		t.Fatalf("unexpected unset default picker view:\n%s", view)
 	}
-	panelRows, _, _, _ := m.renderPanel(80, 24)
-	for _, row := range panelRows {
-		plain := ansi.Strip(row)
-		if strings.Contains(plain, " default ") {
-			t.Fatalf("unset default picker unexpectedly showed default badge: %q", plain)
-		}
+	if strings.Contains(view, "current") {
+		t.Fatalf("unset default picker marks a current model:\n%s", view)
 	}
 	if len(m.commandMatches()) != 0 {
 		t.Fatal("command autocomplete should be suppressed while default picker is open")
@@ -254,7 +250,7 @@ func TestDefaultModelPickerFlow(t *testing.T) {
 		t.Fatalf("expected DefaultTarget pre-selected at index 2 (after clear option), got pickingDefault=%v sel=%d", m.pickingDefault, m.selection)
 	}
 	view = ansi.Strip(m.View().Content)
-	for _, want := range []string{"Default model (3/4)", clearDefaultLabel, "codex/model-two", "default", "● Default model"} {
+	for _, want := range []string{"4 of 4", clearDefaultLabel, "› codex/model-two    current", "enter save"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in default picker view:\n%s", want, view)
 		}
@@ -317,7 +313,7 @@ func TestSelectPromptFlow(t *testing.T) {
 		config:      testPickerConfig(),
 		width:       80,
 		height:      24,
-		jobBarRow:   -1,
+		jobRow:      -1,
 		onCycleMode: func() { called++ },
 	}
 	m.Update(modelsMsg{"codex/gpt"})
@@ -346,7 +342,7 @@ func TestSelectPromptFlow(t *testing.T) {
 		t.Fatalf("option label not sanitized: %q", m.questions[0].prompt.Options[1].Label)
 	}
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"● Select", "Resume session (2/3)", "codex/gpt", "claude/sonnet", "active", "agy/pro"} {
+	for _, want := range []string{"Resume session", "3 of 3", "codex/gpt", "claude/sonnet", "current", "agy/pro"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in select picker view:\n%s", want, view)
 		}
@@ -395,8 +391,8 @@ func TestSelectPromptFlow(t *testing.T) {
 	}
 
 	m.Update(questionMsg{Prompt{Kind: Select, Text: "", Options: opts}, reply})
-	if view = ansi.Strip(m.View().Content); !strings.Contains(view, "Select (2/3)") {
-		t.Fatalf("empty Select title should default to Select:\n%s", view)
+	if view = ansi.Strip(m.View().Content); !strings.Contains(view, "› Filter") {
+		t.Fatalf("empty Select title should default to Filter:\n%s", view)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if got := <-reply; got != "" {

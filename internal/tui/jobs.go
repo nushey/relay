@@ -6,12 +6,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-type jobSpan struct {
-	start int
-	end   int
-	id    string
-}
-
 func cloneJobs(jobs []JobView) []JobView {
 	out := make([]JobView, len(jobs))
 	for i, j := range jobs {
@@ -30,13 +24,9 @@ func (m *model) setJobs(jobs []JobView) {
 		for k, d := range j.Denied {
 			denied[k] = safeText(d)
 		}
-		activity := make([]JobActivity, len(j.Activity))
-		for k, act := range j.Activity {
-			activity[k] = JobActivity{
-				ID:    safeText(act.ID),
-				Label: safeText(act.Label),
-				Done:  act.Done,
-			}
+		activity := make([]Step, len(j.Activity))
+		for k, step := range j.Activity {
+			activity[k] = cleanStep(step)
 		}
 		conflicts := make([]string, len(j.ConflictFiles))
 		for k, file := range j.ConflictFiles {
@@ -115,20 +105,15 @@ func (m *model) cycleJob() {
 }
 
 func (m *model) click(msg tea.MouseClickMsg) {
-	if msg.Button == tea.MouseLeft && m.jobBarRow >= 0 && msg.Y == m.jobBarRow {
-		for _, sp := range m.jobSpans {
-			if msg.X >= sp.start && msg.X < sp.end {
-				if m.selectedJobID == sp.id {
-					m.selectedJobID = ""
-					m.jobCycleSteps = 0
-				} else {
-					m.selectedJobID = sp.id
-					m.jobCycleSteps = 1
-				}
-				m.jobScroll = 0
-				m.clampScroll()
-				break
-			}
-		}
+	row := msg.Y - m.jobRow
+	if msg.Button != tea.MouseLeft || m.jobRow < 0 || row < 0 || row >= len(m.jobIDs) {
+		return
 	}
+	if id := m.jobIDs[row]; m.selectedJobID == id {
+		m.selectedJobID, m.jobCycleSteps = "", 0
+	} else {
+		m.selectedJobID, m.jobCycleSteps = id, 1
+	}
+	m.jobScroll = 0
+	m.clampScroll()
 }

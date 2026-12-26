@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestDraftAndPermissionRemainSeparate(t *testing.T) {
@@ -38,30 +39,44 @@ func TestDraftAndPermissionRemainSeparate(t *testing.T) {
 	}
 }
 
-func TestPermissionArrowScrolling(t *testing.T) {
-	m := &model{width: 50, height: 12, jobBarRow: -1}
-	var lines []string
-	for i := 1; i <= 25; i++ {
-		lines = append(lines, "detail-line-"+string(rune('A'+i-1)))
-	}
-	m.addEntry(Entry{Role: RolePermission, Title: "Subagent", Action: "run a command", Text: strings.Join(lines, "\n")})
+func TestPermissionArrowsMoveTheChoice(t *testing.T) {
+	m := &model{width: 80, height: 24, jobRow: -1}
 	reply := make(chan string, 1)
-	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow?"}, reply})
-	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
-	if m.scroll != 1 {
-		t.Fatalf("up during permission did not scroll up: scroll=%d", m.scroll)
+	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow?", Session: true}, reply})
+	press := func(code rune) { m.Update(tea.KeyPressMsg{Code: code}) }
+	for _, step := range []struct {
+		code rune
+		want string
+	}{{tea.KeyUp, "› n  Deny"}, {tea.KeyDown, "› y  Allow once"}, {tea.KeyDown, "› s  Allow for this session"}, {tea.KeyDown, "› s  Allow for this session"}, {tea.KeyUp, "› y  Allow once"}} {
+		press(step.code)
+		if view := ansi.Strip(m.View().Content); !strings.Contains(view, step.want) {
+			t.Fatalf("missing %q:\n%s", step.want, view)
+		}
 	}
-	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
-	if m.scroll != 2 {
-		t.Fatalf("second up during permission did not scroll up: scroll=%d", m.scroll)
+	press(tea.KeyEnter)
+	if got := <-reply; got != "y" {
+		t.Fatalf("answer = %q", got)
 	}
-	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	if m.scroll != 1 {
-		t.Fatalf("down during permission did not scroll down: scroll=%d", m.scroll)
+}
+
+func TestPagingScrollsALongCommand(t *testing.T) {
+	m := &model{width: 50, height: 16, jobRow: -1}
+	m.Update(questionMsg{Prompt{Kind: Permission, Action: "run a command", Detail: "first\n" + strings.Repeat("echo\n", 30) + "last"}, make(chan string, 1)})
+	view := func() string { return ansi.Strip(m.View().Content) }
+	if !strings.Contains(view(), "first") || strings.Contains(view(), "last") || !strings.Contains(view(), "more lines") {
+		t.Fatal(view())
 	}
-	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	if m.scroll != 0 {
-		t.Fatalf("second down during permission did not scroll back: scroll=%d", m.scroll)
+	for range 10 {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	}
+	if !strings.Contains(view(), "last") || m.scroll != 0 {
+		t.Fatal(view())
+	}
+	for range 10 {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	}
+	if !strings.Contains(view(), "first") || m.scroll != 0 {
+		t.Fatal(view())
 	}
 }
 
@@ -77,7 +92,7 @@ func TestCtrlCNeedsSecondPress(t *testing.T) {
 	if press() != nil || len(m.draft.text) != 0 || cancelled != 0 {
 		t.Fatal("first press must clear the draft")
 	}
-	if !strings.Contains(m.View().Content, "Press Ctrl+C again to quit") {
+	if !strings.Contains(m.View().Content, "ctrl+c again to quit") {
 		t.Fatal(m.View().Content)
 	}
 	if press() != nil || cancelled != 1 {

@@ -1,242 +1,210 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
-	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
-func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
-	framed := height >= 10 && width >= 16
-	innerWidth := width
-	if framed {
-		innerWidth = max(1, width-4)
-	}
+type panel struct {
+	width, height int
+	rows          []string
+	cursorX       int
+	cursorRow     int
+	keys          string
+}
 
+func (p *panel) add(rows ...string) { p.rows = append(p.rows, rows...) }
+
+func (p *panel) gap() {
+	if p.height >= 12 {
+		p.add("")
+	}
+}
+
+func (m *model) panel(width, height int) *panel {
+	p := &panel{width: width, height: height, cursorRow: -1}
+	m.jobRow, m.jobIDs = -1, nil
+	p.gap()
 	switch {
 	case m.permission():
-		return m.consentPanel(width, height, innerWidth, framed)
-	case m.selecting():
-		return m.selectPanel(width, height, innerWidth, framed)
-	case m.picking:
-		return m.modelPanel(width, height, innerWidth, framed)
-	case m.pickingDefault:
-		return m.defaultModelPanel(width, height, innerWidth, framed)
-	case m.pickingSkill:
-		return m.skillPanel(width, height, innerWidth, framed)
+		m.approvalPanel(p)
+	case m.listing():
+		m.listPanel(p)
+	case m.question():
+		m.questionPanel(p)
 	default:
-		return m.composerPanel(width, height, innerWidth, framed)
+		m.workRows(p)
+		m.jobRows(p)
+		m.composerPanel(p)
 	}
+	p.add(m.statusLine(width, p.keys))
+	return p
 }
 
-func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]string, string, int, int) {
-	title := "Permission"
-	choices := [][2]string{{"y", "Allow once"}, {"n", "Deny"}}
-	if m.questions[0].prompt.Session {
-		choices = [][2]string{{"y", "Allow once"}, {"s", "Allow for this session"}, {"n", "Deny"}}
-	}
+type approval struct{ key, label string }
+
+func (m *model) approvals() []approval {
 	if m.kind() == Confirm {
-		title = "Confirmation"
-		choices = [][2]string{{"y", "Yes"}, {"n", "No"}}
+		return []approval{{"n", "No"}, {"y", "Yes"}}
 	}
-	denied := choices[len(choices)-1][1]
-	var pills, keys []string
-	state, plain := styleDim.Render("Default: "+denied), denied+" by default"
-	for _, choice := range choices {
-		style := styleMuted
-		if m.consent == choice[0] {
-			style, plain = styleLime, choice[1]
-			if choice[0] == "n" {
-				style = styleCoral
-			}
-			state = style.Render("Selected")
-		}
-		pills = append(pills, style.Render("["+choice[0]+"] "+choice[1]))
-		keys = append(keys, choice[0]+" "+choice[1])
+	choices := []approval{{"n", "Deny"}, {"y", "Allow once"}}
+	if m.questions[0].prompt.Session {
+		choices = append(choices, approval{"s", "Allow for this session"})
 	}
-	hints := strings.Join(keys, " · ") + " · Enter Confirm · Esc " + denied
-	prompt := m.questions[0].prompt
-	promptText := strings.TrimSpace(prompt.Text)
-	heading := prompt.heading()
-	if !framed {
-		label := title + " · " + plain
-		if heading != "" {
-			label = heading + " · " + plain
-		} else if promptText != "" {
-			label = strings.ReplaceAll(promptText, "\n", " ") + " · " + plain
-		}
-		return []string{styleAmber.Render(clip(label, width))}, hints, 0, -1
-	}
-	var rows []string
-	if heading != "" {
-		for _, line := range wrapWords(heading, innerWidth) {
-			rows = append(rows, styleStrong.Render(line))
-		}
-	}
-	for _, line := range detailRows(prompt.Detail, innerWidth, max(2, height/2)) {
-		rows = append(rows, styleMuted.Render(line))
-	}
-	if promptText != "" {
-		for _, line := range wrapWords(promptText, innerWidth) {
-			rows = append(rows, styleStrong.Render(line))
-		}
-	}
-	pillRow := strings.Join(append(pills, state), "   ")
-	if lipgloss.Width(pillRow) > innerWidth {
-		rows = append(rows, pills...)
-		rows = append(rows, state)
-	} else {
-		rows = append(rows, pillRow)
-	}
-	return frameBox(title, rows, width, styleAmber, styleAmber), hints, 0, -1
+	return choices
 }
 
-func detailRows(detail string, width, limit int) []string {
-	detail = strings.TrimSpace(detail)
-	if detail == "" {
+func (m *model) approvalChoice() int {
+	return max(0, slices.IndexFunc(m.approvals(), func(a approval) bool { return a.key == m.consent }))
+}
+
+func (m *model) approvalPanel(p *panel) {
+	prompt := m.questions[0].prompt
+	choices := m.approvals()
+	for i, text := range wrapWords(cmp.Or(prompt.heading(), strings.TrimSpace(prompt.Text), "Continue?"), max(1, p.width-3)) {
+		p.add(line{{styleAmber, lead(i, "▲ ")}, {styleStrong, text}}.render(p.width, nil))
+	}
+	detail := detailRows(prompt.Detail, max(1, p.width-3))
+	if len(detail) > 0 {
+		p.gap()
+		room := max(1, p.height-len(p.rows)-len(choices)-3)
+		if len(detail) > room {
+			room = max(1, room-1)
+		}
+		m.detailPage, m.detailTop = room, max(0, min(m.detailTop, len(detail)-room))
+		for _, text := range detail[m.detailTop:min(len(detail), m.detailTop+room)] {
+			p.add(line{{stylePrimary, "  " + text}}.render(p.width, nil))
+		}
+		if hidden := len(detail) - room; hidden > 0 {
+			p.add(line{{styleAmber, fmt.Sprintf("  ⋯ %d more lines", hidden)}, {styleDim, "   pgup pgdn"}}.render(p.width, nil))
+		}
+	}
+	p.gap()
+	for i, choice := range choices {
+		row := line{{styleMuted, "  " + choice.key + "  " + choice.label}}
+		if i == m.approvalChoice() {
+			row = line{{styleLime, "› "}, {styleStrong, choice.key + "  " + choice.label}}
+		}
+		p.add(row.render(p.width, nil))
+	}
+	p.gap()
+	p.keys = "↑↓ choose   enter confirm   esc " + strings.ToLower(choices[0].label)
+}
+
+func detailRows(detail string, width int) []string {
+	if detail = strings.TrimSpace(detail); detail == "" {
 		return nil
 	}
-	rows := wrapWords(formatDetailText(detail), width)
-	if len(rows) <= limit {
-		return rows
-	}
-	hidden := len(rows) - limit + 1
-	return append(rows[:limit-1:limit-1], clip(fmt.Sprintf("⋯ %d more lines, PgUp shows all", hidden), width))
+	return wrapWords(formatDetailText(detail), width)
 }
 
-func (m *model) composerPanel(width, height, innerWidth int, framed bool) ([]string, string, int, int) {
-	title, hints, borderStyle, promptStyle := m.composerChrome(width, framed)
-
-	var promptRows []string
-	if m.question() {
-		promptRows = m.questionRows(height, innerWidth)
+func lead(row int, glyph string) string {
+	if row == 0 {
+		return glyph
 	}
-
-	in := m.editor()
-	shown := in.text
-	if m.question() && m.questions[0].prompt.Secret {
-		shown = []rune(strings.Repeat("•", len(in.text)))
-	}
-	bodyWidth := max(1, innerWidth-2)
-	wrapped, curRow, curCol := wrapInput(shown, in.pos, bodyWidth)
-	maxRows := max(3, height/3)
-	start := max(0, curRow-maxRows+1)
-	end := min(len(wrapped), start+maxRows)
-	rows := append([]string{}, promptRows...)
-	for i := start; i < end; i++ {
-		prefix := "  "
-		if i == 0 {
-			prefix = "› "
-		}
-		text := wrapped[i]
-		styledText := stylePrimary.Render(text)
-		if len(shown) == 0 && i == 0 && m.chat() {
-			styledText = styleDim.Render(clip("Message Relay… (F2 switch model)", bodyWidth))
-		}
-		rows = append(rows, promptStyle.Render(prefix)+styledText)
-	}
-
-	cmdMatches := m.commandMatches()
-	var popup []string
-	if len(cmdMatches) > 0 {
-		hints = "↑/↓ Navigate · Enter Insert/Run · Esc Dismiss"
-		popup = m.renderCommandPopup(cmdMatches, width, height)
-	}
-
-	if !framed {
-		out := append(popup, rows...)
-		return out, hints, min(width-1, 2+curCol), len(popup) + len(promptRows) + (curRow - start)
-	}
-	box := frameBox(title, rows, width, borderStyle, promptStyle)
-	out := append(popup, box...)
-	return out, hints, min(width-2, 4+curCol), len(popup) + 1 + len(promptRows) + (curRow - start)
+	return "  "
 }
 
-func (m *model) composerChrome(width int, framed bool) (title, hints string, borderStyle, promptStyle lipgloss.Style) {
-	hints = "PgUp/PgDn Scroll · Ctrl+C Quit"
-	borderStyle = styleBorder
-	promptStyle = styleDim
-	if m.cancellable() {
-		hints = "Esc Cancel turn · " + hints
-	}
-	if m.work.Cancel != nil {
-		title = m.work.Agent
-		if m.work.Workers > 1 {
-			title = fmt.Sprintf("%d subagents running", m.work.Workers)
-		}
-		if m.work.Tool != "" {
-			title += " · " + m.work.Tool
-		}
-		if framed {
-			title = clip(title, max(1, width-6))
-		} else {
-			hints = title + " · " + hints
-		}
-	}
-	if m.chat() {
-		hints = "F2 Model · /help Commands · PgUp/PgDn Scroll · Ctrl+C Quit"
-		if m.status.State != "" {
-			borderStyle = styleAmber
-			promptStyle = styleAmber
-		} else {
-			borderStyle = styleLime
-			promptStyle = styleLime
-		}
-	} else if len(m.questions) != 0 {
-		title = "Answer"
-		hints = "Enter Submit · Esc Cancel · PgUp/PgDn Scroll · Ctrl+C Quit"
-		borderStyle = styleAmber
-		promptStyle = styleAmber
-	}
-	return title, hints, borderStyle, promptStyle
-}
-
-func (m *model) questionRows(height, innerWidth int) []string {
-	var promptRows []string
-	if heading := m.questions[0].prompt.heading(); heading != "" {
-		promptRows = append(promptRows, styleStrong.Render(clip(heading, innerWidth)))
-	}
-	if promptText := strings.TrimSpace(m.questions[0].prompt.Text); promptText != "" {
-		wrappedPrompt := wrapWords(promptText, innerWidth)
-		maxPrompt := max(1, height/4)
-		if len(wrappedPrompt) > maxPrompt {
-			wrappedPrompt = wrappedPrompt[len(wrappedPrompt)-maxPrompt:]
-		}
-		for _, line := range wrappedPrompt {
-			promptRows = append(promptRows, styleMuted.Render(line))
-		}
-	}
-	return promptRows
-}
-
-func frameBox(title string, body []string, width int, border, titleStyle lipgloss.Style) []string {
-	inner := max(1, width-2)
-	var top string
-	if title == "" || inner < cells(title)+4 {
-		top = border.Render("╭" + strings.Repeat("─", inner) + "╮")
+func (m *model) questionPanel(p *panel) {
+	prompt := m.questions[0].prompt
+	rows := wrapWords(strings.TrimSpace(prompt.Text), max(1, p.width-3))
+	style := styleMuted
+	if heading := prompt.heading(); heading != "" {
+		p.add(line{{styleAmber, "▲ "}, {styleStrong, heading}}.render(p.width, nil))
 	} else {
-		rest := max(0, inner-cells(title)-3)
-		top = border.Render("╭─ ") + titleStyle.Render(title) + border.Render(" "+strings.Repeat("─", rest)+"╮")
+		style = styleStrong
 	}
-	contentWidth := max(1, width-4)
-	lines := make([]string, 0, len(body)+2)
-	lines = append(lines, top)
-	for _, row := range body {
-		rowWidth := lipgloss.Width(row)
-		pad := max(0, contentWidth-rowWidth)
-		lines = append(lines, border.Render("│")+" "+row+strings.Repeat(" ", pad)+" "+border.Render("│"))
+	for i, text := range rows[max(0, len(rows)-max(1, p.height/4)):] {
+		glyph := "  "
+		if prompt.heading() == "" {
+			glyph = lead(i, "▲ ")
+		}
+		p.add(line{{styleAmber, glyph}, {style, text}}.render(p.width, nil))
 	}
-	lines = append(lines, border.Render("╰"+strings.Repeat("─", inner)+"╯"))
-	return lines
+	in := m.reply
+	if prompt.Secret {
+		in.text = []rune(strings.Repeat("•", len(in.text)))
+	}
+	m.compose(p, in, "Answer", true, nil)
+	p.keys = "enter answer   esc cancel"
 }
 
-func (m *model) editorBodyWidth() int {
-	width := max(1, m.width)
-	height := max(1, m.height)
-	innerWidth := width
-	if height >= 10 && width >= 16 {
-		innerWidth = max(1, width-4)
+func (m *model) composerPanel(p *panel) {
+	var count line
+	if matches := m.commandMatches(); len(matches) > 0 {
+		l := list{selected: max(0, min(m.cmdSelection, len(matches)-1))}
+		for _, command := range matches {
+			l.items = append(l.items, listItem{label: command.Name, detail: command.Description})
+		}
+		p.add(l.render(p.width, p.height/3)...)
+		p.gap()
+		count = line{{styleDim, fmt.Sprintf("%d of %d", len(matches), len(m.config.Commands))}}
+		p.keys = "↑↓ choose   enter insert   esc close"
 	}
-	return max(1, innerWidth-2)
+	m.compose(p, m.draft, "Message Relay", m.chat(), count)
+	if m.selectedJobIdx() >= 0 && p.keys == "" {
+		p.keys = "f3 next   esc back"
+	}
 }
+
+func (m *model) compose(p *panel, in input, placeholder string, active bool, right line) {
+	chevron := styleDim
+	if active {
+		chevron = styleLime
+	}
+	wrapped, row, column := wrapInput(in.text, in.pos, editorWidth(p.width))
+	limit := max(3, p.height/3)
+	top := max(0, row-limit+1)
+	p.cursorX, p.cursorRow = min(p.width-1, 2+column), len(p.rows)+row-top
+	for i := top; i < min(len(wrapped), top+limit); i++ {
+		text := span{stylePrimary, wrapped[i]}
+		if len(in.text) == 0 {
+			text = span{styleDim, placeholder}
+		}
+		edge := right
+		if i > top {
+			edge = nil
+		}
+		p.add(line{{chevron, lead(i, "› ")}, text}.band(p.width, edge))
+	}
+}
+
+func (m *model) workRows(p *panel) {
+	if m.work.Cancel == nil {
+		if m.status.Loading != "" && len(m.entries) > 0 {
+			p.add(line{{styleLime, m.arrow()}, {stylePrimary, m.status.Loading}}.render(p.width, nil))
+		}
+		return
+	}
+	doing := m.work.Tool
+	switch agent := m.work.Agent; {
+	case m.stopping:
+		doing = "Stopping"
+	case m.work.Workers > 1:
+		doing = strings.TrimSuffix(fmt.Sprintf("%d subagents running · %s", m.work.Workers, doing), " · ")
+	case agent != "" && agent != m.status.Target:
+		doing = strings.TrimSuffix(agent+" · "+doing, " · ")
+	}
+	var stop line
+	if !m.stopping {
+		stop = line{{styleDim, "esc stop"}}
+	}
+	elapsed := "  " + m.elapsed()
+	doing = ansi.Truncate(cmp.Or(doing, "Working"), max(1, p.width-cells(elapsed)-stop.width()-5), "…")
+	p.add(line{{styleLime, m.arrow()}, {stylePrimary, doing}, {styleDim, elapsed}}.render(p.width, stop))
+}
+
+func (m *model) arrow() string {
+	if m.beat%2 == 1 {
+		return "← "
+	}
+	return "→ "
+}
+
+func editorWidth(width int) int { return max(1, width-3) }
+
+func (m *model) editorBodyWidth() int { return editorWidth(m.width) }

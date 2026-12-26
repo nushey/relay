@@ -9,19 +9,19 @@ func (m *model) scrollBy(delta int) {
 	m.clampScroll()
 }
 
+func (m *model) page(direction int) {
+	if m.permission() {
+		p := m.panel(max(1, m.width), max(1, m.height))
+		if len(detailRows(m.questions[0].prompt.Detail, max(1, p.width-3))) > m.detailPage {
+			m.detailTop = max(0, m.detailTop-direction*m.detailPage)
+			return
+		}
+	}
+	m.scrollBy(direction * m.pageStep())
+}
+
 func (m *model) pageStep() int {
-	width := max(1, m.width)
-	height := max(1, m.height)
-	panel, _, _, _ := m.renderPanel(width, height)
-	header := 1
-	if height >= 6 {
-		header = 2
-	}
-	barLines := 0
-	if len(m.jobs) > 0 {
-		barLines = 1
-	}
-	return max(1, height-header-barLines-len(panel)-1)
+	return max(1, max(1, m.height)-len(m.panel(max(1, m.width), max(1, m.height)).rows))
 }
 
 func (m *model) clampScroll() {

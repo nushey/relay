@@ -17,7 +17,7 @@ type activity struct {
 	work        tui.Work
 	toolJob     string
 	jobMu       sync.Mutex
-	jobActivity map[string][]tui.JobActivity
+	jobActivity map[string][]tui.Step
 	publishMu   sync.Mutex
 }
 
@@ -78,30 +78,21 @@ func (v *activity) agent() string {
 }
 
 func (v *activity) report(jobID string, ev harness.ActivityEvent) {
-	label := ev.Step.String()
+	step := tui.Step{ID: ev.ID, Verb: string(ev.Step.Kind), Detail: ev.Step.Detail, Files: ev.Step.Files, Failure: ev.Failure, Done: ev.Done}
 	if jobID == "" {
-		v.ui.SetActivity(ev.ID, label, ev.Done)
+		v.ui.SetActivity(step)
 		return
 	}
 	v.jobMu.Lock()
 	if v.jobActivity == nil {
-		v.jobActivity = map[string][]tui.JobActivity{}
+		v.jobActivity = map[string][]tui.Step{}
 	}
 	list := v.jobActivity[jobID]
-	updated := false
-	if ev.ID != "" {
-		for i := range list {
-			if !list[i].Done && list[i].ID == ev.ID {
-				list[i].Done = ev.Done
-				list[i].Label = label
-				v.jobActivity[jobID] = list
-				updated = true
-				break
-			}
-		}
-	}
-	if !updated {
-		v.jobActivity[jobID] = append(list, tui.JobActivity{ID: ev.ID, Label: label, Done: ev.Done})
+	open := slices.IndexFunc(list, func(s tui.Step) bool { return ev.ID != "" && !s.Done && s.ID == ev.ID })
+	if open >= 0 {
+		list[open] = step
+	} else {
+		v.jobActivity[jobID] = append(list, step)
 	}
 	v.jobMu.Unlock()
 	v.publish()

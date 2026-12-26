@@ -103,7 +103,7 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	if err := a.chat(t.Context(), "delegate"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"Orchestrator · fake/m", "Subagent · fake/m", ""}; !reflect.DeepEqual(slices.Compact(agents)[4:], want) {
+	if want := []string{"fake/m", "Subagent · fake/m", ""}; !reflect.DeepEqual(slices.Compact(agents)[4:], want) {
 		t.Fatalf("work shown for %q", agents)
 	}
 	job := a.conversation.history.Jobs[0]

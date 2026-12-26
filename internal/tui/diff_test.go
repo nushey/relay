@@ -46,7 +46,7 @@ func assertOmits(t *testing.T, text string, unwanted ...string) {
 
 func openViewer(t *testing.T, v DiffViewer) (*model, chan struct{}) {
 	t.Helper()
-	m := &model{ctx: t.Context(), width: 100, height: 14, jobBarRow: -1}
+	m := &model{ctx: t.Context(), width: 100, height: 14, jobRow: -1}
 	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, make(chan string, 1)})
 	typeText(m, "draft")
 	closed := make(chan struct{})

@@ -2,6 +2,9 @@ package tui
 
 import (
 	"slices"
+	"strings"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 func (m *model) editor() *input {
@@ -31,7 +34,12 @@ func (m *model) decide(choice string) {
 	if m.kind() == Confirm {
 		label = map[string]string{"y": "Yes", "n": "No"}[choice]
 	}
-	m.answer(choice, RoleSystem, label)
+	prompt := m.questions[0].prompt
+	if subject := strings.Trim(prompt.Action+": "+oneLine(prompt.Detail), ": "); subject != "" {
+		label += " · " + ansi.Truncate(subject, measure, "…")
+	}
+	m.addEntry(Entry{Role: RoleSystem, Text: label, Fold: choice != "n"})
+	m.answerQuiet(choice)
 }
 
 func (m *model) answer(value string, role Role, label string) {
@@ -41,7 +49,7 @@ func (m *model) answer(value string, role Role, label string) {
 
 func (m *model) answerQuiet(value string) {
 	m.scroll = 0
-	m.consent = ""
+	m.consent, m.detailTop = "", 0
 	m.questions[0].reply <- value
 	m.questions = m.questions[1:]
 	if m.selecting() {
@@ -58,7 +66,7 @@ func (m *model) dropQuestion(reply chan string) {
 	if idx != 0 {
 		return
 	}
-	m.consent = ""
+	m.consent, m.detailTop = "", 0
 	m.reply = input{}
 	m.filter = input{}
 	if m.selecting() {

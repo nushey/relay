@@ -1,171 +1,128 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
 )
 
-func jobStateStyle(state string) lipgloss.Style {
-	switch state {
-	case "running":
-		return styleMuted
-	case "completed":
-		return styleDiffAdd
-	case "failed", "interrupted":
-		return styleCoral
+const jobRowLimit = 5
+
+type jobState struct {
+	rank  int
+	glyph string
+	style lipgloss.Style
+	note  string
+}
+
+func stateOf(j JobView) jobState {
+	if len(j.ConflictFiles) > 0 {
+		return jobState{0, "▲", styleAmber, "conflict in " + strings.Join(j.ConflictFiles, ", ")}
+	}
+	switch j.State {
 	case "paused":
-		return styleAmber
-	default:
-		return styleMuted
+		return jobState{0, "▲", styleAmber, "paused"}
+	case "failed", "interrupted", "cancelled":
+		return jobState{1, "✕", styleCoral, cmp.Or(oneLine(j.Error), j.State)}
+	case "running":
+		step := "waiting for output"
+		if len(j.Activity) > 0 {
+			last := j.Activity[len(j.Activity)-1]
+			step = strings.TrimSpace(last.Verb + " " + last.Detail)
+		}
+		return jobState{2, "→", styleMuted, step}
+	case "integrating":
+		return jobState{2, "→", styleMuted, "merging changes"}
+	case "completed":
+		return jobState{4, "✓", styleDim, "done"}
 	}
+	return jobState{3, "·", styleDim, j.State}
 }
 
-func chipTarget(j JobView) string {
-	if j.Access == "read" {
-		return j.Target + " (read)"
+func (m *model) jobRows(p *panel) {
+	order := make([]int, len(m.jobs))
+	targets, access := 0, 0
+	for i, j := range m.jobs {
+		order[i] = i
+		targets, access = max(targets, cells(j.Target)), max(access, cells(j.Access))
 	}
-	return j.Target
-}
-
-func (m *model) renderJobBar(width int) string {
-	if len(m.jobs) == 0 {
-		m.jobSpans = nil
-		return ""
+	selected := m.selectedJobIdx()
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Compare(stateOf(m.jobs[a]).rank, stateOf(m.jobs[b]).rank)
+	})
+	shown := min(len(order), jobRowLimit, max(1, p.height/3))
+	if at := slices.Index(order, selected); at >= shown {
+		order[shown-1] = selected
 	}
-	selectedIdx := m.selectedJobIdx()
-	start := 0
-	if selectedIdx >= 0 {
-		total := 1
-		for i, j := range m.jobs {
-			chipPlain := fmt.Sprintf("[%d] %s · %s", i+1, chipTarget(j), j.State)
-			total += cells(chipPlain) + 2
-			if i == selectedIdx && total > width {
-				start = selectedIdx
-				break
-			}
-		}
+	m.jobRow = -1
+	if len(order) > 0 {
+		m.jobRow = len(p.rows)
 	}
-	var parts []string
-	var spans []jobSpan
-	col := 1
-	for i := start; i < len(m.jobs); i++ {
-		if i > start {
-			if col+2 >= width {
-				break
-			}
-			parts = append(parts, "  ")
-			col += 2
+	for _, i := range order[:shown] {
+		j, state := m.jobs[i], stateOf(m.jobs[i])
+		mark, name := span{styleLime, "  "}, styleMuted
+		if i == selected {
+			mark, name = span{styleLime, "› "}, styleStrong
 		}
-		j := m.jobs[i]
-		selected := i == selectedIdx
-		prefix := fmt.Sprintf("[%d] ", i+1)
-		if selected {
-			prefix = fmt.Sprintf("▸[%d] ", i+1)
+		row := line{mark, {styleDim, fmt.Sprintf("%d  ", i+1)}, {name, j.Target}, {styleDim, pad(j.Target, targets) + "   "}}
+		if access > 0 {
+			row = append(row, span{styleDim, j.Access + pad(j.Access, access) + "   "})
 		}
-		target := chipTarget(j)
-		chipPlain := prefix + target + " · " + j.State
-		avail := width - col
-		if avail <= 0 {
-			break
-		}
-		if cells(chipPlain) > avail {
-			clipped := clip(chipPlain, avail)
-			if selected {
-				parts = append(parts, styleLime.Render(clipped))
-			} else {
-				parts = append(parts, styleMuted.Render(clipped))
-			}
-			spans = append(spans, jobSpan{start: col, end: col + cells(clipped), id: j.ID})
-			col += cells(clipped)
-			break
-		}
-		var styled string
-		if selected {
-			styled = styleLime.Render(prefix+target) + styleDim.Render(" · ") + jobStateStyle(j.State).Render(j.State)
-		} else {
-			styled = styleDim.Render(prefix) + styleMuted.Render(target) + styleDim.Render(" · ") + jobStateStyle(j.State).Render(j.State)
-		}
-		parts = append(parts, styled)
-		w := cells(chipPlain)
-		spans = append(spans, jobSpan{start: col, end: col + w, id: j.ID})
-		col += w
+		p.add(append(row, span{state.style, state.glyph + " "}, span{state.style, state.note}).render(p.width, nil))
+		m.jobIDs = append(m.jobIDs, j.ID)
 	}
-	m.jobSpans = spans
-	return " " + strings.Join(parts, "")
+	if hidden := len(order) - shown; hidden > 0 {
+		p.add(line{{styleDim, fmt.Sprintf("     +%d more   f3", hidden)}}.render(p.width, nil))
+	}
 }
 
 func (m *model) renderJobDetail(job JobView, width int) []string {
-	bodyWidth := max(1, width-3)
-	var rows []string
-	header := fmt.Sprintf("Job %s · %s · %s", job.ID, job.Target, job.State)
+	state := stateOf(job)
+	facts := []string{job.Target}
 	if job.Observed != "" && job.State != "running" {
-		header += " · observed " + job.Observed
+		facts = append(facts, "observed "+job.Observed)
 	}
 	if job.Effort != "" {
-		header += " · effort " + job.Effort
+		facts = append(facts, "effort "+job.Effort)
 	}
 	if job.Access != "" {
-		header += " · " + job.Access + " access"
+		facts = append(facts, job.Access+" access")
 	}
-	rows = append(rows, styleMuted.Render("▎ "+clip(header, max(1, width-2))))
-	section := func(title string, style lipgloss.Style, lines []string) {
-		if len(lines) == 0 {
-			return
+	rows := []string{line{{state.style, state.glyph + " "}, {styleStrong, job.ID + "  " + job.State}, {styleDim, "   " + strings.Join(facts, " · ")}}.render(width, nil)}
+	section := func(title string, body ...string) {
+		if len(body) > 0 {
+			rows = append(rows, "", line{{styleDim, "  " + title}}.render(width, nil))
+			rows = append(rows, body...)
 		}
-		rows = append(rows, "", style.Render(title))
-		for _, value := range lines {
-			for _, line := range wrapWords(value, max(1, width-4)) {
-				rows = append(rows, styleMuted.Render("  "+line))
+	}
+	text := func(style lipgloss.Style, values ...string) []string {
+		var body []string
+		for _, value := range values {
+			if value == "" {
+				continue
+			}
+			for _, row := range wrapWords(value, textWidth(width)) {
+				body = append(body, line{{style, "  " + row}}.render(width, nil))
 			}
 		}
+		return body
 	}
-	section("Conflicts", styleCoral, job.ConflictFiles)
-	if job.WorktreePath != "" {
-		section("Preserved worktree", styleDim, []string{job.WorktreePath})
+	section("Conflicts", text(styleAmber, job.ConflictFiles...)...)
+	section("Preserved worktree", text(styleMuted, job.WorktreePath)...)
+	section("Saved patch", text(styleMuted, job.PatchPath)...)
+	var steps stepGroup
+	for _, step := range job.Activity {
+		steps = append(steps, Entry{Role: RoleActivity, Step: step})
 	}
-	if job.PatchPath != "" {
-		section("Saved patch", styleDim, []string{job.PatchPath})
-	}
-
-	if len(job.Activity) > 0 {
-		rows = append(rows, "")
-		rows = append(rows, styleDim.Render("Activity"))
-		for _, act := range job.Activity {
-			rows = append(rows, renderActivityLines(act.Label, act.Done, width)...)
-		}
-	}
-	if job.Result != "" {
-		rows = append(rows, "")
-		rows = append(rows, styleDim.Render("Result"))
-		for _, line := range m.markdown.render(job.Result, bodyWidth) {
-			rows = append(rows, "  "+line)
-		}
-	}
-	if job.Error != "" {
-		rows = append(rows, "")
-		rows = append(rows, styleCoral.Render("Error"))
-		for _, line := range wrapWords(job.Error, bodyWidth) {
-			rows = append(rows, "  "+stylePrimary.Render(line))
-		}
-	}
-	if len(job.Denied) > 0 {
-		rows = append(rows, "")
-		rows = append(rows, styleAmber.Render("Denied actions"))
-		for _, d := range job.Denied {
-			for i, line := range wrapWords(d, max(1, width-4)) {
-				prefix := "  - "
-				if i > 0 {
-					prefix = "    "
-				}
-				rows = append(rows, styleMuted.Render(prefix+line))
-			}
-		}
-	}
-	if len(job.Activity) == 0 && job.Result == "" && job.Error == "" && len(job.Denied) == 0 && len(job.ConflictFiles) == 0 && job.WorktreePath == "" && job.PatchPath == "" {
-		rows = append(rows, "")
-		rows = append(rows, styleMuted.Render("  Waiting for output…"))
+	section("Steps", steps.rows(width, m.allSteps)...)
+	section("Result", m.replyRows(job.Result, width)...)
+	section("Error", text(stylePrimary, job.Error)...)
+	section("Denied", text(styleMuted, job.Denied...)...)
+	if len(rows) == 1 {
+		rows = append(rows, "", line{{styleDim, "  Waiting for output"}}.render(width, nil))
 	}
 	return rows
 }

@@ -17,11 +17,7 @@ type skillsMsg []Skill
 
 type workMsg Work
 
-type activityMsg struct {
-	id    string
-	label string
-	done  bool
-}
+type stepMsg Step
 
 type jobsMsg []JobView
 
@@ -38,8 +34,10 @@ type questionMsg struct {
 
 type dropQuestionMsg struct{ reply chan string }
 
+const beatEvery = 500 * time.Millisecond
+
 func tick() tea.Cmd {
-	return tea.Tick(time.Second, func(now time.Time) tea.Msg { return tickMsg(now) })
+	return tea.Tick(beatEvery, func(now time.Time) tea.Msg { return tickMsg(now) })
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -63,9 +61,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.next()
 	case statusMsg:
 		m.setStatus(msg)
-		return m, m.next()
-	case activityMsg:
-		m.updateActivity(msg.id, msg.label, msg.done)
+		return m, tea.Batch(m.next(), m.startTicking())
+	case stepMsg:
+		m.updateStep(Step(msg))
 		return m, m.next()
 	case jobsMsg:
 		m.setJobs(msg)
@@ -174,20 +172,24 @@ func (m *model) setWork(msg workMsg) tea.Cmd {
 	}
 	m.work = Work{Agent: safeText(msg.Agent), Tool: safeText(msg.Tool), Cancel: msg.Cancel, Workers: msg.Workers}
 	m.stopping = m.stopping && m.work.Cancel != nil
-	if m.work.Cancel != nil && !m.ticking {
-		m.ticking = true
-		return tea.Batch(m.next(), tick())
+	return tea.Batch(m.next(), m.startTicking())
+}
+
+func (m *model) busy() bool { return m.work.Cancel != nil || m.status.Loading != "" }
+
+func (m *model) startTicking() tea.Cmd {
+	if m.ticking || !m.busy() {
+		return nil
 	}
-	return m.next()
+	m.ticking = true
+	return tick()
 }
 
 func (m *model) onTick(msg tickMsg) tea.Cmd {
 	m.now = time.Time(msg)
-	m.ticking = m.work.Cancel != nil
-	if m.ticking {
-		return tick()
-	}
-	return nil
+	m.beat++
+	m.ticking = false
+	return m.startTicking()
 }
 
 func (m *model) wheel(msg tea.MouseWheelMsg) {

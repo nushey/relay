@@ -24,18 +24,18 @@ func TestEscapeCancelsWork(t *testing.T) {
 		t.Fatal("Esc on a question cancelled the turn", got, cancelled)
 	}
 	m.Update(tea.PasteMsg{Content: "draft"})
-	if !strings.Contains(m.View().Content, "Esc Cancel turn") {
+	if !strings.Contains(m.View().Content, "esc stop") {
 		t.Fatal(m.View().Content)
 	}
 	press()
 	press()
-	if cancelled != 1 || !strings.Contains(m.View().Content, "Cancelling") || string(m.draft.text) != "draft" {
+	if cancelled != 1 || !strings.Contains(m.View().Content, "Stopping") || string(m.draft.text) != "draft" {
 		t.Fatal("Esc did not cancel once", cancelled, m.View().Content)
 	}
 	m.Update(workMsg{})
 	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, reply})
 	press()
-	if cancelled != 1 || strings.Contains(m.View().Content, "Cancel") {
+	if cancelled != 1 || strings.Contains(m.View().Content, "Stopping") {
 		t.Fatal(m.View().Content)
 	}
 }

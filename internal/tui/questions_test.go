@@ -14,7 +14,7 @@ func TestTypedPrompts(t *testing.T) {
 
 	reply := make(chan string, 1)
 	m.Update(questionMsg{Prompt{Kind: Question, Text: "Continue? [y/N] "}, reply})
-	if m.permission() || !strings.Contains(m.View().Content, "Answer pending") {
+	if m.permission() || !strings.Contains(m.View().Content, "enter answer") {
 		t.Fatal("question ending in [y/N] treated as permission")
 	}
 	m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
@@ -55,8 +55,8 @@ func TestTypedPrompts(t *testing.T) {
 	}
 
 	m.Update(questionMsg{Prompt{Kind: Confirm, Text: "Reviewed? [y/N] "}, reply})
-	if !strings.Contains(m.View().Content, "Confirmation") {
-		t.Fatal("confirmation not labelled")
+	if !strings.Contains(ansi.Strip(m.View().Content), "› n  No") {
+		t.Fatal("confirmation has no default")
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if got := <-reply; got != "n" {
@@ -73,7 +73,7 @@ func TestTypedPrompts(t *testing.T) {
 
 func TestPromptClosesJobDetailView(t *testing.T) {
 	for _, kind := range []Kind{Permission, Question} {
-		m := &model{width: 80, height: 24, jobBarRow: -1}
+		m := &model{width: 80, height: 24, jobRow: -1}
 		m.Update(jobsMsg{{ID: "j1", Target: "codex/gpt", State: "running", Result: "working output"}})
 		m.Update(tea.KeyPressMsg{Code: tea.KeyF3})
 		m.jobScroll = 2
@@ -88,7 +88,7 @@ func TestPromptClosesJobDetailView(t *testing.T) {
 		}
 		m.addEntry(Entry{Role: role, Title: "Subagent · codex/gpt", Action: "run a command", Text: detailText})
 		reply := make(chan string, 1)
-		m.Update(questionMsg{Prompt{Kind: kind, Text: "Prompt?"}, reply})
+		m.Update(questionMsg{Prompt{Kind: kind, Text: "Prompt?", Detail: detailText}, reply})
 		if m.selectedJobID != "" || m.jobCycleSteps != 0 || m.jobScroll != 0 || m.scroll != 0 {
 			t.Fatalf("prompt kind %v did not close job view: selected=%q steps=%d jobScroll=%d scroll=%d", kind, m.selectedJobID, m.jobCycleSteps, m.jobScroll, m.scroll)
 		}

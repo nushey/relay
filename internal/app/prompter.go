@@ -59,7 +59,7 @@ func (p *prompter) approve(ctx context.Context, jobID, title, root string, readO
 		allowed := request.Grant != "" && p.grants[request.Grant] || edit && p.edits
 		p.grantsMu.Unlock()
 		if allowed {
-			p.ui.Entry(tui.RoleSystem, "", "Allowed for this session · "+summary)
+			p.ui.Note("Allowed for this session · " + summary)
 		}
 		return allowed
 	}
