@@ -431,6 +431,32 @@ func TestPausedIsolatedWriterSavesActivityUnmerged(t *testing.T) {
 	r.expectPatch(t, b, "b.partial")
 }
 
+func TestSharedTreeNoteFollowsWriterIsolation(t *testing.T) {
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		name := taskName(task)
+		if name == "a" {
+			return "done", nil
+		}
+		return "", errors.Join(harness.ErrQuota, put(cmp.Or(options.WorkDir, "."), name+".partial", "half\n"))
+	}, []string{"a", "b", "c"})
+	r.run(t, "write")
+	r.run(t, "/retry alt/x")
+	b, c := r.job(t, "b"), r.job(t, "c")
+	text, paused := r.recoverySummary(time.Now())
+	if !paused || strings.Contains(text, "shared tree") || strings.Count(text, "Saved patch:") != 2 {
+		t.Fatalf("retried together:\n%s", text)
+	}
+	r.run(t, "/retry "+b.ID+" alt/x")
+	text, _ = r.recoverySummary(time.Now())
+	sections := map[string]string{}
+	for _, section := range strings.Split(text, "\nPaused ")[1:] {
+		sections[strings.Fields(section)[0]] = section
+	}
+	if len(sections) != 2 || !strings.Contains(sections[b.ID], "shared tree") || strings.Contains(sections[c.ID], "shared tree") {
+		t.Fatalf("retried alone:\n%s", text)
+	}
+}
+
 func TestRetriedWorkersReceiveOnlyTheirOwnActivity(t *testing.T) {
 	for _, bulk := range []bool{false, true} {
 		t.Run(fmt.Sprintf("bulk=%t", bulk), func(t *testing.T) {
@@ -534,6 +560,104 @@ func TestWaitingHandoffNamesPatchesSavedByARetry(t *testing.T) {
 				if want := job.ID + " · alt/x · " + string(test.state) + " · edits not merged, saved patch"; !strings.Contains(handoff, want) {
 					t.Errorf("handoff missing %q:\n%s", want, handoff)
 				}
+			}
+		})
+	}
+}
+
+func TestRetryJobsUsesEachCurrentTarget(t *testing.T) {
+	for _, one := range []bool{false, true} {
+		t.Run(fmt.Sprintf("one=%t", one), func(t *testing.T) {
+			var mu sync.Mutex
+			quota := map[string]int{"b": 1, "c": 2}
+			var ran []string
+			r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+				name := taskName(task)
+				mu.Lock()
+				defer mu.Unlock()
+				if quota[name] > 0 {
+					quota[name]--
+					return "", errors.Join(harness.ErrQuota, put(options.WorkDir, name+".partial", "half\n"))
+				}
+				return "done", put(cmp.Or(options.WorkDir, "."), name+".txt", name+"\n")
+			}, []string{"a", "b", "c"})
+			open := r.subagent
+			r.subagent = func(ctx context.Context, options harness.Options, name, model, resume string) (harness.Agent, error) {
+				agent, err := open(ctx, options, name, model, resume)
+				if err != nil {
+					return nil, err
+				}
+				worker := agent.(*harnesstest.Agent)
+				turn := worker.OnTurn
+				worker.OnTurn = func(ctx context.Context, task string) (string, error) {
+					mu.Lock()
+					ran = append(ran, taskName(task)+" "+name+"/"+model)
+					mu.Unlock()
+					return turn(ctx, task)
+				}
+				return worker, nil
+			}
+			retry := func(jobID, target string, want ...string) {
+				t.Helper()
+				mu.Lock()
+				ran = nil
+				mu.Unlock()
+				if err := r.retryJobs(t.Context(), jobID, target); err != nil {
+					t.Fatal(err)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				slices.Sort(ran)
+				if !slices.Equal(ran, want) {
+					t.Fatalf("ran = %q, want %q\n%s", ran, want, r.log())
+				}
+			}
+			r.run(t, "write")
+			b, c := r.job(t, "b"), r.job(t, "c")
+			r.expectPatch(t, b, "b.partial")
+			retry(c.ID, "alt/x", "c alt/x")
+			if !strings.Contains(r.log(), delegatePaused) || r.job(t, "c").State != session.StatePaused {
+				t.Fatal(r.log())
+			}
+			if one {
+				retry(c.ID, "", "c alt/x")
+				if r.job(t, "b").State != session.StatePaused || len(r.returns) != 0 {
+					t.Fatal(r.conversation.history.Jobs, r.returns)
+				}
+				r.expectPatch(t, r.job(t, "b"), "b.partial")
+				retry(b.ID, "", "b fake/m")
+			} else {
+				retry("", "", "b fake/m", "c alt/x")
+			}
+			expectFile(t, "b.txt", "b\n")
+			expectFile(t, "c.txt", "c\n")
+			for _, name := range []string{"a", "b", "c"} {
+				if job := r.job(t, name); job.State != session.StateCompleted || job.Access != session.AccessWrite {
+					t.Fatalf("%+v", job)
+				}
+			}
+			if len(r.returns) != 1 || r.conversation.target() != "fake/m" {
+				t.Fatal(r.returns, r.conversation.target())
+			}
+			saved := onlySaved(t, r.store)
+			if !slices.Equal(saved.Goals, []string{"write"}) || len(saved.PausedJobs) != 0 {
+				t.Fatal(saved.Goals, saved.PausedJobs)
+			}
+			var typed []string
+			for _, entry := range saved.Entries {
+				if entry.Role == session.RoleUser {
+					typed = append(typed, entry.Text)
+				}
+			}
+			if want := []string{"write", "/retry " + c.ID + " alt/x"}; !slices.Equal(typed, want) {
+				t.Fatalf("user entries = %q, want %q", typed, want)
+			}
+			if handoff := session.CarryOver(&saved); strings.Contains(handoff, "/retry") {
+				t.Fatal(handoff)
+			}
+			retry("", "")
+			if !strings.Contains(r.log(), "no paused delegation") {
+				t.Fatal(r.log())
 			}
 		})
 	}

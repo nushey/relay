@@ -10,7 +10,7 @@ import (
 )
 
 const help = `/models · /model [CLI/model] · /effort · /default [CLI/model|-] · /new · /clear · /renew · /resume · /clean
-/mode [ask|auto|yolo] · /skill [filter] · /jobs · /base [branch|-] · /diff · /retry [[job-id] CLI/model] · /context · /usage · /help · /exit`
+/mode [ask|auto|yolo] · /skill [filter] · /jobs · /base [branch|-] · /diff · /recover · /retry [[job-id] CLI/model] · /context · /usage · /help · /exit`
 
 var commandHints = []tui.CommandHint{
 	{Name: "/base", Description: "View, set, or reset the /diff base branch"},
@@ -27,6 +27,7 @@ var commandHints = []tui.CommandHint{
 	{Name: "/model", Description: "Show or switch orchestrator model"},
 	{Name: "/models", Description: "List available models"},
 	{Name: "/new", Description: "Start a new conversation on the current model"},
+	{Name: "/recover", Description: "Choose how to continue after a quota pause"},
 	{Name: "/renew", Description: "Start a clean chat that keeps the context"},
 	{Name: "/resume", Description: "Resume a saved session for this directory"},
 	{Name: "/retry", Description: "Retry a paused turn or delegation"},
@@ -78,6 +79,11 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		return true, a.baseCommand(ctx, args)
 	case "/diff":
 		return true, a.diffCommand(ctx)
+	case "/recover":
+		if args != "" {
+			return true, errors.New("unknown command /recover " + args + ". /recover takes no arguments")
+		}
+		return a.recoverCommand(ctx)
 	case "/retry":
 		return false, nil
 	case "/context":

@@ -29,9 +29,15 @@ const (
 )
 
 type Entry struct {
-	Role  Role   `json:"role"`
-	Title string `json:"title,omitempty"`
-	Text  string `json:"text,omitempty"`
+	Role      Role   `json:"role"`
+	Title     string `json:"title,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Cancelled bool   `json:"cancelled,omitempty"`
+}
+
+func (e Entry) Request() bool {
+	command, _, _ := strings.Cut(e.Text, " ")
+	return e.Role == RoleUser && command != "/model" && command != "/retry"
 }
 
 type History struct {

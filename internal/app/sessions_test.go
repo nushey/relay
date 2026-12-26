@@ -721,8 +721,8 @@ func TestRenewRefused(t *testing.T) {
 		name, want string
 		history    session.History
 	}{
-		{"principal paused", "Use /retry or /model CLI/model first.", session.History{Principal: &session.Pause{Input: "go"}, Entries: []session.Entry{{Role: session.RoleUser, Text: "go"}}}},
-		{"delegation paused", "Use /retry or /model CLI/model first.", session.History{PausedJobs: []session.Pause{{Job: "j1"}}, Jobs: []session.Job{{ID: "j1", State: session.StatePaused}}, Entries: []session.Entry{{Role: session.RoleUser, Text: "go"}}}},
+		{"principal paused", "Use /recover, /retry or /model CLI/model first.", session.History{Principal: &session.Pause{Input: "go"}, Entries: []session.Entry{{Role: session.RoleUser, Text: "go"}}}},
+		{"delegation paused", "Use /recover, /retry or /model CLI/model first.", session.History{PausedJobs: []session.Pause{{Job: "j1"}}, Jobs: []session.Job{{ID: "j1", State: session.StatePaused}}, Entries: []session.Entry{{Role: session.RoleUser, Text: "go"}}}},
 		{"no conversation", "Nothing to renew yet.", session.History{}},
 		{"only notices", "Nothing to renew yet.", session.History{Entries: []session.Entry{{Role: session.RoleSystem, Text: "notice"}}}},
 	} {
@@ -888,5 +888,16 @@ func TestRenewSaveFailureChangesNothing(t *testing.T) {
 	}
 	if h := a.conversation.snapshot(); h.ID != before.ID || h.Carried != before.Carried || !reflect.DeepEqual(h.Entries, before.Entries) {
 		t.Fatalf("history = %+v", h)
+	}
+}
+
+func TestNewSessionDropsAPendingRecoveryMenu(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: "fresh", ModelName: model}, nil
+	}
+	a.recoveryPending = true
+	if handled, err := a.command(t.Context(), "/new"); !handled || err != nil || a.recoveryPending {
+		t.Fatal(handled, err, a.recoveryPending)
 	}
 }

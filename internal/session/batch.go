@@ -82,6 +82,7 @@ func (c *Coordinator) execute(ctx context.Context, hooks BatchHooks, limit int, 
 				job.State, job.Error = StatePaused, o.err.Error()
 				attempt := interrupted(o.err)
 				attempt.Harness, attempt.Model = job.Harness, cmp.Or(job.Model, job.Observed)
+				attempt.Isolated = plan.Isolated && job.Access != AccessRead
 				var earlier []Attempt
 				if retry != nil {
 					earlier = retry.attempts[job.ID]
@@ -169,6 +170,47 @@ func (c *Coordinator) abort(ids []string, err error, show func(Job)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closeBatch()
+}
+
+func (c *Coordinator) CancelJobs(id string) ([]Job, func(), error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.idle(); err != nil {
+		return nil, nil, err
+	}
+	var cancelled, previous []Job
+	var kept []Pause
+	for _, pause := range c.PausedJobs {
+		job := c.jobs[pause.Job]
+		if id != "" && pause.Job != id || job.State != StatePaused {
+			kept = append(kept, pause)
+			continue
+		}
+		previous = append(previous, job)
+		job.State = StateCancelled
+		c.jobs[job.ID] = job
+		cancelled = append(cancelled, job)
+	}
+	if len(cancelled) == 0 {
+		if id != "" {
+			return nil, nil, fmt.Errorf("no paused delegation %s", id)
+		}
+		return nil, nil, errors.New("no paused delegation")
+	}
+	paused, pausedJobs, handoff := c.Paused, c.PausedJobs, c.Handoff
+	batch, warnings, blocked := c.Batch, c.warnings, c.blocked
+	c.PausedJobs = kept
+	c.syncPaused()
+	c.closeBatch()
+	return cancelled, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for _, job := range previous {
+			c.jobs[job.ID] = job
+		}
+		c.Paused, c.PausedJobs, c.Handoff = paused, pausedJobs, handoff
+		c.Batch, c.warnings, c.blocked = batch, warnings, blocked
+	}, nil
 }
 
 func (c *Coordinator) closeBatch() {

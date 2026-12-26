@@ -67,6 +67,7 @@ type Attempt struct {
 	Harness  string     `json:"harness,omitempty"`
 	Model    string     `json:"model,omitempty"`
 	Activity []Activity `json:"activity,omitempty"`
+	Isolated bool       `json:"isolated,omitempty"`
 }
 
 // AttemptError carries what an interrupted Turn or Worker call observed, so the coordinator stores it
@@ -94,6 +95,10 @@ type Pause struct {
 	Batch             []string  `json:"batch,omitempty"`
 	DelegationAllowed bool      `json:"delegation_allowed,omitempty"`
 	Attempts          []Attempt `json:"attempts,omitempty"`
+}
+
+func (p Pause) Undelivered() bool {
+	return len(p.Batch) > 0 && len(p.Attempts) == 0
 }
 
 func (p Pause) clone() Pause {

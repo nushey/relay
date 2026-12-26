@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"testing"
@@ -30,7 +31,7 @@ func TestPlainHandoff(t *testing.T) {
 			{ID: "J2", Harness: "b", Model: "two", State: StateFailed, Task: "build"},
 		},
 		Paused:    &Pause{Input: "implement", Job: "J2"},
-		Principal: &Pause{Input: "unsent", Batch: []string{"J1"}},
+		Principal: &Pause{Input: "unsent", Batch: []string{"J1"}, Attempts: []Attempt{{}}},
 	}
 	out := Handoff(h)
 	last := 0
@@ -177,7 +178,7 @@ func TestHandoffTotalLimit(t *testing.T) {
 				pairs = append(pairs, strings.Repeat("語", tc.size), strings.Repeat("é", tc.size))
 			}
 			h := conversation(append(pairs, "LATEST", "ANSWER")...)
-			h.Principal = &Pause{Batch: []string{"J1"}}
+			h.Principal = &Pause{Batch: []string{"J1"}, Attempts: []Attempt{{}}}
 			h.Jobs = []Job{{ID: "J1", State: StateFailed}}
 			h.Carried = strings.Repeat("前", 2*handoffLimit)
 			got := Handoff(h)
@@ -203,7 +204,7 @@ func TestHandoffKeepsEssentialsWithFullFixedSections(t *testing.T) {
 	}
 	h := conversation(item("a"), item("b"), item("c"), item("d"), item("e"), item("f"))
 	h.PausedJobs = make([]Pause, batchLimit)
-	h.Principal = &Pause{Batch: []string{"J1"}}
+	h.Principal = &Pause{Batch: []string{"J1"}, Attempts: []Attempt{{}}}
 	for range jobLimit {
 		h.Jobs = append(h.Jobs, Job{
 			ID: strings.Repeat("I", 26), Harness: "claude", Model: strings.Repeat("m", 64), State: StateCompleted,
@@ -234,6 +235,15 @@ func TestHandoffAddsFirstRequestMissingFromEntries(t *testing.T) {
 	h := conversation("later", "ok")
 	h.Goals = []string{"first"}
 	want := handoffHeader + "\nConversation:\n- User: first\n- User: later\n  Orchestrator: ok"
+	if got := CarryOver(h); got != want {
+		t.Fatalf("got:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestHandoffLabelsOnlyTheCancelledRequest(t *testing.T) {
+	h := conversation("build", "", "build", "", "build", "")
+	h.Entries[0].Cancelled = true
+	want := handoffHeader + "\nConversation:\n- User (cancelled): build\n- User: build\n- User: build"
 	if got := CarryOver(h); got != want {
 		t.Fatalf("got:\n%q\nwant:\n%q", got, want)
 	}
@@ -346,9 +356,10 @@ func TestHandoffNoticeDoesNotAccumulateAcrossRenewals(t *testing.T) {
 
 func TestHandoffOmitsOnlyThePendingUserRequest(t *testing.T) {
 	for name, test := range map[string]struct {
-		pause Pause
-		pairs []string
-		want  string
+		pause  Pause
+		pairs  []string
+		want   string
+		notice string
 	}{
 		"first request": {
 			pairs: []string{"build", ""},
@@ -365,9 +376,15 @@ func TestHandoffOmitsOnlyThePendingUserRequest(t *testing.T) {
 			pairs: []string{"build", " \n\t "},
 		},
 		"batch report": {
-			pause: Pause{Batch: []string{"j1"}, Job: "j1"},
+			pause: Pause{Batch: []string{"j1"}, Job: "j1", Attempts: []Attempt{{}}},
 			pairs: []string{"build", ""},
-			want:  "- User: build",
+			want:  "- User: build\n" + activityTitle + "\nAttempt 1 · unknown target:\n- No tool activity recorded.",
+		},
+		"undelivered batch report": {
+			pause:  Pause{Batch: []string{"j1"}, Job: "j1"},
+			pairs:  []string{"build", ""},
+			want:   "- User: build",
+			notice: "a finished batch report was not delivered; Relay sends it next.",
 		},
 		"legacy job report": {
 			pause: Pause{Job: "j1"},
@@ -379,7 +396,7 @@ func TestHandoffOmitsOnlyThePendingUserRequest(t *testing.T) {
 			h := conversation(test.pairs...)
 			test.pause.Input = "pending"
 			h.Principal = &test.pause
-			want := handoffHeader + "\nPending: the previous orchestrator turn paused on quota; Relay sends its pending input next."
+			want := handoffHeader + "\nPending: " + cmp.Or(test.notice, "the previous orchestrator turn paused on quota; Relay sends its pending input next.")
 			if test.want != "" {
 				want += "\nConversation:\n" + test.want
 			}

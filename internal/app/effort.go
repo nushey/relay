@@ -102,14 +102,20 @@ func (a *app) supportedEffort(name, model, effort string) string {
 }
 
 func (a *app) droppedEffortNotices(jobID, target string) map[string]string {
-	name, model, err := a.coord.Target(target)
-	if err != nil {
-		return nil
+	var name, model string
+	if target != "" {
+		var err error
+		if name, model, err = a.coord.Target(target); err != nil {
+			return nil
+		}
 	}
 	notices := map[string]string{}
 	state := a.coord.Snapshot()
 	for _, pause := range state.PausedJobs {
 		job := state.Jobs[pause.Job]
+		if target == "" {
+			name, model = job.Harness, job.Model
+		}
 		if (jobID == "" || jobID == job.ID) && job.State == session.StatePaused && a.coord.ValidateEffort(name, model, job.Effort) != nil {
 			notices[job.ID] = fmt.Sprintf("Effort %q is not supported by %s/%s; delegation %s uses the default effort.", job.Effort, name, model, job.ID)
 		}

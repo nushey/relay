@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -275,6 +276,102 @@ func TestSwitchedBatchReportCarriesActivityAfterReopen(t *testing.T) {
 	}
 }
 
+func TestBatchReportWaitsForAnOrchestrator(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		retry, deliver []string
+		modeFails      bool
+	}{
+		{name: "typed", retry: []string{"/retry fake/m"}, deliver: []string{"/model alt/x"}},
+		{name: "menu", retry: []string{"/recover", recoverRetry}, deliver: []string{"/recover", recoverSwitch, "alt/x"}},
+		{name: "mode switch fails", retry: []string{"/retry fake/m"}, deliver: []string{"/model alt/x"}, modeFails: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := tempStore(t, false)
+			runs := 0
+			a := fakeApp(t, store, session.History{}, func(a *app, _ string) (string, error) {
+				_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "step"})
+				return "queued", err
+			}, func(string, string) (string, error) {
+				runs++
+				return "", harness.ErrQuota
+			})
+			if err := a.chat(t.Context(), "build the parser"); err != nil {
+				t.Fatal(err)
+			}
+			saved := onlySaved(t, store)
+			saved.NativeID, saved.Handoff = "principal", session.Handoff(&saved)
+			b := fakeApp(t, store, saved, nil, nil)
+			b.conversation.agent = nil
+			b.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+				return nil, errors.New("cannot start")
+			}
+			b.subagent = func(context.Context, harness.Options, string, string, string) (harness.Agent, error) {
+				return &harnesstest.Agent{NativeID: "worker", ModelName: "m", OnTurn: func(context.Context, string) (string, error) {
+					runs++
+					if test.modeFails {
+						b.modes.setState(harness.ModeAsk, harness.ModeAuto)
+					}
+					return "step done", nil
+				}}, nil
+			}
+			var out strings.Builder
+			b.setUI(captureUI(&out))
+			script(t, b, append(test.retry, "/exit")...).converse(b)
+			pending := onlySaved(t, store)
+			p, id := pending.Principal, pending.Jobs[0].ID
+			if runs != 2 || p == nil || !slices.Equal(p.Batch, []string{id}) || p.Job != id || !p.DelegationAllowed || len(p.Attempts) != 0 {
+				t.Fatalf("runs = %d pause = %+v\n%s", runs, p, out.String())
+			}
+			if !strings.Contains(pending.Handoff, "build the parser") || !strings.Contains(out.String(), reportPending) {
+				t.Fatal(pending.Handoff, out.String())
+			}
+
+			c, _ := restart(t, store, pending)
+			c.conversation.agent = nil
+			inputs := switchable(c, answered)
+			out.Reset()
+			c.setUI(captureUI(&out))
+			var status tui.Status
+			c.ui.Status = func(s tui.Status) { status = s }
+			c.updateStatus()
+			if status.State != "Paused: report pending" {
+				t.Fatal(status.State)
+			}
+			c.ui.Status = nil
+			c.announcePause()
+			text := summary(t, c)
+			if !strings.HasPrefix(text, "Orchestrator paused · Batch report not delivered\n\n") || strings.Contains(text, "Reset") || strings.Contains(text, "tool activity") {
+				t.Fatal(text)
+			}
+			script(t, c, append([]string{"hello"}, append(test.deliver, "/retry", "/exit")...)...).converse(c)
+			if len(*inputs) != 1 || !strings.HasSuffix((*inputs)[0], "\n\n"+p.Input) || !strings.Contains((*inputs)[0], "build the parser") || runs != 2 {
+				t.Fatalf("runs = %d inputs = %q\n%s", runs, *inputs, out.String())
+			}
+			if strings.Contains(out.String(), "on quota.") || !strings.Contains(out.String(), reportPending) {
+				t.Fatal(out.String())
+			}
+			if done := onlySaved(t, store); done.Principal != nil || done.Handoff != "" || !slices.Equal(done.Goals, []string{"build the parser"}) {
+				t.Fatalf("%+v", done)
+			}
+		})
+	}
+}
+
+func TestMissingOrchestratorKeepsThePendingRequest(t *testing.T) {
+	a, old := pausedPrincipal(t, tempStore(t, false))
+	before := a.coord.Snapshot().Principal
+	a.conversation.close()
+	var out strings.Builder
+	a.setUI(captureUI(&out))
+	if err := a.chat(t.Context(), "/retry"); err != nil {
+		t.Fatal(err)
+	}
+	if p := onlySaved(t, a.store).Principal; len(*old) != 1 || !reflect.DeepEqual(p, before) || !strings.Contains(out.String(), "Use /model CLI/model") {
+		t.Fatal(p, out.String())
+	}
+}
+
 func TestRepeatedQuotaAfterSwitchKeepsTheOutstandingHandoff(t *testing.T) {
 	for _, delegates := range []bool{false, true} {
 		t.Run(fmt.Sprintf("delegates=%t", delegates), func(t *testing.T) {
@@ -317,5 +414,24 @@ func TestRepeatedQuotaAfterSwitchKeepsTheOutstandingHandoff(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNewPausesRequestRecoveryOnce(t *testing.T) {
+	a, _ := pausedPrincipal(t, tempStore(t, false))
+	if !a.recoveryPending {
+		t.Fatal("orchestrator pause not flagged")
+	}
+	a.recoveryPending = false
+	if err := a.chat(t.Context(), "hello"); err != nil || a.recoveryPending {
+		t.Fatal(err, "blocked input flagged a pause")
+	}
+	r, _ := pausedWriters(t)
+	if !r.recoveryPending || !strings.Contains(r.log(), delegatePaused) {
+		t.Fatal(r.log())
+	}
+	r.recoveryPending = false
+	if err := r.retryJobs(t.Context(), r.job(t, "b").ID, ""); err != nil || r.recoveryPending {
+		t.Fatal(err, "waiting sibling flagged as a new pause")
 	}
 }

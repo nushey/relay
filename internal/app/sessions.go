@@ -46,6 +46,7 @@ func (a *app) resetSessionState() {
 	a.prompter.reset()
 	a.activity.reset()
 	a.modes.resetWorkers()
+	a.recoveryPending = false
 }
 
 func (a *app) resetSession(ctx context.Context) error {
@@ -60,7 +61,11 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 	var carried, handoff string
 	if renew {
 		if a.coord.IsPaused() {
-			a.system("Paused on quota. Use /retry or /model CLI/model first.")
+			if p := a.coord.Snapshot().Principal; p != nil && p.Undelivered() {
+				a.system(reportPending)
+				return nil
+			}
+			a.system("Paused on quota. Use /recover, /retry or /model CLI/model first.")
 			return nil
 		}
 		h := a.conversation.snapshot()
@@ -220,8 +225,9 @@ func (a *app) resumeSession(ctx context.Context) error {
 }
 
 func (a *app) announcePause() {
+	a.recoveryPending = a.coord.IsPaused()
 	if a.coord.Principal != nil {
-		a.system(principalPaused)
+		a.system(principalNotice(a.coord.Principal))
 	} else if a.coord.Paused != nil {
 		a.system(delegatePaused)
 	}

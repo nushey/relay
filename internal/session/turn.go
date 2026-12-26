@@ -9,6 +9,8 @@ import (
 
 var ErrPrincipal = errors.New("orchestrator paused on quota: use /retry to resend on the same thread or /model CLI/model to continue on a new thread")
 
+var ErrNoOrchestrator = errors.New("no orchestrator is active")
+
 type Turn func(context.Context, string) (string, error)
 
 type Worker func(context.Context, Job, string) (string, string, error)
@@ -47,18 +49,36 @@ func (c *Coordinator) Resume(ctx context.Context, turn Turn, work Worker, show f
 	}, nil, turn, work, show)
 }
 
-func (c *Coordinator) RetryJob(ctx context.Context, id, target string, history History, turn Turn, work Worker, show func(Job)) (string, error) {
-	if target == "" {
-		return "", ErrQuota
+func (c *Coordinator) CancelPrincipal() (Pause, func(), error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.idle(); err != nil {
+		return Pause{}, nil, err
 	}
+	if c.Principal == nil {
+		return Pause{}, nil, errors.New("orchestrator is not paused")
+	}
+	principal, handoff := c.Principal, c.Handoff
+	c.Principal = nil
+	return principal.clone(), func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.Principal, c.Handoff = principal, handoff
+	}, nil
+}
+
+func (c *Coordinator) RetryJob(ctx context.Context, id, target string, history History, turn Turn, work Worker, show func(Job)) (string, error) {
 	retry := &retryContext{history: history, attempts: map[string][]Attempt{}}
 	return c.run(ctx, func() (Pause, error) {
 		if len(c.PausedJobs) == 0 {
 			return Pause{}, errors.New("no paused delegation")
 		}
-		name, model, err := c.Target(target)
-		if err != nil {
-			return Pause{}, err
+		var name, model string
+		if target != "" {
+			var err error
+			if name, model, err = c.Target(target); err != nil {
+				return Pause{}, err
+			}
 		}
 		var ids []string
 		var kept []Pause
@@ -69,6 +89,12 @@ func (c *Coordinator) RetryJob(ctx context.Context, id, target string, history H
 			case c.jobs[pause.Job].State != StatePaused:
 				return Pause{}, errors.New("no paused delegation")
 			default:
+				if target == "" {
+					job := c.jobs[pause.Job]
+					if _, _, err := c.Target(job.Harness + "/" + job.Model); err != nil {
+						return Pause{}, fmt.Errorf("delegation %s: %w", job.ID, err)
+					}
+				}
 				ids = append(ids, pause.Job)
 				retry.attempts[pause.Job] = pause.Attempts
 			}
@@ -78,10 +104,13 @@ func (c *Coordinator) RetryJob(ctx context.Context, id, target string, history H
 		}
 		for _, id := range ids {
 			job := c.jobs[id]
-			job.Harness, job.Model, job.Native, job.Observed, job.Denied = name, model, "", "", nil
+			if target != "" {
+				job.Harness, job.Model = name, model
+			}
+			job.Native, job.Observed, job.Denied = "", "", nil
 			job.ConflictFiles = nil
-			if c.ValidateEffort(name, model, job.Effort) != nil {
-				c.warnings = append(c.warnings, fmt.Sprintf("Warning: effort %q is not supported by %s/%s; delegation %s uses the default effort.", job.Effort, name, model, job.ID))
+			if c.ValidateEffort(job.Harness, job.Model, job.Effort) != nil {
+				c.warnings = append(c.warnings, fmt.Sprintf("Warning: effort %q is not supported by %s/%s; delegation %s uses the default effort.", job.Effort, job.Harness, job.Model, job.ID))
 				job.Effort = ""
 			}
 			job.State = StateQueued
@@ -96,7 +125,7 @@ func (c *Coordinator) RetryJob(ctx context.Context, id, target string, history H
 func (c *Coordinator) RefreshHandoff(h History) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.Handoff == "" {
+	if c.Handoff == "" || c.Principal != nil {
 		return
 	}
 	h = c.current(h)
@@ -198,6 +227,10 @@ func (c *Coordinator) ask(ctx context.Context, turn Turn, pause Pause) (string, 
 	defer c.mu.Unlock()
 	if errors.Is(err, ErrPrincipal) {
 		pause.Attempts = append(slices.Clip(pause.Attempts), interrupted(err))
+		c.Principal = &pause
+		return answer, err
+	}
+	if errors.Is(err, ErrNoOrchestrator) {
 		c.Principal = &pause
 		return answer, err
 	}

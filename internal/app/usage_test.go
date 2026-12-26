@@ -529,3 +529,61 @@ func TestOnlyTheOrchestratorReportsContext(t *testing.T) {
 		t.Fatalf("orchestrator opens = %d, subagent options = %v, output %q", opened, subagents, out.String())
 	}
 }
+
+func TestExhaustedReset(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.Local)
+	later := now.Add(4 * time.Hour)
+	full := harness.UsageWindow{Label: "5h", UsedPercent: 100, ResetsAt: later}
+	group := func(windows ...harness.UsageWindow) []harness.UsageGroup {
+		return []harness.UsageGroup{{Windows: windows}}
+	}
+	named := func(names ...string) (groups []harness.UsageGroup) {
+		for _, name := range names {
+			groups = append(groups, harness.UsageGroup{Name: name, Windows: []harness.UsageWindow{full}})
+		}
+		return groups
+	}
+	for _, c := range []struct {
+		name     string
+		provider string
+		groups   []harness.UsageGroup
+		known    bool
+	}{
+		{"one exhausted window", "p", group(full, harness.UsageWindow{Label: "weekly", UsedPercent: 40, ResetsAt: later}), true},
+		{"above the limit", "p", group(harness.UsageWindow{UsedPercent: 104, ResetsAt: later}), true},
+		{"two exhausted windows", "p", group(full, harness.UsageWindow{Label: "weekly", UsedPercent: 100, ResetsAt: later}), false},
+		{"second exhausted window without reset", "p", group(full, harness.UsageWindow{Label: "weekly", UsedPercent: 100}), false},
+		{"rounds to exhausted", "p", group(harness.UsageWindow{UsedPercent: 99.6, ResetsAt: later}), false},
+		{"expired", "p", group(harness.UsageWindow{UsedPercent: 100, ResetsAt: now}), false},
+		{"no reset time", "p", group(harness.UsageWindow{UsedPercent: 100}), false},
+		{"nothing recorded", "p", nil, false},
+		{"unnamed group", "claude", named(""), true},
+		{"group named after the provider", "codex", named("Codex"), true},
+		{"lowercase provider group", "codex", named("codex"), true},
+		{"claude model group", "claude", named("opus"), false},
+		{"codex model group", "codex", named("Codex Spark"), false},
+		{"agy model group", "agy", named("Gemini"), false},
+		{"general and model groups", "claude", named("", "opus"), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var l limits
+			l.record(c.provider, c.groups, now)
+			at, known := l.exhaustedReset(c.provider, now)
+			if known != c.known || known && !at.Equal(later) {
+				t.Fatalf("exhaustedReset = %v, %v, want known %v", at, known, c.known)
+			}
+		})
+	}
+	t.Run("later reports replace the result", func(t *testing.T) {
+		var l limits
+		for _, step := range []struct {
+			group string
+			known bool
+		}{{"opus", false}, {"", true}, {"opus", false}} {
+			l.record("claude", named(step.group), now)
+			if _, known := l.exhaustedReset("claude", now); known != step.known {
+				t.Fatalf("after %q group: known = %v", step.group, known)
+			}
+		}
+	})
+}

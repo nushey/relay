@@ -45,6 +45,31 @@ func (c *conversation) snapshotLocked() session.History {
 	return h
 }
 
+func (c *conversation) checkpoint() (restore func()) {
+	before := c.snapshot()
+	return func() {
+		c.stateMu.Lock()
+		defer c.stateMu.Unlock()
+		for i, entry := range before.Entries {
+			c.history.Entries[i].Cancelled = entry.Cancelled
+		}
+		c.history.Jobs = before.Jobs
+		c.history.Paused, c.history.PausedJobs, c.history.Batch = before.Paused, before.PausedJobs, before.Batch
+		c.history.Principal, c.history.Handoff = before.Principal, before.Handoff
+	}
+}
+
+func (c *conversation) cancelRequest() {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	for i := len(c.history.Entries) - 1; i >= 0; i-- {
+		if c.history.Entries[i].Request() {
+			c.history.Entries[i].Cancelled = true
+			return
+		}
+	}
+}
+
 func (c *conversation) save(store *session.Store, coord *session.Coordinator) error {
 	c.saveMu.Lock()
 	defer c.saveMu.Unlock()

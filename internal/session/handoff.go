@@ -31,8 +31,9 @@ type activityEntry struct {
 }
 
 type exchange struct {
-	message string
-	replies []string
+	message   string
+	cancelled bool
+	replies   []string
 }
 
 func Handoff(h *History) string {
@@ -76,7 +77,11 @@ func buildHandoff(h *History, notice string, lines []string, attempts []Attempt)
 		lines = append(lines, "Pending: a subagent paused on quota is waiting for retry.")
 	}
 	if h.Principal != nil {
-		lines = append(lines, "Pending: the previous orchestrator turn paused on quota; Relay sends its pending input next.")
+		if h.Principal.Undelivered() {
+			lines = append(lines, "Pending: a finished batch report was not delivered; Relay sends it next.")
+		} else {
+			lines = append(lines, "Pending: the previous orchestrator turn paused on quota; Relay sends its pending input next.")
+		}
 	}
 	pending := len(lines)
 	if len(h.Jobs) > 0 {
@@ -122,8 +127,8 @@ func exchanges(entries []Entry) []exchange {
 	for _, entry := range entries {
 		switch entry.Role {
 		case RoleUser:
-			if command, _, _ := strings.Cut(entry.Text, " "); command != "/model" && command != "/retry" {
-				list = append(list, exchange{message: entry.Text})
+			if entry.Request() {
+				list = append(list, exchange{message: entry.Text, cancelled: entry.Cancelled})
 			}
 		case RoleOrchestrator:
 			if len(list) > 0 {
@@ -253,7 +258,11 @@ func conversationLines(carried string, list []exchange, activity []activityEntry
 	replies := make([]string, len(list))
 	full := cost(title)
 	for i, e := range list {
-		messages[i] = "- User: " + headTail(e.message, itemHead, itemTail)
+		speaker := "- User: "
+		if e.cancelled {
+			speaker = "- User (cancelled): "
+		}
+		messages[i] = speaker + headTail(e.message, itemHead, itemTail)
 		if reply := strings.Join(e.replies, "\n"); strings.TrimSpace(reply) != "" {
 			replies[i] = "  Orchestrator: " + headTail(reply, itemHead, itemTail)
 		}
