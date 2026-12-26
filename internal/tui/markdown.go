@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"fmt"
 	"html"
+	"image/color"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"charm.land/glamour/v2"
 	ansistyle "charm.land/glamour/v2/ansi"
 	"charm.land/glamour/v2/styles"
+	"github.com/alecthomas/chroma/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -81,6 +84,7 @@ func (c *markdownCache) render(text string, width int) []string {
 	if c.width != width {
 		renderer, err := glamour.NewTermRenderer(
 			glamour.WithStyles(markdownStyle()),
+			glamour.WithChromaFormatter("terminal16m"),
 			glamour.WithWordWrap(width),
 			glamour.WithPreservedNewLines(),
 			glamour.WithHyperlinkMode(ansistyle.HyperlinkModeInline),
@@ -108,26 +112,68 @@ func (c *markdownCache) render(text string, width int) []string {
 	return rows
 }
 
+func hexColor(c color.Color) *string {
+	r, g, b, _ := c.RGBA()
+	value := fmt.Sprintf("#%02X%02X%02X", r>>8, g>>8, b>>8)
+	return &value
+}
+
+func markdownChroma(base ansistyle.Chroma) *ansistyle.Chroma {
+	for token, primitive := range map[chroma.TokenType]*ansistyle.StylePrimitive{
+		chroma.Text:                &base.Text,
+		chroma.Error:               &base.Error,
+		chroma.Comment:             &base.Comment,
+		chroma.CommentPreproc:      &base.CommentPreproc,
+		chroma.Keyword:             &base.Keyword,
+		chroma.KeywordReserved:     &base.KeywordReserved,
+		chroma.KeywordNamespace:    &base.KeywordNamespace,
+		chroma.KeywordType:         &base.KeywordType,
+		chroma.Operator:            &base.Operator,
+		chroma.Punctuation:         &base.Punctuation,
+		chroma.Name:                &base.Name,
+		chroma.NameBuiltin:         &base.NameBuiltin,
+		chroma.NameTag:             &base.NameTag,
+		chroma.NameAttribute:       &base.NameAttribute,
+		chroma.NameClass:           &base.NameClass,
+		chroma.NameConstant:        &base.NameConstant,
+		chroma.NameDecorator:       &base.NameDecorator,
+		chroma.NameException:       &base.NameException,
+		chroma.NameFunction:        &base.NameFunction,
+		chroma.NameOther:           &base.NameOther,
+		chroma.Literal:             &base.Literal,
+		chroma.LiteralNumber:       &base.LiteralNumber,
+		chroma.LiteralDate:         &base.LiteralDate,
+		chroma.LiteralString:       &base.LiteralString,
+		chroma.LiteralStringEscape: &base.LiteralStringEscape,
+	} {
+		*primitive = ansistyle.StylePrimitive{Color: hexColor(syntaxColors[syntaxKindOf(token)])}
+	}
+	return &base
+}
+
 func markdownStyle() ansistyle.StyleConfig {
 	color := func(value string) *string { return &value }
 	var margin uint
+	bold := true
 
 	style := styles.DarkStyleConfig
 	style.Document.Margin = &margin
 	style.Document.BlockPrefix = ""
 	style.Document.BlockSuffix = ""
 	style.Document.Color = color("#E6ECF0")
-	style.Heading.Color = color("#7DD3FC")
+	for _, heading := range []*ansistyle.StyleBlock{&style.Heading, &style.H1, &style.H2, &style.H3, &style.H4, &style.H5, &style.H6} {
+		heading.Color = hexColor(colorBright)
+		heading.Bold = &bold
+	}
 	style.H1.Prefix = ""
 	style.H1.Suffix = ""
-	style.H1.Color = color("#B8FF47")
 	style.H1.BackgroundColor = nil
 	style.H2.Prefix = ""
 	style.H3.Prefix = ""
-	style.H3.Color = color("#C4B5FD")
 	style.H4.Prefix = ""
 	style.H5.Prefix = ""
 	style.H6.Prefix = ""
+	style.CodeBlock.Chroma = markdownChroma(*style.CodeBlock.Chroma)
 	style.Code.Color = color("#FBBF24")
 	style.Code.BackgroundColor = color("#1E252D")
 	style.Link.Color = color("#7DD3FC")

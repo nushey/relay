@@ -16,6 +16,7 @@ type model struct {
 	draft          input
 	reply          input
 	consent        string
+	consentScroll  int
 	entries        []Entry
 	status         Status
 	models         []string

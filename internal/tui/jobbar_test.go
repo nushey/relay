@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -89,5 +90,34 @@ func TestJobDetailShowsEffortOnlyWhenSet(t *testing.T) {
 	job.Effort = ""
 	if header := ansi.Strip(m.renderJobDetail(job, 100)[0]); strings.Contains(header, "effort") {
 		t.Fatalf("header without effort = %q", header)
+	}
+}
+
+func TestJobBarSpansStartAtColumnTwo(t *testing.T) {
+	m := &model{width: 80, height: 18, jobBarRow: -1}
+	m.Update(jobsMsg(finishedAndRunningJobs()))
+	view := strings.Split(ansi.Strip(m.View().Content), "\n")
+	bar := view[m.jobBarRow]
+	if !strings.HasPrefix(bar, "  [1] ") || len(m.jobSpans) != 2 {
+		t.Fatalf("bar = %q, spans = %+v", bar, m.jobSpans)
+	}
+	for i, span := range m.jobSpans {
+		if chip := ansi.Cut(bar, span.start, span.end); !strings.HasPrefix(chip, fmt.Sprintf("[%d] ", i+1)) {
+			t.Fatalf("span %+v covers %q in %q", span, chip, bar)
+		}
+	}
+	first := m.jobSpans[0]
+	for _, x := range []int{first.start - 1, first.end} {
+		m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: m.jobBarRow})
+		if m.selectedJobID != "" {
+			t.Fatalf("click at %d selected %q", x, m.selectedJobID)
+		}
+	}
+	for _, x := range []int{first.start, first.end - 1} {
+		m.selectedJobID = ""
+		m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: m.jobBarRow})
+		if m.selectedJobID != first.id {
+			t.Fatalf("click at %d selected %q, want %q", x, m.selectedJobID, first.id)
+		}
 	}
 }

@@ -52,9 +52,9 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 func (m *model) consentKey(key tea.KeyPressMsg) {
 	switch strings.ToLower(key.String()) {
 	case "up":
-		m.scrollBy(1)
+		m.scrollConsent(-1)
 	case "down":
-		m.scrollBy(-1)
+		m.scrollConsent(1)
 	case "y", "n":
 		m.consent = strings.ToLower(key.String())
 	case "s":
@@ -66,6 +66,11 @@ func (m *model) consentKey(key tea.KeyPressMsg) {
 	case "esc":
 		m.decide("n")
 	}
+}
+
+func (m *model) scrollConsent(delta int) {
+	m.consentScroll += delta
+	m.renderPanel(max(1, m.width), max(1, m.height))
 }
 
 func (m *model) interrupt() tea.Cmd {

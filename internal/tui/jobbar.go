@@ -37,7 +37,7 @@ func (m *model) renderJobBar(width int) string {
 	selectedIdx := m.selectedJobIdx()
 	start := 0
 	if selectedIdx >= 0 {
-		total := 1
+		total := 2
 		for i, j := range m.jobs {
 			chipPlain := fmt.Sprintf("[%d] %s · %s", i+1, chipTarget(j), j.State)
 			total += cells(chipPlain) + 2
@@ -49,7 +49,7 @@ func (m *model) renderJobBar(width int) string {
 	}
 	var parts []string
 	var spans []jobSpan
-	col := 1
+	col := 2
 	for i := start; i < len(m.jobs); i++ {
 		if i > start {
 			if col+2 >= width {
@@ -93,7 +93,7 @@ func (m *model) renderJobBar(width int) string {
 		col += w
 	}
 	m.jobSpans = spans
-	return " " + strings.Join(parts, "")
+	return "  " + strings.Join(parts, "")
 }
 
 func (m *model) renderJobDetail(job JobView, width int) []string {

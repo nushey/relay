@@ -32,15 +32,15 @@ func (m *model) renderOptionPicker(title string, items []pickerItem, emptyText s
 		}
 		tag := item.tag
 		maxItem := max(1, innerWidth-2)
-		if tag != "" && innerWidth >= cells(item.label)+len(tag)+4 {
-			maxItem = max(1, innerWidth-2-len(tag)-2)
+		if tag != "" && innerWidth >= cells(item.label)+cells(tag)+4 {
+			maxItem = max(1, innerWidth-2-cells(tag)-2)
 		} else {
 			tag = ""
 		}
 		shown := clip(item.label, maxItem)
 		line := itemStyle.Render(prefix + shown)
 		if tag != "" {
-			gap := max(1, innerWidth-2-cells(shown)-len(tag))
+			gap := max(1, innerWidth-2-cells(shown)-cells(tag))
 			line += strings.Repeat(" ", gap) + styleDim.Render(tag)
 		}
 		rows = append(rows, line)
@@ -48,7 +48,7 @@ func (m *model) renderOptionPicker(title string, items []pickerItem, emptyText s
 	if !framed {
 		return rows, hints, min(width-1, 7+column), 0
 	}
-	return frameBox(title, rows, width, styleBorderLime, styleBrand), hints, min(width-2, 9+column), 1
+	return frameBox(title, rows, width, styleBorderIdle, styleMuted), hints, min(width-2, 9+column), 1
 }
 
 func (m *model) selectPanel(width, height, innerWidth int, framed bool) ([]string, string, int, int) {
@@ -145,5 +145,5 @@ func (m *model) skillPanel(width, height, innerWidth int, framed bool) ([]string
 	if !framed {
 		return rows, hints, min(width-1, 7+column), 0
 	}
-	return frameBox(title, rows, width, styleBorderLime, styleBrand), hints, min(width-2, 9+column), 1
+	return frameBox(title, rows, width, styleBorderIdle, styleMuted), hints, min(width-2, 9+column), 1
 }

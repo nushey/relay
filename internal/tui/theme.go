@@ -24,6 +24,8 @@ var (
 	colorDim      = lipgloss.Color("#64748B")
 	colorBorder   = lipgloss.Color("#2A3441")
 
+	colorBorderIdle = lipgloss.Color("#4A5E74")
+
 	colorDiffAddRow  = lipgloss.Color("#132A1F")
 	colorDiffDelRow  = lipgloss.Color("#321A1F")
 	colorDiffAddWord = lipgloss.Color("#1F5236")
@@ -59,7 +61,7 @@ var (
 	styleDiffHunk     = lipgloss.NewStyle().Foreground(colorDiffHunk)
 	styleDiffMeta     = lipgloss.NewStyle().Foreground(colorMuted).Bold(true)
 	styleBorderDim    = lipgloss.NewStyle().Foreground(colorBorder)
-	styleBorderLime   = lipgloss.NewStyle().Foreground(colorLime)
+	styleBorderIdle   = lipgloss.NewStyle().Foreground(colorBorderIdle)
 	styleBorderAmber  = lipgloss.NewStyle().Foreground(colorAmber)
 	styleBorderIce    = lipgloss.NewStyle().Foreground(colorIce)
 	stylePickerActive = lipgloss.NewStyle().Foreground(colorLime).Bold(true)

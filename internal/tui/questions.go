@@ -2,6 +2,7 @@ package tui
 
 import (
 	"slices"
+	"strings"
 )
 
 func (m *model) editor() *input {
@@ -27,11 +28,43 @@ func (m *model) selecting() bool { return m.kind() == Select }
 func (m *model) permission() bool { return m.kind() == Permission || m.kind() == Confirm }
 
 func (m *model) decide(choice string) {
-	label := map[string]string{"y": "Allowed once", "s": "Allowed for this session", "n": "Denied"}[choice]
 	if m.kind() == Confirm {
-		label = map[string]string{"y": "Yes", "n": "No"}[choice]
+		m.answer(choice, RoleSystem, map[string]string{"y": "Yes", "n": "No"}[choice])
+		return
 	}
-	m.answer(choice, RoleSystem, label)
+	m.collapsePermission(choice)
+	m.answerQuiet(choice)
+}
+
+func (m *model) pendingPermission() int {
+	if m.kind() != Permission {
+		return -1
+	}
+	prompt := m.questions[0].prompt
+	for i := len(m.entries) - 1; i >= 0; i-- {
+		e := m.entries[i]
+		if e.Role == RolePermission && !e.Done && e.Title == prompt.Title && e.Action == prompt.Action && e.Text == prompt.Detail {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m *model) collapsePermission(choice string) {
+	prompt := m.questions[0].prompt
+	text := map[string]string{"y": "✓ Allowed once", "s": "✓ Allowed for session", "n": "✕ Denied"}[choice]
+	for _, line := range strings.Split(prompt.Detail+"\n"+prompt.Action, "\n") {
+		if summary := strings.TrimSpace(line); summary != "" {
+			text += " · " + summary
+			break
+		}
+	}
+	entry := Entry{Role: RolePermission, Text: text, Done: true}
+	if i := m.pendingPermission(); i >= 0 {
+		m.entries[i] = entry
+		return
+	}
+	m.addEntry(entry)
 }
 
 func (m *model) answer(value string, role Role, label string) {
@@ -42,6 +75,7 @@ func (m *model) answer(value string, role Role, label string) {
 func (m *model) answerQuiet(value string) {
 	m.scroll = 0
 	m.consent = ""
+	m.consentScroll = 0
 	m.questions[0].reply <- value
 	m.questions = m.questions[1:]
 	if m.selecting() {
@@ -59,6 +93,7 @@ func (m *model) dropQuestion(reply chan string) {
 		return
 	}
 	m.consent = ""
+	m.consentScroll = 0
 	m.reply = input{}
 	m.filter = input{}
 	if m.selecting() {
@@ -84,6 +119,9 @@ func (m *model) addQuestion(msg questionMsg) {
 			}
 		}
 		msg.prompt.Options = opts
+	}
+	if len(m.questions) == 0 {
+		m.consentScroll = 0
 	}
 	m.questions = append(m.questions, msg)
 	if msg.prompt.Kind != Chat {
