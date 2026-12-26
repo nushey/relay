@@ -2,9 +2,11 @@ package agy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
+	"reflect"
 	"testing"
 	"time"
 
@@ -53,5 +55,25 @@ func TestAgyReplyBeforeShutdown(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAgyThoughtLevelOptions(t *testing.T) {
+	for name, test := range map[string]struct {
+		config, id, current string
+		levels              []string
+	}{
+		"flat":       {`[{"id":"think","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}]`, "think", "low", []string{"low", "high"}},
+		"nested":     {`[{"id":"think","category":"thought_level","type":"select","currentValue":"high","options":[{"group":"g","options":[{"value":"low"},{"value":"high"}]}]}]`, "think", "high", []string{"low", "high"}},
+		"not select": {`[{"id":"think","category":"thought_level","type":"boolean","currentValue":true}]`, "", "", nil},
+		"absent":     {`[]`, "", "", nil},
+	} {
+		var state acpModelState
+		if err := json.Unmarshal([]byte(`{"configOptions":`+test.config+`}`), &state); err != nil {
+			t.Fatal(err)
+		}
+		if id, current, levels := state.thoughtLevelOptions(); id != test.id || current != test.current || !reflect.DeepEqual(levels, test.levels) {
+			t.Fatalf("%s options = %q, %q, %v", name, id, current, levels)
+		}
 	}
 }

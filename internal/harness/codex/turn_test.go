@@ -3,6 +3,8 @@ package codex
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
+	"github.com/nushey/relay/internal/harness/process"
 	"github.com/nushey/relay/internal/testkit"
 )
 
@@ -247,4 +250,68 @@ func TestCodexAppServer(t *testing.T) {
 			t.Fatalf("reply = %q", got)
 		}
 	})
+}
+func TestCodexTurnEffortRejection(t *testing.T) {
+	c, err := openTest(t, "effort", harness.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.SetEffort(t.Context(), "bogus"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Turn(t.Context(), "delegate"); !errors.Is(err, harness.ErrEffortRejected) || c.Effort() != "medium" {
+		t.Fatalf("rejected turn = %v with effort %q", err, c.Effort())
+	}
+	if answer, err := c.Turn(t.Context(), "delegate"); err != nil || answer != "1 <nil> <nil>" {
+		t.Fatalf("turn after rejection = %q, %v", answer, err)
+	}
+	if err := c.SetEffort(t.Context(), "broken"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Turn(t.Context(), "delegate"); err == nil || errors.Is(err, harness.ErrEffortRejected) || c.Effort() != "broken" {
+		t.Fatalf("failed turn = %v with effort %q", err, c.Effort())
+	}
+}
+
+func TestCodexTurnEffortErrorClassification(t *testing.T) {
+	for message, rejected := range map[string]bool{
+		"best effort retry failed":            false,
+		"Reasoning Effort is not available":   true,
+		"invalid effort value":                true,
+		"unsupported effort":                  true,
+		"unknown effort":                      true,
+		"effort is not supported":             true,
+		"effort not offered by this model":    true,
+		"effort rejected":                     true,
+		"unrecognized effort":                 true,
+		"effort disallowed":                   true,
+		"unsupported model, retry is allowed": false,
+	} {
+		t.Run(message, func(t *testing.T) {
+			response := `{"id":1,"error":{"code":-32600,"message":"` + message + `"}}`
+			p, err := process.Start[rpcMessage](t.Context(), process.Spec{Name: "Codex", Command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+				return exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCodexProcess$", "--", "record", response)
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := &agent{Process: p, pendingEffort: "high"}
+			defer c.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			_, err = c.turn(ctx, ctx, "delegate")
+			kind, pending := harness.KindProtocol, "high"
+			if rejected {
+				kind, pending = harness.KindEffortRejected, ""
+			}
+			var failure *harness.Error
+			if !errors.As(err, &failure) || failure.Kind != kind || errors.Is(err, harness.ErrEffortRejected) != rejected {
+				t.Fatalf("turn error = %v, want kind %v", err, kind)
+			}
+			if got := c.requestedEffort(); got != pending {
+				t.Fatalf("pending effort = %q, want %q", got, pending)
+			}
+		})
+	}
 }

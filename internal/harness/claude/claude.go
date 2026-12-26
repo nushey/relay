@@ -58,9 +58,9 @@ type controlResponse struct {
 	Response  json.RawMessage `json:"response"`
 }
 
-func stream(ctx context.Context, command launcher, workDir string, args []string, redact func(string) string, exchange func(*json.Encoder, *json.Decoder) error) error {
+func stream(ctx context.Context, command launcher, workDir string, args []string, redact func(string) string, exchange func(*json.Encoder, *json.Decoder) error, inspections ...func(string) error) error {
 	return process.Stream(ctx, process.Spec{
 		Command: command, Name: "Claude Code", Executable: "claude", WorkDir: workDir, Redact: redact,
 		Args: append([]string{"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--permission-prompt-tool=stdio"}, args...),
-	}, process.DefaultGrace, exchange)
+	}, process.DefaultGrace, exchange, inspections...)
 }

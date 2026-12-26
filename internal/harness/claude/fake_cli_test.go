@@ -114,7 +114,7 @@ func TestClaudeProcess(t *testing.T) {
 		if scenario == "models-skills" {
 			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model"},{"value":"detected-provider-model"}],"commands":[{"name":"builtin-cmd","description":"skip me","builtin":true},{"name":"deploy","description":"fallback desc","menuDescription":"Deploy\n  app","builtin":false},{"name":"review","description":"Code review","builtin":false},{"name":"deploy","description":"dup desc","builtin":false},{"name":"","description":"empty","builtin":false}]}}}`)
 		} else {
-			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model"},{"value":"detected-provider-model"}]}}}`)
+			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model","supportsEffort":true,"supportedEffortLevels":["low","high"]},{"value":"detected-provider-model"},{"value":"other-alias","resolvedModel":"detected-provider-model"},{"value":"detected-alias","resolvedModel":"detected-provider-model"},{"value":"unsupported-model","supportsEffort":false,"supportedEffortLevels":["low"]},{"value":"no-levels-model","supportsEffort":true}]}}}`)
 		}
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
@@ -132,6 +132,28 @@ func TestClaudeProcess(t *testing.T) {
 		}
 	}
 	switch scenario {
+	case "effort":
+		effort := "omitted"
+		for _, arg := range args {
+			if value, ok := strings.CutPrefix(arg, "--effort="); ok {
+				effort = value
+			}
+		}
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q}`+"\n", session)
+		fmt.Printf(`{"type":"result","subtype":"success","result":%q,"session_id":%q}`+"\n", effort, session)
+		finishTurn(decoder, scenario)
+		os.Exit(0)
+	case "unknown-effort":
+		if slices.Contains(args, "--effort=bogus") {
+			fmt.Fprintln(os.Stderr, unknownEffortWarning)
+		}
+		fmt.Printf(`{"type":"result","subtype":"success","result":"finished","session_id":%q}`+"\n", session)
+		finishTurn(decoder, scenario)
+		os.Exit(0)
+	case "context-late-warning":
+		fmt.Printf(`{"type":"result","subtype":"success","result":"finished","session_id":%q}`+"\n", session)
+		finishTurn(decoder, scenario)
+		os.Exit(0)
 	case "flood":
 		var content string
 		if json.Unmarshal(request.Message.Content, &content) != nil || len(content) != harnesstest.FloodInput {
@@ -286,6 +308,8 @@ func TestClaudeProcess(t *testing.T) {
 	os.Exit(0)
 }
 
+const unknownEffortWarning = "Warning: Unknown --effort value 'bogus' — ignoring it and using the default effort."
+
 func finishTurn(decoder *json.Decoder, scenario string) {
 	var request frame
 	err := decoder.Decode(&request)
@@ -299,6 +323,8 @@ func finishTurn(decoder *json.Decoder, scenario string) {
 		const usage = `"subtype":"success","response":{"totalTokens":1200,"rawMaxTokens":200000}`
 		switch scenario {
 		case "context-silent":
+		case "context-late-warning":
+			fmt.Fprintln(os.Stderr, unknownEffortWarning)
 		case "context-exit":
 			os.Exit(0)
 		case "context-error":

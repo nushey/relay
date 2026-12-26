@@ -25,6 +25,7 @@ type Channel struct {
 type delegateRequest struct {
 	Harness string `json:"harness,omitempty"`
 	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty" jsonschema:"reasoning effort level supported by the target model; omit for the model default"`
 	Task    string `json:"task"`
 	Context string `json:"context,omitempty"`
 	Access  string `json:"access,omitempty" jsonschema:"read for work that changes no files, write (default) otherwise"`
@@ -42,6 +43,7 @@ type delegation struct {
 	ID            string   `json:"id"`
 	Harness       string   `json:"harness"`
 	Model         string   `json:"model"`
+	Effort        string   `json:"effort,omitempty"`
 	Observed      string   `json:"observed_model,omitempty"`
 	State         string   `json:"state"`
 	Result        string   `json:"result,omitempty"`
@@ -76,6 +78,7 @@ func public(j session.Job, secret string) delegation {
 		ID:            j.ID,
 		Harness:       redact(j.Harness),
 		Model:         redact(j.Model),
+		Effort:        redact(j.Effort),
 		Observed:      redact(j.Observed),
 		State:         string(j.State),
 		Result:        result,
@@ -112,6 +115,7 @@ func Listen(c *session.Coordinator) (Channel, func() error, error) {
 				job, err = c.Delegate(session.Request{
 					Harness: req.Harness,
 					Model:   req.Model,
+					Effort:  req.Effort,
 					Task:    req.Task,
 					Context: req.Context,
 					Access:  session.Access(req.Access),

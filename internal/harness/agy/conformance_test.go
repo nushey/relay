@@ -18,10 +18,22 @@ func TestAgentConformance(t *testing.T) {
 			return cmd
 		}
 	}
+	openEffort := func(t *testing.T, options harness.Options) (harness.Agent, error) {
+		agent, err := open(t.Context(), command("effort"), options, "chosen", "")
+		if err != nil {
+			return nil, err
+		}
+		return agent, nil
+	}
 	harnesstest.Conformance{
 		Name: "agy", Prompt: "hello", Secret: "sensitive",
 		Approve: true, RedactsApproval: true,
 		Context: harness.ContextUsage{Used: 1200, Window: 1000000},
+		Effort:  "high", NextEffort: "low",
+		OpenEffort: openEffort,
+		RejectEffort: func(t *testing.T) (harness.Agent, error) {
+			return openEffort(t, harness.Options{Effort: "denied"})
+		},
 		Open: func(t *testing.T, options harness.Options) (harness.Agent, error) {
 			options.Executable, options.Endpoint = "relay", "localhost:8080"
 			return open(t.Context(), command("orchestrator"), options, "chosen", "")

@@ -38,15 +38,19 @@ type agent struct {
 	id             string
 	availableModes []string
 	skills         []harness.Skill
+	thoughtConfig  string
+	efforts        []string
+	effort         string
 
 	commandsReady chan struct{}
 	commandsOnce  sync.Once
 
-	model    atomic.Value
-	usage    atomic.Value
-	nextID   atomic.Int64
-	models   []string
-	progress harness.Tracker
+	model       atomic.Value
+	usage       atomic.Value
+	nextID      atomic.Int64
+	models      []string
+	modelConfig string
+	progress    harness.Tracker
 
 	pendingMu sync.Mutex
 	pending   map[string]acpPending

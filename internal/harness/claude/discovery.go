@@ -12,8 +12,10 @@ import (
 )
 
 type modelEntry struct {
-	Value    string `json:"value"`
-	Resolved string `json:"resolvedModel"`
+	Value          string   `json:"value"`
+	Resolved       string   `json:"resolvedModel"`
+	SupportsEffort bool     `json:"supportsEffort"`
+	EffortLevels   []string `json:"supportedEffortLevels"`
 }
 
 func discover(ctx context.Context, command launcher) (harness.Models, error) {
@@ -43,18 +45,8 @@ func discover(ctx context.Context, command launcher) (harness.Models, error) {
 		if len(response.Models) == 0 {
 			return errors.New("Claude Code did not report available models")
 		}
-		seen := map[string]bool{}
-		for _, model := range response.Models {
-			id := cmp.Or(model.Resolved, model.Value)
-			if id != "" && !seen[id] {
-				models.IDs = append(models.IDs, id)
-				seen[id] = true
-			}
-			if model.Value != "" && model.Value != id {
-				models.Aliases = append(models.Aliases, model.Value)
-			}
-		}
-		if len(models.IDs) == 0 {
+		models.Items = modelSpecs(response.Models)
+		if len(models.Items) == 0 {
 			return errors.New("Claude Code did not report available model identifiers")
 		}
 		seenSkill := map[string]bool{}
@@ -76,4 +68,28 @@ func discover(ctx context.Context, command launcher) (harness.Models, error) {
 		return harness.Models{}, err
 	}
 	return models, nil
+}
+
+func modelSpecs(entries []modelEntry) []harness.ModelSpec {
+	var specs []harness.ModelSpec
+	index := map[string]int{}
+	for _, model := range entries {
+		id := cmp.Or(model.Resolved, model.Value)
+		if id == "" {
+			continue
+		}
+		i, seen := index[id]
+		if !seen {
+			i, index[id] = len(specs), len(specs)
+			specs = append(specs, harness.ModelSpec{ID: id})
+		}
+		spec := &specs[i]
+		if model.Value != "" && model.Value != id && !slices.Contains(spec.Aliases, model.Value) {
+			spec.Aliases = append(spec.Aliases, model.Value)
+		}
+		if model.SupportsEffort && len(model.EffortLevels) > 0 {
+			spec.Effort.Levels = model.EffortLevels
+		}
+	}
+	return specs
 }

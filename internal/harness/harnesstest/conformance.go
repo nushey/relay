@@ -23,9 +23,12 @@ type Conformance struct {
 	Approve                          bool
 	RedactsApproval, RedactsProgress bool
 	Context                          harness.ContextUsage
+	Effort, NextEffort               string
 
 	Open, Quota, FailWithSecret func(*testing.T, harness.Options) (harness.Agent, error)
+	OpenEffort                  func(*testing.T, harness.Options) (harness.Agent, error)
 	MissingSession, RejectMode  func(*testing.T) (harness.Agent, error)
+	RejectEffort                func(*testing.T) (harness.Agent, error)
 	Flood                       func(*testing.T, harness.Options) (harness.Agent, error)
 	Cancel                      func(*testing.T, harness.Options) (harness.Agent, func(*testing.T, string), error)
 }
@@ -139,6 +142,22 @@ func (c Conformance) Run(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit effort", c.runEffort)
+
+	t.Run("effort rejection", func(t *testing.T) {
+		if c.RejectEffort == nil {
+			t.Fatal("RejectEffort is not set")
+		}
+		agent, err := c.RejectEffort(t)
+		if err == nil {
+			defer agent.Close()
+			_, err = agent.Turn(t.Context(), "hello")
+		}
+		if !errors.Is(err, harness.ErrEffortRejected) {
+			t.Fatalf("effort rejection error = %v", err)
+		}
+	})
+
 	t.Run("mid-turn cancel", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -187,6 +206,41 @@ func (c Conformance) Run(t *testing.T) {
 			t.Fatalf("secret redaction check failed: error=%v progressLeaked=%v sawProgRedacted=%v", err, leaked, sawProgRedacted)
 		}
 	})
+}
+
+func (c Conformance) runEffort(t *testing.T) {
+	if c.OpenEffort == nil {
+		t.Fatal("OpenEffort is not set")
+	}
+	agent, err := c.OpenEffort(t, harness.Options{Effort: c.Effort})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	turn := func(want string) {
+		t.Helper()
+		if _, err := agent.Turn(t.Context(), c.Prompt); err != nil {
+			t.Fatal(err)
+		}
+		if got := agent.Effort(); got != want {
+			t.Fatalf("effort after turn = %q, want %q", got, want)
+		}
+	}
+	if got := agent.Effort(); got != c.Effort {
+		t.Fatalf("effort after open = %q, want %q", got, c.Effort)
+	}
+	turn(c.Effort)
+	if c.NextEffort == "" {
+		return
+	}
+	switch err := agent.SetEffort(t.Context(), c.NextEffort); {
+	case errors.Is(err, harness.ErrLiveEffortUnsupported):
+		turn(c.Effort)
+	case err != nil:
+		t.Fatal(err)
+	default:
+		turn(c.NextEffort)
+	}
 }
 
 func CheckApproval(t *testing.T, allow, deny string, answer func(*testing.T, harness.Options) string) {

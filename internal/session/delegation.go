@@ -34,11 +34,14 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
+	if err := c.ValidateEffort(name, model, r.Effort); err != nil {
+		return Job{}, err
+	}
 	task := r.Task
 	if r.Context != "" {
 		task += "\n\nContext:\n" + r.Context
 	}
-	job := Job{ID: rand.Text(), Harness: name, Model: model, State: StateQueued, Task: task, Access: r.Access}
+	job := Job{ID: rand.Text(), Harness: name, Model: model, Effort: r.Effort, State: StateQueued, Task: task, Access: r.Access}
 	c.jobs[job.ID] = job
 	if len(c.queue) == 0 {
 		c.Batch, c.warnings, c.blocked = nil, nil, false

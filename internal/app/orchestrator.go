@@ -10,10 +10,10 @@ import (
 )
 
 func (a *app) open(ctx context.Context, name, model, resume string) error {
-	return a.openOrchestrator(ctx, name, model, resume, true)
+	return a.openOrchestrator(ctx, name, model, resume, a.conversation.effort(), true)
 }
 
-func (a *app) openOrchestrator(ctx context.Context, name, model, resume string, announce bool) error {
+func (a *app) openOrchestrator(ctx context.Context, name, model, resume, effort string, announce bool) error {
 	if a.coord == nil {
 		return errors.New("session not initialized")
 	}
@@ -22,6 +22,7 @@ func (a *app) openOrchestrator(ctx context.Context, name, model, resume string, 
 	}
 	opts := a.options
 	opts.Mode, _ = a.modes.state()
+	opts.Effort = effort
 	open := a.principal
 	if open == nil {
 		open = func(ctx context.Context, name, model, resume string) (harness.Agent, error) {
@@ -42,7 +43,7 @@ func (a *app) openOrchestrator(ctx context.Context, name, model, resume string, 
 		}
 		return fmt.Errorf("%s: %w", name, err)
 	}
-	a.conversation.swap(agent, release, name, model, opts.Mode, resume == "")
+	a.conversation.swap(agent, release, name, model, effort, opts.Mode, resume == "")
 	if announce {
 		requested := "default"
 		if model != "" {
@@ -81,10 +82,14 @@ func (a *app) opening(ctx context.Context, open func(context.Context) error) (co
 }
 
 func (a *app) openThread(ctx context.Context) error {
+	return a.openThreadWithEffort(ctx, a.conversation.effort())
+}
+
+func (a *app) openThreadWithEffort(ctx context.Context, effort string) error {
 	harnessName, model, resume, unproven := a.conversation.thread()
-	err := a.open(ctx, harnessName, model, resume)
+	err := a.openOrchestrator(ctx, harnessName, model, resume, effort, true)
 	if unproven && errors.Is(err, harness.ErrSessionNotFound) {
-		return a.open(ctx, harnessName, model, "")
+		return a.openOrchestrator(ctx, harnessName, model, "", effort, true)
 	}
 	return err
 }

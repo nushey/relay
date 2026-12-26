@@ -55,6 +55,7 @@ func (a *app) updateStatus() {
 		pending = string(pendingMode)
 	}
 	status := tui.Status{Target: a.conversation.target(), DefaultTarget: defaultTarget, Repo: a.repo, Branch: branch, State: state, Loading: loading, Mode: string(mode), PendingMode: pending}
+	status.Effort = a.conversation.effectiveEffort()
 	a.addFigures(&status)
 	a.ui.SetStatus(status)
 }
@@ -105,9 +106,9 @@ func (a *app) setLoading(label string) {
 	a.updateStatus()
 }
 
-func (a *app) setDefaultTarget(target string) {
+func (a *app) setDefault(target, effort string) {
 	a.statusMu.Lock()
-	a.defaultTarget = target
+	a.defaultTarget, a.defaultEffort = target, effort
 	a.statusMu.Unlock()
 	a.updateStatus()
 }

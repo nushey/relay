@@ -56,6 +56,7 @@ func (m *model) setJobs(jobs []JobView) {
 			ConflictFiles: conflicts,
 			WorktreePath:  safeText(j.WorktreePath),
 			PatchPath:     safeText(j.PatchPath),
+			Effort:        safeText(j.Effort),
 		}
 	}
 	m.jobs = sanitized

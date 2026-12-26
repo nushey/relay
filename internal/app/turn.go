@@ -30,6 +30,7 @@ type turnRun struct {
 	ctx        context.Context
 	turnCtx    context.Context
 	persistErr error
+	dropped    map[string]string
 }
 
 func (a *app) chat(ctx context.Context, text string) error {
@@ -110,6 +111,7 @@ func (t *turnRun) dispatch(r turnRequest) error {
 		gitStatus, _ := changes.Status(t.ctx)
 		h := t.conversation.snapshot()
 		h.Paused, h.PausedJobs = nil, nil
+		t.dropped = t.droppedEffortNotices(r.jobID, r.target)
 		_, err = t.coord.RetryJob(t.turnCtx, r.jobID, r.target, session.Handoff(&h, gitStatus), t.orchestrate, nil, t.show)
 	default:
 		_, err = t.coord.Chat(t.turnCtx, instructions+r.text, t.orchestrate, nil, t.show)
@@ -138,6 +140,9 @@ func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
 	if text != "" {
 		t.replyMessage(text)
 	}
+	if errors.Is(err, harness.ErrEffortRejected) {
+		t.conversation.setEffort(agent.Effort())
+	}
 	if harness.Quota(err) {
 		err = fmt.Errorf("%w: %w", session.ErrPrincipal, err)
 	}
@@ -150,6 +155,10 @@ func (t *turnRun) show(j session.Job) {
 	}
 	if j.State != session.StateQueued {
 		t.limits.use(j.Harness)
+	}
+	if notice, ok := t.dropped[j.ID]; ok && j.Effort == "" {
+		delete(t.dropped, j.ID)
+		t.systemMessage(notice)
 	}
 	t.conversation.record(j)
 	t.activity.publish()

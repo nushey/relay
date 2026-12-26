@@ -42,13 +42,17 @@ func (a *app) modelCommand(ctx context.Context, args string) (bool, error) {
 	if err != nil {
 		return true, err
 	}
+	effort, ok := a.chooseEffort(name, model, a.conversation.effectiveEffort())
+	if !ok {
+		return true, nil
+	}
 	defer a.modes.hold()()
 	state := c.Snapshot()
 	h := a.conversation.snapshot()
 	h.Paused, h.PausedJobs, h.Principal = state.Paused, state.PausedJobs, state.Principal
 	gitStatus, _ := changes.Status(ctx)
 	handoff := session.Handoff(&h, gitStatus)
-	if err = a.open(ctx, name, model, ""); err != nil {
+	if err = a.openOrchestrator(ctx, name, model, "", effort, true); err != nil {
 		return true, err
 	}
 	c.Handoff = handoff
@@ -62,18 +66,21 @@ func (a *app) modelCommand(ctx context.Context, args string) (bool, error) {
 
 func (a *app) defaultCommand(args string) error {
 	if args == "" {
-		if a.defaultTarget == "" {
+		switch {
+		case a.defaultTarget == "":
 			a.system("No default model configured.")
-		} else {
+		case a.defaultEffort == "":
 			a.system("Default · " + a.defaultTarget)
+		default:
+			a.system("Default · " + a.defaultTarget + " (" + a.defaultEffort + ")")
 		}
 		return nil
 	}
 	if args == "-" {
-		if err := a.store.SaveDefaultModel(""); err != nil {
+		if err := a.store.SaveDefault("", ""); err != nil {
 			return err
 		}
-		a.setDefaultTarget("")
+		a.setDefault("", "")
 		a.system("Default model cleared.")
 		return nil
 	}
@@ -81,11 +88,18 @@ func (a *app) defaultCommand(args string) error {
 	if err != nil {
 		return err
 	}
+	effort, ok := a.chooseEffort(name, model, a.defaultEffort)
+	if !ok {
+		return nil
+	}
 	target := name + "/" + model
-	if err := a.store.SaveDefaultModel(target); err != nil {
+	if err := a.store.SaveDefault(target, effort); err != nil {
 		return err
 	}
-	a.setDefaultTarget(target)
+	a.setDefault(target, effort)
+	if effort != "" {
+		target += " (" + effort + ")"
+	}
 	a.system("Default · " + target + " (used on next startup)")
 	return nil
 }

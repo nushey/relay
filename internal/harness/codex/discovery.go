@@ -29,6 +29,10 @@ func discover(ctx context.Context, command func(context.Context, string, ...stri
 				Model           string   `json:"model"`
 				Hidden          bool     `json:"hidden"`
 				InputModalities []string `json:"inputModalities"`
+				Efforts         []struct {
+					ReasoningEffort string `json:"reasoningEffort"`
+				} `json:"supportedReasoningEfforts"`
+				DefaultEffort string `json:"defaultReasoningEffort"`
 			} `json:"data"`
 			NextCursor string `json:"nextCursor"`
 		}
@@ -44,7 +48,11 @@ func discover(ctx context.Context, command func(context.Context, string, ...stri
 				model = entry.ID
 			}
 			if model != "" && !seen[model] {
-				models.IDs = append(models.IDs, model)
+				spec := harness.ModelSpec{ID: model, Effort: harness.EffortSpec{Default: entry.DefaultEffort}}
+				for _, effort := range entry.Efforts {
+					spec.Effort.Levels = append(spec.Effort.Levels, effort.ReasoningEffort)
+				}
+				models.Items = append(models.Items, spec)
 				seen[model] = true
 			}
 		}

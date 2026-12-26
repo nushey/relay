@@ -103,6 +103,9 @@ func (m *model) renderJobDetail(job JobView, width int) []string {
 	if job.Observed != "" && job.State != "running" {
 		header += " · observed " + job.Observed
 	}
+	if job.Effort != "" {
+		header += " · effort " + job.Effort
+	}
 	if job.Access != "" {
 		header += " · " + job.Access + " access"
 	}

@@ -124,6 +124,7 @@ func (m *model) setStatus(msg statusMsg) {
 		Quota:         safeText(msg.Quota),
 		QuotaShort:    safeText(msg.QuotaShort),
 		QuotaLow:      msg.QuotaLow,
+		Effort:        safeText(msg.Effort),
 	}
 }
 

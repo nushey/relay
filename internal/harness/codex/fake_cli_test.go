@@ -2,6 +2,7 @@ package codex
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,7 +31,7 @@ func openTest(t *testing.T, mode string, options harness.Options) (*agent, error
 	}
 	resume := ""
 	switch mode {
-	case "resume":
+	case "resume", "effort-resume":
 		resume = "thread-1"
 	case "missing", "mismatch":
 		resume = "missing-thread"
@@ -143,7 +144,8 @@ func TestCodexProcess(t *testing.T) {
 			os.Exit(2)
 		}
 		reply(first, map[string]any{"nextCursor": "second-page", "data": []any{
-			map[string]any{"id": "preset-one", "model": "model-one", "inputModalities": []string{"text"}},
+			map[string]any{"id": "preset-one", "model": "model-one", "inputModalities": []string{"text"}, "defaultReasoningEffort": "medium",
+				"supportedReasoningEfforts": []map[string]string{{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "ultra"}, {"reasoningEffort": "persistent"}}},
 			map[string]any{"id": "hidden", "hidden": true},
 			map[string]any{"id": "image-only", "inputModalities": []string{"image"}},
 		}})
@@ -180,10 +182,13 @@ func TestCodexProcess(t *testing.T) {
 		os.Exit(0)
 	}
 	method := "thread/start"
-	if mode == "resume" || mode == "missing" || mode == "mismatch" {
+	if mode == "resume" || mode == "missing" || mode == "mismatch" || mode == "effort-resume" {
 		method = "thread/resume"
 	}
 	thread := read(method)
+	if strings.HasPrefix(mode, "effort") {
+		serveEffort(mode, thread, in, reply, write, notify)
+	}
 	if mode == "missing" {
 		write(map[string]any{"id": thread.ID, "error": map[string]any{"code": -32600, "message": "no rollout found for thread id missing-thread"}})
 		os.Exit(0)
@@ -374,6 +379,39 @@ func TestCodexProcess(t *testing.T) {
 		notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
 	}
 	os.Exit(0)
+}
+
+func serveEffort(mode string, thread rpcMessage, in *json.Decoder, reply func(rpcMessage, any), write func(map[string]any), notify func(string, any)) {
+	var opened struct {
+		Config map[string]any `json:"config"`
+	}
+	if err := json.Unmarshal(thread.Params, &opened); err != nil {
+		os.Exit(2)
+	}
+	requested := opened.Config["model_reasoning_effort"]
+	reported := cmp.Or(requested, any("medium"))
+	if mode == "effort-mismatch" {
+		reported = "low"
+	}
+	reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model", "reasoningEffort": reported})
+	for i := 0; ; i++ {
+		var start rpcMessage
+		if in.Decode(&start) != nil {
+			os.Exit(0)
+		}
+		var params map[string]any
+		if start.Method != "turn/start" || json.Unmarshal(start.Params, &params) != nil {
+			os.Exit(2)
+		}
+		if message := map[any]string{"bogus": "unsupported reasoning effort", "broken": "internal failure"}[params["effort"]]; message != "" {
+			write(map[string]any{"id": start.ID, "error": map[string]any{"code": -32600, "message": message}})
+			continue
+		}
+		turnID := fmt.Sprintf("turn-%d", i)
+		reply(start, map[string]any{"turn": map[string]string{"id": turnID}})
+		notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": fmt.Sprint(len(opened.Config), " ", requested, " ", params["effort"])}})
+		notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
+	}
 }
 
 func sent(t *testing.T, options harness.Options, requests ...string) string {

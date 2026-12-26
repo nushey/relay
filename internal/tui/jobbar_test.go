@@ -79,3 +79,15 @@ func TestJobDetailWithOnlyPreservationMetadataIsNotWaiting(t *testing.T) {
 		}
 	}
 }
+
+func TestJobDetailShowsEffortOnlyWhenSet(t *testing.T) {
+	m := &model{ctx: t.Context(), width: 100, height: 40, jobBarRow: -1}
+	job := JobView{ID: "j1", Target: "fake/m", State: "completed", Effort: "high", Access: "read"}
+	if header := ansi.Strip(m.renderJobDetail(job, 100)[0]); !strings.Contains(header, "completed · effort high · read access") {
+		t.Fatalf("header = %q", header)
+	}
+	job.Effort = ""
+	if header := ansi.Strip(m.renderJobDetail(job, 100)[0]); strings.Contains(header, "effort") {
+		t.Fatalf("header without effort = %q", header)
+	}
+}

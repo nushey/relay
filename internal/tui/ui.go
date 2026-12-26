@@ -79,6 +79,7 @@ type Status struct {
 	Quota         string
 	QuotaShort    string
 	QuotaLow      bool
+	Effort        string
 }
 
 type Skill struct {
@@ -105,6 +106,7 @@ type JobView struct {
 	ConflictFiles []string
 	WorktreePath  string
 	PatchPath     string
+	Effort        string
 }
 
 type Work struct {
