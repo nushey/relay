@@ -37,7 +37,7 @@ func (m *model) View() tea.View {
 
 	screen := []string{m.renderHeader(width)}
 	if height >= 6 {
-		screen = append(screen, styleBorderDim.Render(strings.Repeat("─", width)))
+		screen = append(screen, styleBorder.Render(strings.Repeat("─", width)))
 	}
 
 	jobBar := m.renderJobBar(width)
@@ -100,7 +100,7 @@ func (m *model) renderHeader(width int) string {
 	if width < 56 {
 		mark = "⇄ R"
 	}
-	left := " " + styleBrand.Render(mark)
+	left := " " + styleLime.Render(mark)
 	leftWidth := 1 + cells(mark)
 
 	badgeText, badgeStyled := m.statusBadge()
@@ -111,7 +111,7 @@ func (m *model) renderHeader(width int) string {
 		modeStyled := modeStyle(m.status.Mode).Render(m.status.Mode)
 		if m.status.PendingMode != "" && m.status.PendingMode != m.status.Mode {
 			modePlain += " → " + m.status.PendingMode
-			modeStyled += styleDim.Render(" → ") + styleAmberBold.Render(m.status.PendingMode)
+			modeStyled += styleDim.Render(" → ") + styleAmber.Render(m.status.PendingMode)
 		}
 		right = modeStyled + "  " + right
 		badgeWidth += cells(modePlain) + 2
@@ -186,7 +186,7 @@ func (m *model) figures(budget int) (styled string, width int) {
 		}
 		style := styleDim
 		if high[i] {
-			style = styleAmberBold
+			style = styleAmber
 		}
 		width += 3 + cells(texts[i])
 		shown[i] = styleDim.Render(" · ") + style.Render(texts[i])
@@ -197,9 +197,9 @@ func (m *model) figures(budget int) (styled string, width int) {
 func modeStyle(mode string) lipgloss.Style {
 	switch mode {
 	case "yolo":
-		return styleErrorLabel
+		return styleCoral
 	case "auto":
-		return styleAmberBold
+		return styleAmber
 	}
 	return styleMuted
 }
@@ -207,37 +207,37 @@ func modeStyle(mode string) lipgloss.Style {
 func (m *model) statusBadge() (string, string) {
 	switch {
 	case m.kind() == Permission:
-		return "▲ Permission", styleAmberBold.Render("▲ Permission")
+		return "▲ Permission", styleAmber.Render("▲ Permission")
 	case m.kind() == Confirm:
-		return "▲ Confirmation", styleAmberBold.Render("▲ Confirmation")
+		return "▲ Confirmation", styleAmber.Render("▲ Confirmation")
 	case m.selecting():
-		return "● Select", styleBrand.Render("● Select")
+		return "● Select", styleLime.Render("● Select")
 	case m.picking:
-		return "● Select model", styleBrand.Render("● Select model")
+		return "● Select model", styleLime.Render("● Select model")
 	case m.pickingDefault:
-		return "● Default model", styleBrand.Render("● Default model")
+		return "● Default model", styleLime.Render("● Default model")
 	case m.pickingSkill:
-		return "● Select skill", styleBrand.Render("● Select skill")
+		return "● Select skill", styleLime.Render("● Select skill")
 	case m.question():
-		return "▲ Answer pending", styleAmberBold.Render("▲ Answer pending")
+		return "▲ Answer pending", styleAmber.Render("▲ Answer pending")
 	case m.chat() && m.status.State != "":
 		text := "● " + m.status.State
-		return text, styleAmberBold.Render(text)
+		return text, styleAmber.Render(text)
 	case m.chat():
-		return "● Ready", styleBrand.Render("● Ready")
+		return "● Ready", styleLime.Render("● Ready")
 	case m.stopping:
-		return "◌ Cancelling…", styleAmberBold.Render("◌ Cancelling…")
+		return "◌ Cancelling…", styleAmber.Render("◌ Cancelling…")
 	case m.work.Cancel != nil:
 		text := "◌ Working " + m.elapsed()
-		return text, styleOrchLabel.Render(text)
+		return text, styleMuted.Render(text)
 	case m.status.Loading != "":
 		if len(m.entries) == 0 {
-			return "◌ Loading…", styleOrchLabel.Render("◌ Loading…")
+			return "◌ Loading…", styleMuted.Render("◌ Loading…")
 		}
 		text := "◌ " + m.status.Loading
-		return text, styleOrchLabel.Render(text)
+		return text, styleMuted.Render(text)
 	default:
-		return "◌ Working…", styleOrchLabel.Render("◌ Working…")
+		return "◌ Working…", styleMuted.Render("◌ Working…")
 	}
 }
 
@@ -248,13 +248,13 @@ func renderEmpty(width, space int, loading string) []string {
 	if space >= 4 && mid > 0 {
 		mid--
 	}
-	lines[mid] = centerStyled(mark, styleBrand.Render(mark), width)
+	lines[mid] = centerStyled(mark, styleLime.Render(mark), width)
 	if mid+1 < space {
 		if loading != "" {
 			plain := clip("◌ "+loading, max(1, width-2))
 			styled := styleMuted.Render(plain)
 			if rest, ok := strings.CutPrefix(plain, "◌ "); ok {
-				styled = styleOrchLabel.Render("◌ ") + styleMuted.Render(rest)
+				styled = styleMuted.Render("◌ ") + styleMuted.Render(rest)
 			}
 			lines[mid+1] = centerStyled(plain, styled, width)
 		} else {

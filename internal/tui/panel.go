@@ -46,9 +46,9 @@ func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]stri
 	for _, choice := range choices {
 		style := styleMuted
 		if m.consent == choice[0] {
-			style, plain = styleBrand, choice[1]
+			style, plain = styleLime, choice[1]
 			if choice[0] == "n" {
-				style = styleErrorLabel
+				style = styleCoral
 			}
 			state = style.Render("Selected")
 		}
@@ -66,12 +66,12 @@ func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]stri
 		} else if promptText != "" {
 			label = strings.ReplaceAll(promptText, "\n", " ") + " · " + plain
 		}
-		return []string{styleAmberBold.Render(clip(label, width))}, hints, 0, -1
+		return []string{styleAmber.Render(clip(label, width))}, hints, 0, -1
 	}
 	var rows []string
 	if heading != "" {
 		for _, line := range wrapWords(heading, innerWidth) {
-			rows = append(rows, styleBrightBold.Render(line))
+			rows = append(rows, styleStrong.Render(line))
 		}
 	}
 	for _, line := range detailRows(prompt.Detail, innerWidth, max(2, height/2)) {
@@ -79,7 +79,7 @@ func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]stri
 	}
 	if promptText != "" {
 		for _, line := range wrapWords(promptText, innerWidth) {
-			rows = append(rows, styleBrightBold.Render(line))
+			rows = append(rows, styleStrong.Render(line))
 		}
 	}
 	pillRow := strings.Join(append(pills, state), "   ")
@@ -89,7 +89,7 @@ func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]stri
 	} else {
 		rows = append(rows, pillRow)
 	}
-	return frameBox(title, rows, width, styleBorderAmber, styleAmberBold), hints, 0, -1
+	return frameBox(title, rows, width, styleAmber, styleAmber), hints, 0, -1
 }
 
 func detailRows(detail string, width, limit int) []string {
@@ -130,7 +130,7 @@ func (m *model) composerPanel(width, height, innerWidth int, framed bool) ([]str
 			prefix = "› "
 		}
 		text := wrapped[i]
-		styledText := styleBright.Render(text)
+		styledText := stylePrimary.Render(text)
 		if len(shown) == 0 && i == 0 && m.chat() {
 			styledText = styleDim.Render(clip("Message Relay… (F2 switch model)", bodyWidth))
 		}
@@ -155,7 +155,7 @@ func (m *model) composerPanel(width, height, innerWidth int, framed bool) ([]str
 
 func (m *model) composerChrome(width int, framed bool) (title, hints string, borderStyle, promptStyle lipgloss.Style) {
 	hints = "PgUp/PgDn Scroll · Ctrl+C Quit"
-	borderStyle = styleBorderDim
+	borderStyle = styleBorder
 	promptStyle = styleDim
 	if m.cancellable() {
 		hints = "Esc Cancel turn · " + hints
@@ -177,17 +177,17 @@ func (m *model) composerChrome(width int, framed bool) (title, hints string, bor
 	if m.chat() {
 		hints = "F2 Model · /help Commands · PgUp/PgDn Scroll · Ctrl+C Quit"
 		if m.status.State != "" {
-			borderStyle = styleBorderAmber
-			promptStyle = styleAmberBold
+			borderStyle = styleAmber
+			promptStyle = styleAmber
 		} else {
-			borderStyle = styleBorderLime
-			promptStyle = styleBrand
+			borderStyle = styleLime
+			promptStyle = styleLime
 		}
 	} else if len(m.questions) != 0 {
 		title = "Answer"
 		hints = "Enter Submit · Esc Cancel · PgUp/PgDn Scroll · Ctrl+C Quit"
-		borderStyle = styleBorderAmber
-		promptStyle = styleAmberBold
+		borderStyle = styleAmber
+		promptStyle = styleAmber
 	}
 	return title, hints, borderStyle, promptStyle
 }
@@ -195,7 +195,7 @@ func (m *model) composerChrome(width int, framed bool) (title, hints string, bor
 func (m *model) questionRows(height, innerWidth int) []string {
 	var promptRows []string
 	if heading := m.questions[0].prompt.heading(); heading != "" {
-		promptRows = append(promptRows, styleBrightBold.Render(clip(heading, innerWidth)))
+		promptRows = append(promptRows, styleStrong.Render(clip(heading, innerWidth)))
 	}
 	if promptText := strings.TrimSpace(m.questions[0].prompt.Text); promptText != "" {
 		wrappedPrompt := wrapWords(promptText, innerWidth)

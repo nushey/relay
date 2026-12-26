@@ -18,7 +18,7 @@ func (m *model) renderOptionPicker(title string, items []pickerItem, emptyText s
 		start = m.selection - limit + 1
 	}
 	filter, _, column := wrapInput(m.filter.text, m.filter.pos, max(1, innerWidth-9))
-	rows := []string{styleDim.Render("Filter ") + styleBright.Render(filter[0])}
+	rows := []string{styleDim.Render("Filter ") + stylePrimary.Render(filter[0])}
 	if len(items) == 0 {
 		rows = append(rows, styleMuted.Render(clip(emptyText, innerWidth)))
 	}
@@ -28,7 +28,7 @@ func (m *model) renderOptionPicker(title string, items []pickerItem, emptyText s
 		itemStyle := stylePrimary
 		if i == m.selection {
 			prefix = "› "
-			itemStyle = stylePickerActive
+			itemStyle = styleLime
 		}
 		tag := item.tag
 		maxItem := max(1, innerWidth-2)
@@ -48,7 +48,7 @@ func (m *model) renderOptionPicker(title string, items []pickerItem, emptyText s
 	if !framed {
 		return rows, hints, min(width-1, 7+column), 0
 	}
-	return frameBox(title, rows, width, styleBorderLime, styleBrand), hints, min(width-2, 9+column), 1
+	return frameBox(title, rows, width, styleLime, styleLime), hints, min(width-2, 9+column), 1
 }
 
 func (m *model) selectPanel(width, height, innerWidth int, framed bool) ([]string, string, int, int) {
@@ -107,7 +107,7 @@ func (m *model) skillPanel(width, height, innerWidth int, framed bool) ([]string
 		start = m.selection - limit + 1
 	}
 	filter, _, column := wrapInput(m.filter.text, m.filter.pos, max(1, innerWidth-9))
-	rows := []string{styleDim.Render("Filter ") + styleBright.Render(filter[0])}
+	rows := []string{styleDim.Render("Filter ") + stylePrimary.Render(filter[0])}
 	if len(matches) == 0 {
 		rows = append(rows, styleMuted.Render(clip("No matching skills", innerWidth)))
 	}
@@ -123,7 +123,7 @@ func (m *model) skillPanel(width, height, innerWidth int, framed bool) ([]string
 		descStyle := styleDim
 		if i == m.selection {
 			prefix = "› "
-			itemStyle = stylePickerActive
+			itemStyle = styleLime
 			descStyle = styleMuted
 		}
 		maxItem := max(1, innerWidth-2)
@@ -145,5 +145,5 @@ func (m *model) skillPanel(width, height, innerWidth int, framed bool) ([]string
 	if !framed {
 		return rows, hints, min(width-1, 7+column), 0
 	}
-	return frameBox(title, rows, width, styleBorderLime, styleBrand), hints, min(width-2, 9+column), 1
+	return frameBox(title, rows, width, styleLime, styleLime), hints, min(width-2, 9+column), 1
 }

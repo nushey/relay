@@ -10,13 +10,13 @@ import (
 func jobStateStyle(state string) lipgloss.Style {
 	switch state {
 	case "running":
-		return styleOrchLabel
+		return styleMuted
 	case "completed":
 		return styleDiffAdd
 	case "failed", "interrupted":
-		return styleErrorLabel
+		return styleCoral
 	case "paused":
-		return styleAmberBold
+		return styleAmber
 	default:
 		return styleMuted
 	}
@@ -73,7 +73,7 @@ func (m *model) renderJobBar(width int) string {
 		if cells(chipPlain) > avail {
 			clipped := clip(chipPlain, avail)
 			if selected {
-				parts = append(parts, stylePickerActive.Render(clipped))
+				parts = append(parts, styleLime.Render(clipped))
 			} else {
 				parts = append(parts, styleMuted.Render(clipped))
 			}
@@ -83,7 +83,7 @@ func (m *model) renderJobBar(width int) string {
 		}
 		var styled string
 		if selected {
-			styled = stylePickerActive.Render(prefix+target) + styleDim.Render(" · ") + jobStateStyle(j.State).Render(j.State)
+			styled = styleLime.Render(prefix+target) + styleDim.Render(" · ") + jobStateStyle(j.State).Render(j.State)
 		} else {
 			styled = styleDim.Render(prefix) + styleMuted.Render(target) + styleDim.Render(" · ") + jobStateStyle(j.State).Render(j.State)
 		}
@@ -109,7 +109,7 @@ func (m *model) renderJobDetail(job JobView, width int) []string {
 	if job.Access != "" {
 		header += " · " + job.Access + " access"
 	}
-	rows = append(rows, styleSubLabel.Render("▎ "+clip(header, max(1, width-2))))
+	rows = append(rows, styleMuted.Render("▎ "+clip(header, max(1, width-2))))
 	section := func(title string, style lipgloss.Style, lines []string) {
 		if len(lines) == 0 {
 			return
@@ -121,7 +121,7 @@ func (m *model) renderJobDetail(job JobView, width int) []string {
 			}
 		}
 	}
-	section("Conflicts", styleErrorLabel, job.ConflictFiles)
+	section("Conflicts", styleCoral, job.ConflictFiles)
 	if job.WorktreePath != "" {
 		section("Preserved worktree", styleDim, []string{job.WorktreePath})
 	}
@@ -145,14 +145,14 @@ func (m *model) renderJobDetail(job JobView, width int) []string {
 	}
 	if job.Error != "" {
 		rows = append(rows, "")
-		rows = append(rows, styleErrorLabel.Render("Error"))
+		rows = append(rows, styleCoral.Render("Error"))
 		for _, line := range wrapWords(job.Error, bodyWidth) {
-			rows = append(rows, "  "+styleErrorText.Render(line))
+			rows = append(rows, "  "+stylePrimary.Render(line))
 		}
 	}
 	if len(job.Denied) > 0 {
 		rows = append(rows, "")
-		rows = append(rows, styleAmberBold.Render("Denied actions"))
+		rows = append(rows, styleAmber.Render("Denied actions"))
 		for _, d := range job.Denied {
 			for i, line := range wrapWords(d, max(1, width-4)) {
 				prefix := "  - "

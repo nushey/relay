@@ -638,7 +638,7 @@ func TestDiffShadesOnlyChangedCells(t *testing.T) {
 	})
 	rows := renderedRows(m)
 	left, right := splitColumns(m.width)
-	border := styleBorderDim.Render("│")
+	border := styleBorder.Render("│")
 	before, after, _ := strings.Cut(rows[0], border)
 	for _, side := range []string{before, after} {
 		assertOmits(t, side, "48;2;")
@@ -663,7 +663,7 @@ func TestDiffOversizedFileKeepsRowTintOnly(t *testing.T) {
 	row := renderedRows(m)[0]
 	left, right := splitColumns(m.width)
 	digits := m.diff.file.digits()
-	before, after, _ := strings.Cut(row, styleBorderDim.Render("│"))
+	before, after, _ := strings.Cut(row, styleBorder.Render("│"))
 	assertContains(t, before, painted("x := 1"+strings.Repeat(" ", left-digits-3-6), syntaxPlain, colorDiffDelRow))
 	assertContains(t, after, painted("x := 2"+strings.Repeat(" ", right-digits-3-6), syntaxPlain, colorDiffAddRow))
 	assertOmits(t, row, "48;2;31;82;54", "48;2;107;42;51")
@@ -682,7 +682,7 @@ func TestDiffStyledPanningStaysContained(t *testing.T) {
 		left, _ := splitColumns(width)
 		for range 60 {
 			row := renderedRows(m)[0]
-			before, after, ok := strings.Cut(row, styleBorderDim.Render("│"))
+			before, after, ok := strings.Cut(row, styleBorder.Render("│"))
 			if !ok || !strings.HasSuffix(before, "\x1b[m") || !strings.HasSuffix(after, "\x1b[m") {
 				t.Fatalf("width %d: style bleed %q", width, row)
 			}

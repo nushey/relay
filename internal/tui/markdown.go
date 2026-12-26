@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"fmt"
 	"html"
+	"image/color"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -83,6 +85,7 @@ func (c *markdownCache) render(text string, width int) []string {
 			glamour.WithStyles(markdownStyle()),
 			glamour.WithWordWrap(width),
 			glamour.WithPreservedNewLines(),
+			glamour.WithChromaFormatter("terminal16m"),
 			glamour.WithHyperlinkMode(ansistyle.HyperlinkModeInline),
 		)
 		if err != nil {
@@ -109,28 +112,60 @@ func (c *markdownCache) render(text string, width int) []string {
 }
 
 func markdownStyle() ansistyle.StyleConfig {
-	color := func(value string) *string { return &value }
+	hex := func(c color.Color) *string {
+		r, g, b, _ := c.RGBA()
+		value := fmt.Sprintf("#%02X%02X%02X", r>>8, g>>8, b>>8)
+		return &value
+	}
+	syntax := func(kind syntaxKind) ansistyle.StylePrimitive {
+		return ansistyle.StylePrimitive{Color: hex(syntaxColors[kind])}
+	}
 	var margin uint
+	underline := true
 
 	style := styles.DarkStyleConfig
 	style.Document.Margin = &margin
 	style.Document.BlockPrefix = ""
 	style.Document.BlockSuffix = ""
-	style.Document.Color = color("#E6ECF0")
-	style.Heading.Color = color("#7DD3FC")
-	style.H1.Prefix = ""
-	style.H1.Suffix = ""
-	style.H1.Color = color("#B8FF47")
-	style.H1.BackgroundColor = nil
-	style.H2.Prefix = ""
-	style.H3.Prefix = ""
-	style.H3.Color = color("#C4B5FD")
-	style.H4.Prefix = ""
-	style.H5.Prefix = ""
-	style.H6.Prefix = ""
-	style.Code.Color = color("#FBBF24")
-	style.Code.BackgroundColor = color("#1E252D")
-	style.Link.Color = color("#7DD3FC")
-	style.LinkText.Color = color("#7DD3FC")
+	style.Document.Color = hex(colorPrimary)
+	style.Heading.Color = hex(colorPrimary)
+	style.H1 = ansistyle.StyleBlock{}
+	style.H2 = ansistyle.StyleBlock{}
+	style.H3 = ansistyle.StyleBlock{}
+	style.H4 = ansistyle.StyleBlock{}
+	style.H5 = ansistyle.StyleBlock{}
+	style.H6 = ansistyle.StyleBlock{}
+	style.HorizontalRule.Color = hex(colorDim)
+	style.Link = ansistyle.StylePrimitive{Color: hex(colorPrimary), Underline: &underline}
+	style.LinkText = style.Link
+	style.Image = style.Link
+	style.ImageText.Color = hex(colorMuted)
+	style.Code = ansistyle.StyleBlock{StylePrimitive: ansistyle.StylePrimitive{Color: hex(colorPrimary), BackgroundColor: hex(colorRaised)}}
+	style.CodeBlock.Color = hex(colorPrimary)
+	style.CodeBlock.Chroma = &ansistyle.Chroma{
+		Text:                syntax(syntaxPlain),
+		Error:               syntax(syntaxPlain),
+		Comment:             syntax(syntaxComment),
+		CommentPreproc:      syntax(syntaxComment),
+		Keyword:             syntax(syntaxKeyword),
+		KeywordReserved:     syntax(syntaxKeyword),
+		KeywordNamespace:    syntax(syntaxKeyword),
+		KeywordType:         syntax(syntaxType),
+		Operator:            syntax(syntaxOperator),
+		Punctuation:         syntax(syntaxPunctuation),
+		Name:                syntax(syntaxPlain),
+		NameBuiltin:         syntax(syntaxFunction),
+		NameTag:             syntax(syntaxKeyword),
+		NameAttribute:       syntax(syntaxFunction),
+		NameClass:           syntax(syntaxType),
+		NameDecorator:       syntax(syntaxFunction),
+		NameFunction:        syntax(syntaxFunction),
+		LiteralNumber:       syntax(syntaxNumber),
+		LiteralString:       syntax(syntaxString),
+		LiteralStringEscape: syntax(syntaxOperator),
+		GenericDeleted:      ansistyle.StylePrimitive{Color: hex(colorDiffDel)},
+		GenericInserted:     ansistyle.StylePrimitive{Color: hex(colorDiffAdd)},
+		GenericSubheading:   syntax(syntaxComment),
+	}
 	return style
 }

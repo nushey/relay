@@ -461,7 +461,7 @@ func (m *model) diffScreen(width, height int) []string {
 	} else {
 		body, hints = d.renderTree(width, m.diffBodyHeight()), "↑↓ Navigate · ←→ Collapse/Expand · Enter Open · Esc Chat"
 	}
-	screen := []string{styleBrightBold.Render(fitCells(" "+title, width))}
+	screen := []string{styleStrong.Render(fitCells(" "+title, width))}
 	screen = append(screen, body...)
 	for len(screen) < height-1 {
 		screen = append(screen, "")
@@ -480,7 +480,7 @@ func (d *diffView) renderTree(width, height int) []string {
 		node := nodes[i]
 		prefix, nameStyle := "  ", stylePrimary
 		if i == d.cursor {
-			prefix, nameStyle = "› ", stylePickerActive
+			prefix, nameStyle = "› ", styleLime
 		}
 		indent := prefix + strings.Repeat("  ", node.depth)
 		if node.entry == nil {
@@ -519,9 +519,9 @@ func statusStyle(status string) lipgloss.Style {
 	case "D":
 		return styleDiffDel
 	case "R":
-		return styleOrchLabel
+		return styleMuted
 	}
-	return styleAmberBold
+	return styleAmber
 }
 
 func (f *diffFile) render(width, height int) ([]string, string) {
@@ -562,7 +562,7 @@ func (f *diffFile) render(width, height int) ([]string, string) {
 		case f.tab == tabOld:
 			out = append(out, left(width))
 		default:
-			out = append(out, left(column)+styleBorderDim.Render(clip("│", width))+right(rest))
+			out = append(out, left(column)+styleBorder.Render(clip("│", width))+right(rest))
 		}
 	}
 	return out, strings.Join(hints, " · ")

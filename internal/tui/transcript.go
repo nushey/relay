@@ -90,26 +90,26 @@ func (m *model) rows() []string {
 				action = entry.Title
 				headerTitle = ""
 			}
-			rows = append(rows, roleHeader(styleAmberBold, "Permission", headerTitle, width))
+			rows = append(rows, roleHeader(styleAmber, "Permission", headerTitle, width))
 			if action != "" {
 				for _, line := range wrapWords(action, bodyWidth) {
-					rows = append(rows, styleBorderAmber.Render("▎ ")+styleBrightBold.Render(line))
+					rows = append(rows, styleAmber.Render("▎ ")+styleStrong.Render(line))
 				}
 			}
 			if entry.Text != "" {
-				rows = append(rows, renderDetailBlock(formatDetailText(entry.Text), width, styleBorderAmber, styleBright)...)
+				rows = append(rows, renderDetailBlock(formatDetailText(entry.Text), width, styleAmber, stylePrimary)...)
 			}
 		case RoleQuestion:
 			header := entry.Title
 			if header == "" {
 				header = "Question"
 			}
-			rows = append(rows, styleOrchLabel.Render("▎ "+clip(header, max(1, width-2))))
+			rows = append(rows, styleMuted.Render("▎ "+clip(header, max(1, width-2))))
 			if entry.Text != "" {
 				rows = append(rows, renderQuestionLines(entry.Text, bodyWidth)...)
 			}
 		case RoleDiff:
-			rows = append(rows, roleHeader(styleDiffLabel, "Diff", entry.Title, width))
+			rows = append(rows, roleHeader(styleStrong, "Diff", entry.Title, width))
 			for _, raw := range strings.Split(entry.Text, "\n") {
 				s := diffLineStyle(raw)
 				for _, wrapped := range wrapWords(raw, bodyWidth) {
@@ -136,7 +136,7 @@ func (m *model) rows() []string {
 }
 
 func renderActivityLines(label string, done bool, width int) []string {
-	icon, iconStyle, textStyle := "◌ ", styleOrchLabel, stylePrimary
+	icon, iconStyle, textStyle := "◌ ", styleMuted, stylePrimary
 	if done {
 		icon, iconStyle, textStyle = "✓ ", styleDim, styleMuted
 	}
@@ -196,13 +196,13 @@ func renderQuestionLines(text string, bodyWidth int) []string {
 			prefix := idx + ". "
 			indent := strings.Repeat(" ", cells(prefix))
 			avail := max(1, bodyWidth-cells(prefix))
-			styledLabel := styleBright.Render(label)
+			styledLabel := stylePrimary.Render(label)
 			combined := label
 			if hasDesc && desc != "" {
 				combined = label + ": " + desc
 			}
 			if cells(combined) <= avail {
-				line := "  " + styleBrand.Render(prefix) + styledLabel
+				line := "  " + styleLime.Render(prefix) + styledLabel
 				if hasDesc && desc != "" {
 					line += styleDim.Render(" — ") + styleMuted.Render(desc)
 				}
@@ -211,9 +211,9 @@ func renderQuestionLines(text string, bodyWidth int) []string {
 			}
 			for i, wline := range wrapWords(label, avail) {
 				if i == 0 {
-					rows = append(rows, "  "+styleBrand.Render(prefix)+styleBright.Render(wline))
+					rows = append(rows, "  "+styleLime.Render(prefix)+stylePrimary.Render(wline))
 				} else {
-					rows = append(rows, "  "+indent+styleBright.Render(wline))
+					rows = append(rows, "  "+indent+stylePrimary.Render(wline))
 				}
 			}
 			if hasDesc && desc != "" {
@@ -224,7 +224,7 @@ func renderQuestionLines(text string, bodyWidth int) []string {
 			continue
 		}
 		for _, line := range wrapWords(raw, bodyWidth) {
-			rows = append(rows, styleBorderIce.Render("▎ ")+styleBrightBold.Render(line))
+			rows = append(rows, styleDim.Render("▎ ")+styleStrong.Render(line))
 		}
 	}
 	return rows
@@ -246,13 +246,13 @@ func splitChoiceLine(line string) (index, rest string, ok bool) {
 func roleStyle(role Role) (lipgloss.Style, string, lipgloss.Style) {
 	switch role {
 	case RoleUser:
-		return styleUserLabel, "You", styleBright
+		return styleStrong, "You", stylePrimary
 	case RoleOrchestrator:
-		return styleOrchLabel, "Orchestrator", stylePrimary
+		return styleMuted, "Orchestrator", stylePrimary
 	case RoleSubagent:
-		return styleSubLabel, "Subagent", stylePrimary
+		return styleMuted, "Subagent", stylePrimary
 	case RoleError:
-		return styleErrorLabel, "Error", styleErrorText
+		return styleCoral, "Error", stylePrimary
 	default:
 		return styleMuted, "", styleMuted
 	}
@@ -270,9 +270,9 @@ func roleHeader(labelStyle lipgloss.Style, label, title string, width int) strin
 func diffLineStyle(line string) lipgloss.Style {
 	switch {
 	case strings.HasPrefix(line, "diff --git "), strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"), strings.HasPrefix(line, "index "):
-		return styleDiffMeta
+		return styleMuted
 	case strings.HasPrefix(line, "@@"):
-		return styleDiffHunk
+		return styleDim
 	case strings.HasPrefix(line, "+"):
 		return styleDiffAdd
 	case strings.HasPrefix(line, "-"):

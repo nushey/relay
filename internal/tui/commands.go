@@ -52,7 +52,7 @@ func (m *model) renderCommandPopup(matches []CommandHint, width, height int) []s
 		descStyle := styleDim
 		if i == sel {
 			prefix = "› "
-			nameStyle = stylePickerActive
+			nameStyle = styleLime
 			descStyle = styleMuted
 		}
 		avail := max(1, innerWidth-2)
@@ -72,5 +72,5 @@ func (m *model) renderCommandPopup(matches []CommandHint, width, height int) []s
 	if len(matches) > limit {
 		title = fmt.Sprintf("Commands (%d/%d)", sel+1, len(matches))
 	}
-	return frameBox(title, rows, width, styleBorderDim, styleMuted)
+	return frameBox(title, rows, width, styleBorder, styleMuted)
 }

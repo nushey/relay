@@ -267,12 +267,12 @@ func TestHeaderWithoutRoomForFiguresIsUnchanged(t *testing.T) {
 func TestHeaderHighlightsFiguresPastTheLimits(t *testing.T) {
 	status := Status{Target: "claude/claude-sonnet-5-6", Context: "ctx 85%", Quota: "wk 60% left", QuotaShort: "wk 60% left", ContextHigh: true}
 	header := figuresModel(status).renderHeader(100)
-	if !strings.Contains(header, styleAmberBold.Render("ctx 85%")) || !strings.Contains(header, styleDim.Render("wk 60% left")) {
+	if !strings.Contains(header, styleAmber.Render("ctx 85%")) || !strings.Contains(header, styleDim.Render("wk 60% left")) {
 		t.Fatalf("context highlight = %q", header)
 	}
 	status = Status{Target: "claude/claude-sonnet-5-6", Context: "ctx 42%", Quota: "wk 8% left", QuotaShort: "wk 8% left", QuotaLow: true}
 	header = figuresModel(status).renderHeader(100)
-	if !strings.Contains(header, styleDim.Render("ctx 42%")) || !strings.Contains(header, styleAmberBold.Render("wk 8% left")) {
+	if !strings.Contains(header, styleDim.Render("ctx 42%")) || !strings.Contains(header, styleAmber.Render("wk 8% left")) {
 		t.Fatalf("quota highlight = %q", header)
 	}
 }

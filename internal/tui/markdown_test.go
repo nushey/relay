@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -82,5 +83,31 @@ func TestLocalFileLinks(t *testing.T) {
 	out := strings.Join(cache.render("[`model.go`](model.go:12)", 70), "\n")
 	if !strings.Contains(out, ";file:///work/model.go\a") || strings.Contains(ansi.Strip(out), "/work") {
 		t.Fatalf("rendered link = %q", out)
+	}
+}
+
+func TestMarkdownColorsOnlyCode(t *testing.T) {
+	cache := markdownCache{}
+	for name, tc := range map[string]struct {
+		text  string
+		wants []string
+	}{
+		"prose": {"# One\n\n### Two\n\n`code` and [label](https://e.test)", []string{"\x1b[38;2;230;236;240"}},
+		"code":  {"```go\nfunc main() {}\n```", []string{"38;2;196;181;253", "38;2;125;211;252"}},
+	} {
+		out := strings.Join(cache.render(tc.text, 80), "\n")
+		for _, want := range tc.wants {
+			if !strings.Contains(out, want) {
+				t.Fatalf("%s: missing %q in %q", name, want, out)
+			}
+		}
+		if name == "code" {
+			continue
+		}
+		for _, color := range regexp.MustCompile(`38;[25];[0-9;]+`).FindAllString(out, -1) {
+			if !strings.HasPrefix(color, "38;2;230;236;240") {
+				t.Fatalf("prose uses color %s: %q", color, out)
+			}
+		}
 	}
 }
