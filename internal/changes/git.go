@@ -80,22 +80,6 @@ func exitedOne(err error) bool {
 	return errors.As(err, &exit) && exit.ExitCode() == 1
 }
 
-func Status(ctx context.Context) (string, error) {
-	root, err := Root(ctx)
-	if err != nil {
-		return "", err
-	}
-	return statusAt(ctx, root)
-}
-
-func statusAt(ctx context.Context, root string) (string, error) {
-	out, err := git(ctx, root, "status", "--short")
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimRight(out, "\r\n"), nil
-}
-
 // Contains reports whether path resolves within root; relative paths resolve against cwd.
 func Contains(root, path string) bool {
 	if path == "" {

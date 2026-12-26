@@ -153,6 +153,7 @@ func (h batchHooks) Integrate(ctx context.Context, plan session.BatchPlan, jobs 
 		}
 		updated = append(updated, r.job)
 	}
+	h.a.refreshHandoff()
 	h.a.activity.publish()
 	return h.a.batchOutcome(updated, warnings...), nil
 }

@@ -21,6 +21,7 @@ func readOnlyTools(server string) []string {
 		"mcp__" + server + "__list_models",
 		"mcp__" + server + "__agent_status",
 		"mcp__" + server + "__agent_result",
+		"mcp__" + server + "__session_history",
 	}
 }
 

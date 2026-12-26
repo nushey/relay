@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
@@ -47,6 +46,7 @@ func (a *app) resetSessionState() {
 	a.prompter.reset()
 	a.activity.reset()
 	a.modes.resetWorkers()
+	a.recoveryPending = false
 }
 
 func (a *app) resetSession(ctx context.Context) error {
@@ -59,22 +59,27 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 		return err
 	}
 	var carried, handoff string
+	var renewal *session.Renewal
+	var truncated bool
 	if renew {
 		if a.coord.IsPaused() {
-			a.system("Paused on quota. Use /retry or /model CLI/model first.")
+			if p := a.coord.Snapshot().Principal; p != nil && p.Undelivered() {
+				a.system(reportPending)
+				return nil
+			}
+			a.system("Paused on quota. Use /recover, /retry or /model CLI/model first.")
 			return nil
 		}
 		h := a.conversation.snapshot()
 		h.Paused, h.PausedJobs, h.Principal = nil, nil, nil
 		chat := h
 		chat.Jobs = nil
-		carried = session.Handoff(&chat, "")
-		if carried == session.Handoff(&session.History{Carried: h.Carried}, "") {
+		carried, truncated = session.CarryOverWithStatus(&chat)
+		if carried == session.CarryOver(&session.History{Carried: h.Carried}) {
 			a.system("Nothing to renew yet.")
 			return nil
 		}
-		gitStatus, _ := changes.Status(ctx)
-		handoff = session.Handoff(&h, gitStatus)
+		handoff = session.Handoff(&h)
 	}
 	a.setLoading("Starting session…")
 	cleared := false
@@ -85,7 +90,11 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 	}()
 	dirs := a.sessionWorktrees()
 	if renew || len(dirs) > 0 {
-		if err := a.saveStarted(); err != nil {
+		save := a.saveStarted
+		if renew {
+			save = a.save
+		}
+		if err := save(); err != nil {
 			return err
 		}
 	}
@@ -109,8 +118,11 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 		}
 		return err
 	}
+	if renew {
+		renewal = &session.Renewal{Previous: h.ID, Entries: len(h.Entries), Truncated: truncated}
+	}
 	a.conversation.close()
-	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model, Effort: h.Effort, Carried: carried})
+	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model, Effort: h.Effort, Carried: carried, Renewal: renewal})
 	a.coord.Handoff = handoff
 	a.updateStatus()
 	a.resetSessionState()
@@ -222,8 +234,9 @@ func (a *app) resumeSession(ctx context.Context) error {
 }
 
 func (a *app) announcePause() {
+	a.recoveryPending = a.coord.IsPaused()
 	if a.coord.Principal != nil {
-		a.system(principalPaused)
+		a.system(principalNotice(a.coord.Principal))
 	} else if a.coord.Paused != nil {
 		a.system(delegatePaused)
 	}

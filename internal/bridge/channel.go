@@ -132,6 +132,14 @@ func Listen(c *session.Coordinator) (Channel, func() error, error) {
 				}
 				response = public(job, channel.Secret)
 			}
+		case "/session_history":
+			var req session.HistoryRequest
+			if err = decoder.Decode(&req); err == nil {
+				response, err = c.SessionHistory(req, channel.Secret)
+			}
+			if err != nil && !errors.Is(err, session.ErrHistoryCursor) {
+				err = session.ErrHistoryUnavailable
+			}
 		default:
 			http.NotFound(w, r)
 			return

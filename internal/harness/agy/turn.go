@@ -114,7 +114,8 @@ func (a *agent) update(data json.RawMessage) error {
 		a.stateMu.Unlock()
 		a.commandsOnce.Do(func() { close(a.commandsReady) })
 	case "tool_call":
-		a.progress.Start(event.Update.CallID, event.Update.Title)
+		action, paths := toolEvidence(data)
+		a.progress.Start(event.Update.CallID, event.Update.Title, action, paths...)
 	case "tool_call_update":
 		if event.Update.Status == "completed" || event.Update.Status == "failed" {
 			a.progress.Finish(event.Update.CallID)
@@ -151,4 +152,41 @@ func (a *agent) update(data json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+func toolEvidence(data json.RawMessage) (harness.Action, []string) {
+	var event struct {
+		Update struct {
+			Kind      string `json:"kind"`
+			Locations []struct {
+				Path string `json:"path"`
+			} `json:"locations"`
+			Input struct {
+				Path string `json:"Path"`
+			} `json:"rawInput"`
+		} `json:"update"`
+	}
+	_ = json.Unmarshal(data, &event)
+	call := event.Update
+	var paths []string
+	for _, location := range call.Locations {
+		paths = append(paths, localPath(location.Path))
+	}
+	switch call.Kind {
+	case "read":
+		return harness.ActionRead, paths
+	case "search":
+		return harness.ActionSearch, paths
+	case "edit":
+		return harness.ActionEdit, append(paths, localPath(call.Input.Path))
+	case "delete":
+		return harness.ActionDelete, paths
+	case "move":
+		return harness.ActionMove, paths
+	case "execute":
+		return harness.ActionCommand, nil
+	case "fetch":
+		return harness.ActionWeb, nil
+	}
+	return harness.ActionTool, nil
 }

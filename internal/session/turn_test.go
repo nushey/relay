@@ -3,7 +3,11 @@ package session
 import (
 	"context"
 	"errors"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -34,10 +38,10 @@ func TestQuotaRequiresExplicitResume(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := c.RetryJob(t.Context(), "", "b/bad", "", turn, worker, show); err == nil || runs != 1 || turns != 1 {
+	if _, err := c.RetryJob(t.Context(), "", "b/bad", History{}, turn, worker, show); err == nil || runs != 1 || turns != 1 {
 		t.Fatal(err, runs, turns)
 	}
-	if _, err := c.RetryJob(t.Context(), "", "b/two", "HANDOFF", turn, worker, show); err != nil || runs != 2 || turns != 2 || c.Paused != nil {
+	if _, err := c.RetryJob(t.Context(), "", "b/two", History{Goals: []string{"HANDOFF"}}, turn, worker, show); err != nil || runs != 2 || turns != 2 || c.Paused != nil {
 		t.Fatal(err, runs, turns)
 	}
 }
@@ -216,7 +220,7 @@ func TestQuotaPausesChainAndRetryContinues(t *testing.T) {
 	if _, err := c.Chat(t.Context(), "go", turn, worker, func(Job) {}); !errors.Is(err, ErrQuota) || turns != 2 || runs != 2 {
 		t.Fatal(err, turns, runs)
 	}
-	if answer, err := c.RetryJob(t.Context(), "", "b/two", "", turn, worker, func(Job) {}); err != nil || answer != "done" || turns != 4 || runs != 4 || c.Paused != nil {
+	if answer, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, worker, func(Job) {}); err != nil || answer != "done" || turns != 4 || runs != 4 || c.Paused != nil {
 		t.Fatal(answer, err, turns, runs)
 	}
 	if strings.Join(targets, ",") != "a/one,a/one,b/two,a/one" {
@@ -352,6 +356,52 @@ func TestFailedTurnKeepsHandoff(t *testing.T) {
 	}
 }
 
+func TestMissingOrchestratorKeepsTheTurnPending(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	runs := 0
+	c.Restore(&History{
+		Jobs:       []Job{{ID: "x", Harness: "a", Model: "one", Task: "step", State: StatePaused}},
+		PausedJobs: []Pause{{Job: "x"}},
+		Handoff:    "HANDOFF",
+	})
+	var inputs []string
+	result := ErrNoOrchestrator
+	turn := func(_ context.Context, input string) (string, error) {
+		inputs = append(inputs, input)
+		return "", result
+	}
+	worker := func(context.Context, Job, string) (string, string, error) {
+		runs++
+		return "done", "one", nil
+	}
+	if _, err := c.RetryJob(t.Context(), "", "", History{}, turn, worker, func(Job) {}); !errors.Is(err, ErrNoOrchestrator) {
+		t.Fatal(err)
+	}
+	pending := c.Snapshot()
+	p := pending.Principal
+	if p == nil || !slices.Equal(p.Batch, []string{"x"}) || p.Job != "x" || !p.DelegationAllowed || len(p.Attempts) != 0 || pending.Handoff != "HANDOFF" {
+		t.Fatalf("%+v %q", p, pending.Handoff)
+	}
+	next := reload(c, History{})
+	if _, err := next.Resume(t.Context(), turn, worker, func(Job) {}); !errors.Is(err, ErrNoOrchestrator) || !reflect.DeepEqual(next.Snapshot().Principal, p) {
+		t.Fatal(err, next.Snapshot().Principal)
+	}
+	result = nil
+	if _, err := next.Resume(t.Context(), turn, worker, func(Job) {}); err != nil || next.IsPaused() || next.Handoff != "" {
+		t.Fatal(err, next.Snapshot())
+	}
+	if want := "HANDOFF\n\n" + p.Input; runs != 1 || len(inputs) != 3 || inputs[2] != want {
+		t.Fatal(runs, inputs)
+	}
+
+	direct := &Pause{Input: "go", Attempts: []Attempt{{Harness: "a", Model: "one"}}}
+	c.Restore(&History{Principal: direct, Handoff: "HANDOFF"})
+	result = ErrNoOrchestrator
+	if _, err := c.Resume(t.Context(), turn, nil, func(Job) {}); !errors.Is(err, ErrNoOrchestrator) || !reflect.DeepEqual(c.Snapshot().Principal, direct) || c.Handoff != "HANDOFF" {
+		t.Fatal(err, c.Snapshot().Principal, c.Handoff)
+	}
+}
+
 func TestRetryKeepsPreservedPaths(t *testing.T) {
 	c := New(map[string][]string{"a": {"one"}, "b": {"two"}})
 	c.Restore(&History{
@@ -360,7 +410,7 @@ func TestRetryKeepsPreservedPaths(t *testing.T) {
 	})
 	turn := func(context.Context, string) (string, error) { return "", nil }
 	work := func(context.Context, Job, string) (string, string, error) { return "done", "", nil }
-	if _, err := c.RetryJob(t.Context(), "", "b/two", "", turn, work, func(Job) {}); err != nil {
+	if _, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, work, func(Job) {}); err != nil {
 		t.Fatal(err)
 	}
 	job, err := c.Lookup("job")
@@ -393,7 +443,7 @@ func TestRetryEffortFollowsNewTarget(t *testing.T) {
 				ran = job.Effort
 				return "done", "", nil
 			}
-			if _, err := c.RetryJob(t.Context(), "", test.target, "", turn, work, func(Job) {}); err != nil {
+			if _, err := c.RetryJob(t.Context(), "", test.target, History{}, turn, work, func(Job) {}); err != nil {
 				t.Fatal(err)
 			}
 			job, err := c.Lookup("job")
@@ -401,5 +451,552 @@ func TestRetryEffortFollowsNewTarget(t *testing.T) {
 				t.Fatal(job, ran, report, err)
 			}
 		})
+	}
+}
+
+func TestRefreshHandoffFollowsCoordinatorState(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}, "b": {"two"}})
+	stale := History{Jobs: []Job{{ID: "job", Harness: "a", Model: "one", State: StatePaused}}, PausedJobs: []Pause{{Job: "job"}}}
+	current := stale
+	current.Jobs = []Job{{ID: "job", Harness: "b", Model: "two", State: StateCompleted}}
+	current.PausedJobs = nil
+	c.Restore(&current)
+	c.RefreshHandoff(stale)
+	if c.Handoff != "" {
+		t.Fatal(c.Handoff)
+	}
+	c.Handoff = Handoff(&stale)
+	c.RefreshHandoff(stale)
+	if c.Handoff != Handoff(&current) || stale.Jobs[0].State != StatePaused {
+		t.Fatal(c.Handoff, stale.Jobs)
+	}
+	c.Principal, c.Handoff = &Pause{Input: "go"}, "waiting"
+	c.RefreshHandoff(stale)
+	if c.Handoff != "waiting" {
+		t.Fatal(c.Handoff)
+	}
+}
+
+func interruptedBy(sentinel error, action string) error {
+	return &AttemptError{Attempt: Attempt{Harness: "a", Model: "one", Activity: []Activity{{Action: action, Paths: []string{"f.go"}}}}, Err: sentinel}
+}
+
+func actions(p Pause) []string {
+	var list []string
+	for _, attempt := range p.Attempts {
+		entry := attempt.Harness + "/" + attempt.Model
+		for _, activity := range attempt.Activity {
+			entry += " " + activity.Action
+		}
+		list = append(list, entry)
+	}
+	return list
+}
+
+func TestPrincipalAttemptsAccumulateUntilResolved(t *testing.T) {
+	for name, end := range map[string]error{"recovered": nil, "cancelled": context.Canceled} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c := New(map[string][]string{"a": {"one"}})
+			results := []error{interruptedBy(ErrPrincipal, "read"), interruptedBy(ErrPrincipal, "edit"), ErrPrincipal, end}
+			turn := func(context.Context, string) (string, error) {
+				err := results[0]
+				results = results[1:]
+				if errors.Is(err, context.Canceled) {
+					cancel()
+				}
+				return "", err
+			}
+			c.Chat(t.Context(), "go", turn, nil, func(Job) {})
+			c.Resume(t.Context(), turn, nil, func(Job) {})
+			before := c.Snapshot()
+			c.Resume(t.Context(), turn, nil, func(Job) {})
+			after := c.Snapshot()
+			if want := []string{"a/one read", "a/one edit", "/"}; !slices.Equal(actions(*after.Principal), want) || len(before.Principal.Attempts) != 2 {
+				t.Fatal(actions(*after.Principal), actions(*before.Principal))
+			}
+			after.Principal.Attempts[0].Activity[0].Paths[0] = "changed"
+			if c.Snapshot().Principal.Attempts[0].Activity[0].Paths[0] != "f.go" {
+				t.Fatal("snapshot shares activity")
+			}
+			c.Resume(ctx, turn, nil, func(Job) {})
+			if c.Snapshot().Principal != nil {
+				t.Fatal("resolved pause kept")
+			}
+		})
+	}
+}
+
+func TestFailedResumeKeepsThePause(t *testing.T) {
+	for name, pause := range map[string]*Pause{
+		"request": {Input: "go", Attempts: []Attempt{{Harness: "a", Model: "one", Activity: []Activity{{Action: "read"}}}}},
+		"report":  {Input: "report", Job: "j1", Batch: []string{"j1"}, DelegationAllowed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New(map[string][]string{"a": {"one"}})
+			c.Restore(&History{Principal: pause, Handoff: "HANDOFF", Jobs: []Job{{ID: "j1", State: StateCompleted}}})
+			boom := errors.New("boom")
+			var inputs []string
+			turn := func(context.Context, string) (string, error) { return "", nil }
+			failing := func(_ context.Context, input string) (string, error) {
+				inputs = append(inputs, input)
+				return "partial", boom
+			}
+			for range 2 {
+				if _, err := c.Resume(t.Context(), failing, nil, func(Job) {}); !errors.Is(err, boom) {
+					t.Fatal(err)
+				}
+				c.RefreshHandoff(History{Goals: []string{"go"}})
+				if state := c.Snapshot(); !reflect.DeepEqual(state.Principal, pause) || state.Handoff != "HANDOFF" {
+					t.Fatalf("pause = %+v, handoff = %q", state.Principal, state.Handoff)
+				}
+			}
+			if want := "HANDOFF\n\n" + pause.Input; !slices.Equal(inputs, []string{want, want}) {
+				t.Fatalf("inputs = %q", inputs)
+			}
+			if _, err := c.Resume(t.Context(), turn, nil, func(Job) {}); err != nil || c.IsPaused() {
+				t.Fatal(err, c.Snapshot().Principal)
+			}
+		})
+	}
+}
+
+func TestJobAttemptsFollowOnlyTheirJob(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}, "b": {"two"}})
+	old := []Attempt{{Harness: "a", Model: "one", Activity: []Activity{{Action: "read"}}}}
+	c.Restore(&History{
+		Jobs: []Job{
+			{ID: "x", Harness: "a", Model: "one", Task: "x", State: StatePaused},
+			{ID: "y", Harness: "a", Model: "one", Task: "y", State: StatePaused},
+		},
+		PausedJobs: []Pause{{Input: "x", Job: "x", Attempts: old}, {Input: "y", Job: "y"}},
+	})
+	turn := func(context.Context, string) (string, error) { return "", nil }
+	quota := func(context.Context, Job, string) (string, string, error) { return "", "", ErrQuota }
+	if _, err := c.RetryJob(t.Context(), "x", "b/two", History{}, turn, quota, func(Job) {}); !errors.Is(err, ErrQuota) {
+		t.Fatal(err)
+	}
+	paused := c.Snapshot().PausedJobs
+	if len(paused) != 2 || paused[0].Job != "y" || len(paused[0].Attempts) != 0 || !slices.Equal(actions(paused[1]), []string{"a/one read", "b/two"}) {
+		t.Fatalf("%+v", paused)
+	}
+	done := func(_ context.Context, job Job, _ string) (string, string, error) {
+		if job.ID == "y" {
+			return "", "", interruptedBy(ErrQuota, "edit")
+		}
+		return "done", "", nil
+	}
+	if _, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, done, func(Job) {}); !errors.Is(err, ErrQuota) {
+		t.Fatal(err)
+	}
+	paused = c.Snapshot().PausedJobs
+	if len(paused) != 1 || paused[0].Job != "y" || !slices.Equal(actions(paused[0]), []string{"b/two edit"}) {
+		t.Fatalf("%+v", paused)
+	}
+}
+
+func TestCancelledRetryClearsOnlyItsRecord(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	kept := []Attempt{{Harness: "a", Model: "one", Activity: []Activity{{Action: "read"}}}}
+	c.Restore(&History{
+		Jobs: []Job{
+			{ID: "x", Harness: "a", Model: "one", Task: "x", State: StatePaused},
+			{ID: "y", Harness: "a", Model: "one", Task: "y", State: StatePaused},
+		},
+		PausedJobs: []Pause{{Input: "x", Job: "x", Attempts: kept}, {Input: "y", Job: "y", Attempts: kept}},
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	work := func(context.Context, Job, string) (string, string, error) {
+		cancel()
+		return "", "", interruptedBy(ErrQuota, "edit")
+	}
+	if _, err := c.RetryJob(ctx, "x", "a/one", History{}, nil, work, func(Job) {}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if paused := c.Snapshot().PausedJobs; len(paused) != 1 || paused[0].Job != "y" || !slices.Equal(actions(paused[0]), []string{"a/one read"}) {
+		t.Fatalf("%+v", paused)
+	}
+}
+
+func TestRetryDeliversEachWorkerItsOwnAttempts(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}, "b": {"two"}})
+	attempts := func(path string) []Attempt {
+		return []Attempt{{Harness: "a", Model: "one", Activity: []Activity{{Action: "edit", Paths: []string{path}}}}}
+	}
+	history := History{
+		Goals: []string{"shared request"},
+		Jobs: []Job{
+			{ID: "x", Harness: "a", Model: "one", Task: "task x\n\nContext:\nmore", State: StatePaused},
+			{ID: "y", Harness: "a", Model: "one", Task: "task y", State: StatePaused},
+			{ID: "z", Harness: "a", Model: "one", Task: "task z", State: StateCompleted},
+		},
+		PausedJobs: []Pause{{Input: "x", Job: "x", Attempts: attempts("x.go")}, {Input: "y", Job: "y", Attempts: attempts("y.go")}},
+	}
+	c.Restore(&history)
+	var mu sync.Mutex
+	inputs := map[string]string{}
+	work := func(_ context.Context, job Job, task string) (string, string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		inputs[job.ID] = task
+		return "done", "", nil
+	}
+	turn := func(context.Context, string) (string, error) { return "", nil }
+	if _, err := c.RetryJob(t.Context(), "", "b/two", history, turn, work, func(Job) {}); err != nil {
+		t.Fatal(err)
+	}
+	if len(inputs) != 2 {
+		t.Fatal(inputs)
+	}
+	for id, other := range map[string]string{"x": "y", "y": "x"} {
+		got := inputs[id]
+		if !strings.Contains(got, "shared request") || !strings.Contains(got, id+".go") || strings.Contains(got, other+".go") ||
+			strings.Contains(got, "Pending:") || !strings.HasSuffix(got, "\n\n"+history.Jobs[strings.Index("xy", id)].Task) {
+			t.Fatalf("%s:\n%s", id, got)
+		}
+	}
+	for id, states := range map[string][]string{"x": {"running", "queued"}, "y": {"completed", "running"}} {
+		want := "- x · b/two · " + states[0] + " — task x Context: more"
+		if states[0] == "completed" {
+			want += " => done"
+		}
+		want += "\n- y · b/two · " + states[1] + " — task y\n- z · a/one · completed — task z\n"
+		if !strings.Contains(inputs[id], want) {
+			t.Fatalf("%s missing %q:\n%s", id, want, inputs[id])
+		}
+	}
+	if history.Jobs[0].State != StatePaused || history.Jobs[0].Harness != "a" {
+		t.Fatal(history.Jobs)
+	}
+}
+
+func TestCancelledResumeDropsResolvedNoticeAndActivity(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	c := New(map[string][]string{"a": {"one"}})
+	history := History{
+		Goals:     []string{"request"},
+		Principal: &Pause{Input: "go", Attempts: []Attempt{{Activity: []Activity{{Action: "read"}}}}},
+	}
+	history.Handoff = Handoff(&history)
+	c.Restore(&history)
+	turn := func(context.Context, string) (string, error) {
+		cancel()
+		return "", context.Canceled
+	}
+	c.Resume(ctx, turn, nil, func(Job) {})
+	c.RefreshHandoff(history)
+	if c.Handoff == "" || strings.Contains(c.Handoff, "Pending:") || strings.Contains(c.Handoff, activityTitle) {
+		t.Fatal(c.Handoff)
+	}
+}
+
+func reload(c *Coordinator, h History) *Coordinator {
+	s := c.Snapshot()
+	h.Paused, h.PausedJobs, h.Principal = s.Paused, s.PausedJobs, s.Principal
+	h.Batch, h.Handoff, h.Jobs = s.Batch, s.Handoff, slices.Collect(maps.Values(s.Jobs))
+	restored := New(c.Models())
+	restored.Restore(&h)
+	return restored
+}
+
+func TestCancelPrincipalDropsDirectInput(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	var inputs []string
+	turn := func(_ context.Context, text string) (string, error) {
+		inputs = append(inputs, text)
+		if len(inputs) == 1 {
+			return "", ErrPrincipal
+		}
+		return "done", nil
+	}
+	if _, _, err := c.CancelPrincipal(); err == nil {
+		t.Fatal("cancelled without a pause")
+	}
+	if _, err := c.Chat(t.Context(), "abandoned", turn, nil, func(Job) {}); !errors.Is(err, ErrPrincipal) {
+		t.Fatal(err)
+	}
+	if _, _, err := c.CancelPrincipal(); err != nil || c.IsPaused() || len(inputs) != 1 {
+		t.Fatal(err, c.Principal, inputs)
+	}
+	if _, _, err := c.CancelPrincipal(); err == nil {
+		t.Fatal("cancelled twice")
+	}
+	for _, next := range []*Coordinator{c, reload(c, History{})} {
+		inputs = inputs[:1]
+		if _, err := next.Resume(t.Context(), turn, nil, func(Job) {}); err == nil || len(inputs) != 1 {
+			t.Fatal("abandoned input resent", err, inputs)
+		}
+		if answer, err := next.Chat(t.Context(), "new", turn, nil, func(Job) {}); err != nil || answer != "done" || !slices.Equal(inputs, []string{"abandoned", "new"}) {
+			t.Fatal(answer, err, inputs)
+		}
+	}
+}
+
+func TestCancelPrincipalDropsBatchReport(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	runs := 0
+	var inputs []string
+	turn := func(_ context.Context, text string) (string, error) {
+		inputs = append(inputs, text)
+		switch len(inputs) {
+		case 1:
+			_, err := c.Delegate(Request{Task: "step", Model: "one"})
+			return "", err
+		case 2:
+			return "", ErrPrincipal
+		}
+		return "done", nil
+	}
+	worker := func(_ context.Context, job Job, _ string) (string, string, error) {
+		runs++
+		return "result", job.Model, nil
+	}
+	if _, err := c.Chat(t.Context(), "go", turn, worker, func(Job) {}); !errors.Is(err, ErrPrincipal) || len(c.Principal.Batch) != 1 {
+		t.Fatal(err, c.Principal)
+	}
+	id := c.Principal.Job
+	restored := reload(c, History{})
+	for _, next := range []*Coordinator{c, restored} {
+		inputs = inputs[:2]
+		if _, _, err := next.CancelPrincipal(); err != nil || next.IsPaused() || len(inputs) != 2 || runs != 1 {
+			t.Fatal(err, inputs, runs)
+		}
+		again := reload(next, History{})
+		if _, err := again.Resume(t.Context(), turn, worker, func(Job) {}); err == nil || len(inputs) != 2 {
+			t.Fatal("abandoned report resent", err, inputs)
+		}
+		if answer, err := next.Chat(t.Context(), "new", turn, worker, func(Job) {}); err != nil || answer != "done" || len(inputs) != 3 || inputs[2] != "new" || runs != 1 {
+			t.Fatal(answer, err, inputs, runs)
+		}
+		if job, err := next.Lookup(id); err != nil || job.State != StateCompleted || job.Result != "result" {
+			t.Fatal(job, err)
+		}
+	}
+}
+
+func TestCancelPrincipalRefreshesWaitingHandoff(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	history := History{
+		Entries: []Entry{
+			{Role: RoleUser, Text: "earlier request"},
+			{Role: RoleOrchestrator, Text: "earlier reply"},
+			{Role: RoleUser, Text: "abandoned request", Cancelled: true},
+		},
+		Principal: &Pause{Input: "abandoned input", Attempts: []Attempt{{Activity: []Activity{{Action: "read"}}}}},
+	}
+	history.Handoff = Handoff(&history)
+	c.Restore(&history)
+	if _, _, err := c.CancelPrincipal(); err != nil {
+		t.Fatal(err)
+	}
+	c.RefreshHandoff(history)
+	want := handoffHeader + "\nConversation:\n- User: earlier request\n  Orchestrator: earlier reply\n- User (cancelled): abandoned request\n" + inspectNotice
+	if c.Handoff != want {
+		t.Fatalf("got:\n%q\nwant:\n%q", c.Handoff, want)
+	}
+	var inputs []string
+	turn := func(_ context.Context, text string) (string, error) {
+		inputs = append(inputs, text)
+		return "", nil
+	}
+	if _, err := reload(c, history).Chat(t.Context(), "new", turn, nil, func(Job) {}); err != nil || !slices.Equal(inputs, []string{want + "\n\nnew"}) {
+		t.Fatal(err, inputs)
+	}
+}
+
+func TestUndoCancelPrincipalRestoresThePauseAndHandoff(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	history := History{Principal: &Pause{Input: "go"}, Handoff: "waiting"}
+	c.Restore(&history)
+	before := c.Snapshot()
+	pause, undo, err := c.CancelPrincipal()
+	if err != nil || pause.Input != "go" {
+		t.Fatal(pause, err)
+	}
+	c.RefreshHandoff(history)
+	undo()
+	if s := c.Snapshot(); !reflect.DeepEqual(s, before) {
+		t.Fatal(s)
+	}
+}
+
+func TestCancellationRejectsBusySession(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	c.Restore(&History{Principal: &Pause{Input: "go"}})
+	calls := 0
+	turn := func(context.Context, string) (string, error) {
+		calls++
+		if _, _, err := c.CancelPrincipal(); err == nil || err.Error() != "session busy" {
+			t.Fatal(err)
+		}
+		if jobs, _, err := c.CancelJobs(""); err == nil || err.Error() != "session busy" || jobs != nil {
+			t.Fatal(jobs, err)
+		}
+		return "", ErrPrincipal
+	}
+	if _, err := c.Resume(t.Context(), turn, nil, func(Job) {}); !errors.Is(err, ErrPrincipal) || calls != 1 || c.Principal == nil {
+		t.Fatal(err, calls, c.Principal)
+	}
+}
+
+func mixedTargets(effort string) (*Coordinator, History) {
+	c := New(map[string][]string{"a": {"one"}, "b": {"two"}})
+	c.SetModelSpecs(map[string][]ModelSpec{
+		"a": {{ID: "one", Effort: EffortSpec{Levels: []string{"low"}}}},
+		"b": {{ID: "two", Effort: EffortSpec{Levels: []string{"high"}}}},
+	})
+	history := History{
+		Jobs: []Job{
+			{ID: "x", Harness: "a", Model: "one", Effort: "low", Task: "task x", State: StatePaused, Native: "n", Observed: "o", Denied: []string{"d"}, ConflictFiles: []string{"f"}},
+			{ID: "y", Harness: "b", Model: "two", Effort: effort, Task: "task y", State: StatePaused},
+			{ID: "z", Harness: "a", Model: "one", Task: "task z", State: StateCompleted, Result: "kept"},
+		},
+		PausedJobs: []Pause{
+			{Input: "task x", Job: "x", Attempts: []Attempt{{Harness: "a", Model: "one", Activity: []Activity{{Action: "read"}}}}},
+			{Input: "task y", Job: "y", Attempts: []Attempt{{Harness: "b", Model: "two"}}},
+		},
+		Batch: []string{"z", "x", "y"},
+	}
+	c.Restore(&history)
+	return c, history
+}
+
+type delivery struct {
+	job  Job
+	task string
+}
+
+func deliveries(results map[string]error) (Worker, func() map[string]delivery) {
+	var mu sync.Mutex
+	seen := map[string]delivery{}
+	work := func(_ context.Context, job Job, task string) (string, string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen[job.ID] = delivery{job, task}
+		return "done", "", results[job.ID]
+	}
+	return work, func() map[string]delivery {
+		mu.Lock()
+		defer mu.Unlock()
+		return maps.Clone(seen)
+	}
+}
+
+func TestRetryCurrentTargetsRunsEveryPausedJobOnItsOwn(t *testing.T) {
+	c, history := mixedTargets("high")
+	work, seen := deliveries(nil)
+	var reports []string
+	turn := func(_ context.Context, input string) (string, error) {
+		reports = append(reports, input)
+		return "reported", nil
+	}
+	if answer, err := c.RetryJob(t.Context(), "", "", history, turn, work, func(Job) {}); err != nil || answer != "reported" {
+		t.Fatal(answer, err)
+	}
+	got := seen()
+	if len(got) != 2 || len(reports) != 1 {
+		t.Fatal(got, reports)
+	}
+	for id, want := range map[string]Job{"x": {Harness: "a", Model: "one", Effort: "low"}, "y": {Harness: "b", Model: "two", Effort: "high"}} {
+		job := got[id].job
+		if job.Harness != want.Harness || job.Model != want.Model || job.Effort != want.Effort || job.Native != "" || job.Observed != "" || job.Denied != nil || job.ConflictFiles != nil {
+			t.Fatalf("%s: %+v", id, job)
+		}
+		if !strings.HasPrefix(got[id].task, handoffHeader) || !strings.HasSuffix(got[id].task, "\n\ntask "+id) {
+			t.Fatalf("%s: %s", id, got[id].task)
+		}
+		if line := "- " + id + " · " + want.Harness + "/" + want.Model + " · write · completed"; !strings.Contains(reports[0], line) {
+			t.Fatalf("report missing %q:\n%s", line, reports[0])
+		}
+	}
+	if !strings.Contains(reports[0], "- z · a/one · write · completed") || strings.Contains(reports[0], "Warning:") || c.Paused != nil {
+		t.Fatal(reports[0], c.Paused)
+	}
+}
+
+func TestRetryCurrentTargetOfOneJobKeepsItsSiblingPaused(t *testing.T) {
+	c, history := mixedTargets("high")
+	work, seen := deliveries(nil)
+	before := c.Snapshot()
+	if _, err := c.RetryJob(t.Context(), "y", "", history, nil, work, func(Job) {}); !errors.Is(err, ErrQuota) {
+		t.Fatal(err)
+	}
+	after := c.Snapshot()
+	if got := seen(); len(got) != 1 || got["y"].job.Harness != "b" || got["y"].job.Model != "two" {
+		t.Fatal(got)
+	}
+	if !reflect.DeepEqual(after.PausedJobs, before.PausedJobs[:1]) || !reflect.DeepEqual(after.Jobs["x"], before.Jobs["x"]) || after.Jobs["y"].State != StateCompleted {
+		t.Fatalf("%+v", after)
+	}
+}
+
+func TestRetryUnavailableCurrentTargetChangesNothing(t *testing.T) {
+	c, history := mixedTargets("high")
+	history.Jobs[0].Effort = "high"
+	history.Jobs[1].Model = "gone"
+	c.Restore(&history)
+	before := c.Snapshot()
+	work, seen := deliveries(nil)
+	_, err := c.RetryJob(t.Context(), "", "", history, nil, work, func(Job) { t.Fatal("job changed") })
+	if err == nil || err.Error() != "delegation y: target unavailable: b/gone" {
+		t.Fatal(err)
+	}
+	if after := c.Snapshot(); !reflect.DeepEqual(after, before) || len(seen()) != 0 || c.warnings != nil || c.queue != nil {
+		t.Fatalf("%+v %q", after, c.warnings)
+	}
+}
+
+func TestRetryCurrentTargetDropsItsUnsupportedEffort(t *testing.T) {
+	c, history := mixedTargets("low")
+	work, seen := deliveries(nil)
+	var report string
+	turn := func(_ context.Context, input string) (string, error) {
+		report = input
+		return "", nil
+	}
+	if _, err := c.RetryJob(t.Context(), "", "", history, turn, work, func(Job) {}); err != nil {
+		t.Fatal(err)
+	}
+	got := seen()
+	if got["x"].job.Effort != "low" || got["y"].job.Effort != "" {
+		t.Fatal(got)
+	}
+	if !strings.Contains(report, `effort "low" is not supported by b/two; delegation y uses`) || strings.Count(report, "is not supported by") != 1 {
+		t.Fatal(report)
+	}
+}
+
+func TestCancelOneJobThenRetryTheRestOnCurrentTargets(t *testing.T) {
+	c, history := mixedTargets("high")
+	if _, _, err := c.CancelJobs("x"); err != nil {
+		t.Fatal(err)
+	}
+	work, seen := deliveries(nil)
+	var report string
+	turn := func(_ context.Context, input string) (string, error) {
+		report = input
+		return "", nil
+	}
+	if _, err := c.RetryJob(t.Context(), "", "", history, turn, work, func(Job) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got := seen(); len(got) != 1 || got["y"].job.Harness != "b" || got["y"].job.Model != "two" {
+		t.Fatal(got)
+	}
+	if !strings.Contains(report, "- x · a/one · write · cancelled") || !strings.Contains(report, "- y · b/two · write · completed") {
+		t.Fatal(report)
+	}
+}
+
+func TestRepeatedQuotaOnCurrentTargetKeepsThatJobsAttempts(t *testing.T) {
+	c, history := mixedTargets("high")
+	work, _ := deliveries(map[string]error{"y": interruptedBy(ErrQuota, "edit")})
+	if _, err := c.RetryJob(t.Context(), "", "", history, nil, work, func(Job) {}); !errors.Is(err, ErrQuota) {
+		t.Fatal(err)
+	}
+	paused := c.Snapshot().PausedJobs
+	if len(paused) != 1 || paused[0].Job != "y" || !slices.Equal(actions(paused[0]), []string{"b/two", "b/two edit"}) {
+		t.Fatalf("%+v", paused)
 	}
 }

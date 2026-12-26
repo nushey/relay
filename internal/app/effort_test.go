@@ -402,6 +402,26 @@ func TestRetryNoticesDroppedEffort(t *testing.T) {
 	}
 }
 
+func TestRetryCurrentTargetsNoticeDroppedEffortPerJob(t *testing.T) {
+	r := effortApp(t, session.History{
+		PausedJobs: []session.Pause{{Job: "j1"}, {Job: "j2"}},
+		Jobs: []session.Job{
+			{ID: "j1", Harness: "fake", Model: "n", Effort: "high", State: session.StatePaused, Access: session.AccessRead},
+			{ID: "j2", Harness: "alt", Model: "x", Effort: "max", State: session.StatePaused, Access: session.AccessRead},
+		},
+	})
+	r.subagent = func(_ context.Context, _ harness.Options, _, model, _ string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: "w", ModelName: model, OnTurn: func(context.Context, string) (string, error) { return "done", nil }}, nil
+	}
+	if err := r.retryJobs(t.Context(), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	output := r.output.String()
+	if !strings.Contains(output, `Effort "high" is not supported by fake/n; delegation j1 uses the default effort.`) || strings.Contains(output, "delegation j2 uses the default effort") {
+		t.Fatal(output)
+	}
+}
+
 func TestModelKeepsOldStatusWhileOpening(t *testing.T) {
 	for _, failing := range []bool{false, true} {
 		r := effortApp(t, session.History{Effort: "low"})

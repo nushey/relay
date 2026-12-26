@@ -2,6 +2,11 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -122,5 +127,457 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	}
 	if err := a.chat(t.Context(), "cancel while opening"); err != nil || a.conversation.history.Jobs[1].State != session.StateCancelled {
 		t.Fatal(err, a.conversation.history.Jobs)
+	}
+}
+
+func toolCall(host harness.Host, action harness.Action, path string, done bool) {
+	host.Activity(harness.ActivityEvent{ID: "1", Label: "secret-" + string(action), Action: action, Paths: []string{path}})
+	if done {
+		host.Activity(harness.ActivityEvent{ID: "1", Label: "secret-" + string(action), Action: action, Paths: []string{path}, Done: true})
+	}
+}
+
+func TestPrincipalPauseSavesEveryAttempt(t *testing.T) {
+	store := tempStore(t, false)
+	calls := 0
+	work := func(a *app, _ string) (string, error) {
+		calls++
+		toolCall(orchestratorHost{a}, harness.ActionRead, fmt.Sprintf("%d.go", calls), calls == 1)
+		return "partial", harness.ErrQuota
+	}
+	a := fakeApp(t, store, session.History{}, work, nil)
+	if err := a.chat(t.Context(), "build"); err != nil {
+		t.Fatal(err)
+	}
+	saved := onlySaved(t, store)
+	b, _ := restart(t, store, saved)
+	b.conversation.agent = &harnesstest.Agent{NativeID: "principal", ModelName: "m", OnTurn: func(context.Context, string) (string, error) { return "", harness.ErrQuota }}
+	if err := b.chat(t.Context(), "/retry"); err != nil {
+		t.Fatal(err)
+	}
+	saved = onlySaved(t, store)
+	want := []session.Attempt{{Harness: "fake", Model: "m", Activity: []session.Activity{{Action: "read", Done: true, Paths: []string{"1.go"}}}}, {Harness: "fake", Model: "m"}}
+	if !reflect.DeepEqual(saved.Principal.Attempts, want) {
+		t.Fatalf("%+v", saved.Principal.Attempts)
+	}
+	raw, err := json.Marshal(saved)
+	if err != nil || strings.Contains(string(raw), "secret-") {
+		t.Fatalf("%s %v", raw, err)
+	}
+	entries := len(saved.Entries)
+	b.conversation.agent = &harnesstest.Agent{NativeID: "principal", ModelName: "m", OnTurn: func(context.Context, string) (string, error) { return "done", nil }}
+	if err := b.chat(t.Context(), "/retry"); err != nil {
+		t.Fatal(err)
+	}
+	if saved = onlySaved(t, store); saved.Principal != nil || len(saved.Entries) <= entries || count(saved.Entries, "partial") != 1 {
+		t.Fatalf("%+v", saved)
+	}
+}
+
+func TestFailedSaveKeepsPauseActivityForTheNextSave(t *testing.T) {
+	store := tempStore(t, false)
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects := filepath.Join(config, "relay", "projects")
+	a := fakeApp(t, store, session.History{}, func(a *app, _ string) (string, error) {
+		toolCall(orchestratorHost{a}, harness.ActionEdit, "a.go", false)
+		if err := os.Rename(projects, projects+".away"); err != nil {
+			return "", err
+		}
+		return "", harness.ErrQuota
+	}, nil)
+	if err := a.chat(t.Context(), "build"); err == nil {
+		t.Fatal("save error swallowed")
+	}
+	if err := os.Rename(projects+".away", projects); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.save(); err != nil {
+		t.Fatal(err)
+	}
+	if p := onlySaved(t, store).Principal; p == nil || len(p.Attempts) != 1 || len(p.Attempts[0].Activity) != 1 {
+		t.Fatalf("%+v", p)
+	}
+}
+
+func TestQuotaWhileReopeningKeepsThePauseAndItsAttempts(t *testing.T) {
+	a, _ := pausedPrincipal(t, tempStore(t, false))
+	a.conversation.agent.Close()
+	a.principal = func(context.Context, string, string, string) (harness.Agent, error) { return nil, harness.ErrQuota }
+	if err := a.chat(t.Context(), "/retry"); err != nil {
+		t.Fatal(err)
+	}
+	if p := onlySaved(t, a.store).Principal; p == nil || len(p.Attempts) != 2 || p.Attempts[1].Harness != "fake" {
+		t.Fatalf("%+v", p)
+	}
+}
+
+func TestSwitchedBatchReportCarriesActivityAfterReopen(t *testing.T) {
+	const path = "evidence/report_review.go"
+	store := tempStore(t, false)
+	runs := map[string]int{}
+	work := func(_, task string) (string, error) {
+		runs[taskName(task)]++
+		return "done", nil
+	}
+	calls := 0
+	a := fakeApp(t, store, session.History{}, func(a *app, _ string) (string, error) {
+		calls++
+		if calls == 1 {
+			_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "step"})
+			return "queued", err
+		}
+		toolCall(orchestratorHost{a}, harness.ActionRead, path, true)
+		return "", harness.ErrQuota
+	}, work)
+	if err := a.chat(t.Context(), "build the parser"); err != nil {
+		t.Fatal(err)
+	}
+	saved := onlySaved(t, store)
+	if saved.Principal == nil || len(saved.Principal.Batch) != 1 || !saved.Principal.DelegationAllowed {
+		t.Fatalf("%+v", saved.Principal)
+	}
+	report := saved.Principal.Input
+	b := fakeApp(t, store, saved, nil, work)
+	var inputs []string
+	b.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: "next", ModelName: "x", OnTurn: func(_ context.Context, input string) (string, error) {
+			inputs = append(inputs, input)
+			if len(inputs) == 1 {
+				_, err := b.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "follow up"})
+				return "queued", err
+			}
+			return "reported", nil
+		}}, nil
+	}
+	if handled, err := b.command(t.Context(), "/model alt/x"); err != nil || handled {
+		t.Fatal(handled, err)
+	}
+	for _, input := range []string{"/model alt/x", "something unrelated"} {
+		if err := b.chat(t.Context(), input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(inputs) != 3 || !reflect.DeepEqual(runs, map[string]int{"step": 1, "follow up": 1}) {
+		t.Fatalf("runs = %v inputs = %q", runs, inputs)
+	}
+	if !strings.HasSuffix(inputs[0], "\n\n"+report) || !strings.Contains(inputs[0], "build the parser") || strings.Contains(inputs[0], "secret-") {
+		t.Errorf("switched input = %q", inputs[0])
+	}
+	if !strings.Contains(inputs[0], path) {
+		t.Errorf("switched batch report missing activity path %q:\n%s", path, inputs[0])
+	}
+	for _, later := range inputs[1:] {
+		if strings.Contains(later, path) {
+			t.Errorf("resolved activity in a later input:\n%s", later)
+		}
+	}
+}
+
+func TestBatchReportWaitsForAnOrchestrator(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		retry, deliver []string
+		modeFails      bool
+	}{
+		{name: "typed", retry: []string{"/retry fake/m"}, deliver: []string{"/model alt/x"}},
+		{name: "menu", retry: []string{"/recover", recoverRetry}, deliver: []string{"/recover", recoverSwitch, "alt/x"}},
+		{name: "mode switch fails", retry: []string{"/retry fake/m"}, deliver: []string{"/model alt/x"}, modeFails: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := tempStore(t, false)
+			runs := 0
+			a := fakeApp(t, store, session.History{}, func(a *app, _ string) (string, error) {
+				_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "step"})
+				return "queued", err
+			}, func(string, string) (string, error) {
+				runs++
+				return "", harness.ErrQuota
+			})
+			if err := a.chat(t.Context(), "build the parser"); err != nil {
+				t.Fatal(err)
+			}
+			saved := onlySaved(t, store)
+			saved.NativeID, saved.Handoff = "principal", session.Handoff(&saved)
+			b := fakeApp(t, store, saved, nil, nil)
+			b.conversation.agent = nil
+			b.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+				return nil, errors.New("cannot start")
+			}
+			b.subagent = func(context.Context, harness.Options, string, string, string) (harness.Agent, error) {
+				return &harnesstest.Agent{NativeID: "worker", ModelName: "m", OnTurn: func(context.Context, string) (string, error) {
+					runs++
+					if test.modeFails {
+						b.modes.setState(harness.ModeAsk, harness.ModeAuto)
+					}
+					return "step done", nil
+				}}, nil
+			}
+			var out strings.Builder
+			b.setUI(captureUI(&out))
+			script(t, b, append(test.retry, "/exit")...).converse(b)
+			pending := onlySaved(t, store)
+			p, id := pending.Principal, pending.Jobs[0].ID
+			if runs != 2 || p == nil || !slices.Equal(p.Batch, []string{id}) || p.Job != id || !p.DelegationAllowed || len(p.Attempts) != 0 {
+				t.Fatalf("runs = %d pause = %+v\n%s", runs, p, out.String())
+			}
+			if !strings.Contains(pending.Handoff, "build the parser") || !strings.Contains(out.String(), reportPending) {
+				t.Fatal(pending.Handoff, out.String())
+			}
+
+			c, _ := restart(t, store, pending)
+			c.conversation.agent = nil
+			inputs := switchable(c, answered)
+			out.Reset()
+			c.setUI(captureUI(&out))
+			var status tui.Status
+			c.ui.Status = func(s tui.Status) { status = s }
+			c.updateStatus()
+			if status.State != "Paused: report pending" {
+				t.Fatal(status.State)
+			}
+			c.ui.Status = nil
+			c.announcePause()
+			text := summary(t, c)
+			if !strings.HasPrefix(text, "Orchestrator paused · Batch report not delivered\n\n") || strings.Contains(text, "Reset") || strings.Contains(text, "tool activity") {
+				t.Fatal(text)
+			}
+			script(t, c, append([]string{"hello"}, append(test.deliver, "/retry", "/exit")...)...).converse(c)
+			if len(*inputs) != 1 || !strings.HasSuffix((*inputs)[0], "\n\n"+p.Input) || !strings.Contains((*inputs)[0], "build the parser") || runs != 2 {
+				t.Fatalf("runs = %d inputs = %q\n%s", runs, *inputs, out.String())
+			}
+			if strings.Contains(out.String(), "on quota.") || !strings.Contains(out.String(), reportPending) {
+				t.Fatal(out.String())
+			}
+			if done := onlySaved(t, store); done.Principal != nil || done.Handoff != "" || !slices.Equal(done.Goals, []string{"build the parser"}) {
+				t.Fatalf("%+v", done)
+			}
+		})
+	}
+}
+
+func TestMissingOrchestratorKeepsThePendingRequest(t *testing.T) {
+	a, old := pausedPrincipal(t, tempStore(t, false))
+	before := a.coord.Snapshot().Principal
+	a.conversation.close()
+	var out strings.Builder
+	a.setUI(captureUI(&out))
+	if err := a.chat(t.Context(), "/retry"); err != nil {
+		t.Fatal(err)
+	}
+	if p := onlySaved(t, a.store).Principal; len(*old) != 1 || !reflect.DeepEqual(p, before) || !strings.Contains(out.String(), "Use /model CLI/model") {
+		t.Fatal(p, out.String())
+	}
+}
+
+func TestFailedRetryKeepsThePendingRequest(t *testing.T) {
+	a, old := pausedPrincipal(t, tempStore(t, false))
+	before := a.coord.Snapshot().Principal
+	a.recoveryPending = false
+	var out strings.Builder
+	a.setUI(captureUI(&out))
+	var inputs []string
+	answer := func(err error) func(context.Context, string) (string, error) {
+		return func(_ context.Context, input string) (string, error) {
+			inputs = append(inputs, input)
+			return "", err
+		}
+	}
+	a.conversation.agent = &harnesstest.Agent{NativeID: "principal", ModelName: "m", OnTurn: answer(errors.New("network down"))}
+	if err := a.chat(t.Context(), "/retry"); err != nil {
+		t.Fatal(err)
+	}
+	saved := onlySaved(t, a.store)
+	if !reflect.DeepEqual(saved.Principal, before) || a.recoveryPending {
+		t.Fatalf("pause = %+v, menu = %t", saved.Principal, a.recoveryPending)
+	}
+	if !strings.Contains(out.String(), "network down") || !strings.Contains(out.String(), pendingKept) || strings.Contains(out.String(), principalPaused) {
+		t.Fatal(out.String())
+	}
+	b, _ := restart(t, a.store, saved)
+	b.conversation.agent = &harnesstest.Agent{NativeID: "principal", ModelName: "m", OnTurn: answer(nil)}
+	if err := b.chat(t.Context(), "/retry"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(inputs, []string{(*old)[0], (*old)[0]}) || onlySaved(t, a.store).Principal != nil {
+		t.Fatalf("inputs = %q", inputs)
+	}
+}
+
+func TestRepeatedQuotaAfterSwitchKeepsTheOutstandingHandoff(t *testing.T) {
+	for _, delegates := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delegates=%t", delegates), func(t *testing.T) {
+			a, _ := pausedPrincipal(t, tempStore(t, false))
+			var inputs []string
+			a.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+				agent := &harnesstest.Agent{NativeID: "next", ModelName: "x"}
+				agent.OnTurn = func(_ context.Context, input string) (string, error) {
+					inputs = append(inputs, input)
+					toolCall(orchestratorHost{a}, harness.ActionEdit, fmt.Sprintf("attempt%d.go", len(inputs)), true)
+					if delegates {
+						if _, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "step"}); err != nil {
+							return "", err
+						}
+					}
+					return "", harness.ErrQuota
+				}
+				return agent, nil
+			}
+			if _, err := a.command(t.Context(), "/model alt/x"); err != nil {
+				t.Fatal(err)
+			}
+			for _, input := range []string{"/model alt/x", "/retry", "/retry"} {
+				if err := a.chat(t.Context(), input); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(inputs) != 3 || inputs[1] != inputs[0] || inputs[2] != inputs[0] {
+				t.Fatalf("inputs = %q", inputs)
+			}
+			if got := len(onlySaved(t, a.store).Principal.Attempts); got != 4 {
+				t.Fatalf("attempts = %d", got)
+			}
+			if _, err := a.command(t.Context(), "/model fake/n"); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"attempt1.go", "attempt2.go", "attempt3.go"} {
+				if !strings.Contains(a.coord.Handoff, want) {
+					t.Fatalf("handoff missing %q:\n%s", want, a.coord.Handoff)
+				}
+			}
+		})
+	}
+}
+
+func TestNewPausesRequestRecoveryOnce(t *testing.T) {
+	a, _ := pausedPrincipal(t, tempStore(t, false))
+	if !a.recoveryPending {
+		t.Fatal("orchestrator pause not flagged")
+	}
+	a.recoveryPending = false
+	if err := a.chat(t.Context(), "hello"); err != nil || a.recoveryPending {
+		t.Fatal(err, "blocked input flagged a pause")
+	}
+	r, _ := pausedWriters(t)
+	if !r.recoveryPending || !strings.Contains(r.log(), delegatePaused) {
+		t.Fatal(r.log())
+	}
+	r.recoveryPending = false
+	if err := r.retryJobs(t.Context(), r.job(t, "b").ID, ""); err != nil || r.recoveryPending {
+		t.Fatal(err, "waiting sibling flagged as a new pause")
+	}
+}
+
+func readUntouched(t *testing.T, a *app) string {
+	t.Helper()
+	files := func() map[string]string {
+		paths, err := filepath.Glob(filepath.Join(filepath.Dir(a.store.WorktreesDir()), "*.json"))
+		if err != nil {
+			t.Error(err)
+		}
+		saved := map[string]string{}
+		for _, path := range paths {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Error(err)
+			}
+			saved[path] = string(data)
+		}
+		return saved
+	}
+	state, chat, jobs, saved := a.coord.Snapshot(), a.conversation.snapshot(), a.conversation.jobs(), files()
+	page, err := a.coord.SessionHistory(session.HistoryRequest{})
+	if err != nil {
+		t.Error(err)
+	}
+	if !reflect.DeepEqual(a.coord.Snapshot(), state) || !reflect.DeepEqual(a.conversation.snapshot(), chat) || !reflect.DeepEqual(a.conversation.jobs(), jobs) || !reflect.DeepEqual(files(), saved) {
+		t.Error("reading the history changed the session")
+	}
+	raw, err := json.Marshal(page)
+	if err != nil {
+		t.Error(err)
+	}
+	return string(raw)
+}
+
+func TestHistoryReadsDuringTurnsAndPausesChangeNothing(t *testing.T) {
+	var a *app
+	var reads []string
+	turns, quotas := 0, 2
+	a = fakeApp(t, tempStore(t, false), session.History{}, func(*app, string) (string, error) {
+		turns++
+		if turns > 1 {
+			return "reported", nil
+		}
+		a.conversation.agent.(*harnesstest.Agent).NativeID = "live-thread"
+		reads = append(reads, readUntouched(t, a))
+		for _, task := range []string{"steady", "flaky"} {
+			if _, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: task, Access: session.AccessRead}); err != nil {
+				return "", err
+			}
+		}
+		return "queued", nil
+	}, func(_, task string) (string, error) {
+		if taskName(task) != "flaky" {
+			return "done", nil
+		}
+		if quotas < 2 {
+			reads = append(reads, readUntouched(t, a))
+		}
+		if quotas > 0 {
+			quotas--
+			return "", harness.ErrQuota
+		}
+		return "done", nil
+	})
+	a.coord.Source = historySource{&a.conversation, a.store}
+
+	for _, input := range []string{"go live-thread", "/retry fake/n", "/retry fake/n"} {
+		if err := a.chat(t.Context(), input); err != nil {
+			t.Fatal(err)
+		}
+		if input != "/retry fake/n" || a.coord.IsPaused() {
+			if !a.coord.IsPaused() {
+				t.Fatal("job not paused")
+			}
+			reads = append(reads, readUntouched(t, a))
+		}
+	}
+
+	if a.coord.IsPaused() || len(reads) != 5 {
+		t.Fatalf("paused=%v reads=%d", a.coord.IsPaused(), len(reads))
+	}
+	for _, read := range reads {
+		if strings.Contains(read, "live-thread") || !strings.Contains(read, "go [redacted]") {
+			t.Fatalf("read = %s", read)
+		}
+	}
+	jobs := a.conversation.jobs()
+	entries := map[string]int{}
+	for _, entry := range a.conversation.snapshot().Entries {
+		if entry.Role == session.RoleSubagent {
+			entries[entry.JobID]++
+		}
+	}
+	if len(jobs) != 2 || len(entries) != 2 || entries[jobs[1].ID] < 2 {
+		t.Fatalf("subagent entries by job = %v, jobs = %+v", entries, jobs)
+	}
+	page, err := a.coord.SessionHistory(session.HistoryRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, exchange := range page.Exchanges {
+		for _, d := range exchange.Delegations {
+			got = append(got, fmt.Sprintf("%s %s %s", d.ID, d.Target, d.State))
+		}
+	}
+	want := []string{jobs[0].ID + " fake/m completed", jobs[1].ID + " fake/n completed"}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("delegations = %q, want %q", got, want)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -329,6 +330,56 @@ func TestStartLoadingAndOutputModes(t *testing.T) {
 			if !strings.Contains(out.String(), want) {
 				t.Fatalf("plain startup missing %q in %q", want, out.String())
 			}
+		}
+	})
+}
+
+func TestMenuOpensOnceForARestoredPause(t *testing.T) {
+	saved := func(t *testing.T) (*session.Store, session.History) {
+		t.Helper()
+		store := tempStore(t, false)
+		h := session.History{Harness: "fake", Model: "m", NativeID: "native-1", Goals: []string{"go"}, Principal: &session.Pause{Input: "go"}}
+		if err := store.Save(&h); err != nil {
+			t.Fatal(err)
+		}
+		return store, h
+	}
+	calls := 0
+	open := func(_ context.Context, _, model, resume string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: resume, ModelName: model, OnTurn: func(context.Context, string) (string, error) {
+			calls++
+			return "answered", nil
+		}}, nil
+	}
+
+	t.Run("startup", func(t *testing.T) {
+		store, h := saved(t)
+		var out strings.Builder
+		a := newApp(store, nil, interactiveUI(&out))
+		a.principal = open
+		a.discoverAll = func(context.Context) registry.Discovery {
+			return registry.Discovery{Models: map[string][]string{"fake": {"m"}}}
+		}
+		s := script(t, a, h.ID, "", "hello", "/exit")
+		if err := a.start(t.Context(), []string{"resume"}); err != nil {
+			t.Fatal(err)
+		}
+		s.done()
+		if !slices.Equal(s.kinds(), []tui.Kind{tui.Select, tui.Select, tui.Chat, tui.Chat}) || s.prompts[1].Text != "Recovery" || calls != 0 {
+			t.Fatalf("prompts = %+v calls = %d", s.prompts, calls)
+		}
+	})
+
+	t.Run("command", func(t *testing.T) {
+		store, h := saved(t)
+		a := fakeApp(t, store, session.History{}, nil, nil)
+		var out strings.Builder
+		a.setUI(interactiveUI(&out))
+		a.principal = open
+		s := script(t, a, "/resume", h.ID, "", "hello", "/exit")
+		s.converse(a)
+		if !slices.Equal(s.kinds(), []tui.Kind{tui.Chat, tui.Select, tui.Select, tui.Chat, tui.Chat}) || s.prompts[2].Text != "Recovery" || calls != 0 {
+			t.Fatalf("prompts = %+v calls = %d", s.prompts, calls)
 		}
 	})
 }

@@ -2,16 +2,19 @@ package bridge
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nushey/relay/internal/session"
@@ -27,7 +30,7 @@ func TestRelayStdio(t *testing.T) {
 	os.Exit(0)
 }
 
-func connect(t *testing.T, ch Channel) func(context.Context, string, any, any) error {
+func dial(t *testing.T, ch Channel) *mcp.ClientSession {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestRelayStdio$", "--", "mcp")
 	cmd.Env = append(os.Environ(), "RELAY_ENDPOINT="+ch.Endpoint, "RELAY_SECRET="+ch.Secret)
@@ -39,7 +42,13 @@ func connect(t *testing.T, ch Channel) func(context.Context, string, any, any) e
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	list, err := conn.ListTools(ctx, nil)
+	return conn
+}
+
+func connect(t *testing.T, ch Channel) func(context.Context, string, any, any) error {
+	t.Helper()
+	conn := dial(t, ch)
+	list, err := conn.ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +60,7 @@ func connect(t *testing.T, ch Channel) func(context.Context, string, any, any) e
 		if gotReadOnly != wantReadOnly {
 			t.Fatalf("tool %s ReadOnlyHint = %v, want %v", tool.Name, gotReadOnly, wantReadOnly)
 		}
-		if tool.Name == "delegate" {
+		if tool.Name == "delegate" || tool.Name == "session_history" {
 			raw, err := json.Marshal(tool.InputSchema)
 			if err != nil {
 				t.Fatal(err)
@@ -68,16 +77,20 @@ func connect(t *testing.T, ch Channel) func(context.Context, string, any, any) e
 				gotProps = append(gotProps, k)
 			}
 			slices.Sort(gotProps)
-			if wantProps := []string{"access", "context", "effort", "harness", "model", "task"}; !slices.Equal(gotProps, wantProps) {
-				t.Fatalf("delegate schema properties = %v, want %v", gotProps, wantProps)
+			wantProps, wantRequired := []string{"access", "context", "effort", "harness", "model", "task"}, []string{"task"}
+			if tool.Name == "session_history" {
+				wantProps, wantRequired = []string{"cursor", "query"}, nil
 			}
-			if !slices.Equal(schema.Required, []string{"task"}) {
-				t.Fatalf("delegate schema required = %v, want [task]", schema.Required)
+			if !slices.Equal(gotProps, wantProps) {
+				t.Fatalf("%s schema properties = %v, want %v", tool.Name, gotProps, wantProps)
+			}
+			if !slices.Equal(schema.Required, wantRequired) {
+				t.Fatalf("%s schema required = %v, want %v", tool.Name, schema.Required, wantRequired)
 			}
 		}
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"agent_result", "agent_status", "delegate", "list_models"}) {
+	if !slices.Equal(names, []string{"agent_result", "agent_status", "delegate", "list_models", "session_history"}) {
 		t.Fatal(names)
 	}
 	return func(ctx context.Context, name string, args, out any) error {
@@ -403,5 +416,266 @@ func TestDelegateEffortOverMCP(t *testing.T) {
 	}
 	if _, err := c.Chat(t.Context(), "start", turn, nil, func(session.Job) {}); err == nil {
 		t.Fatal("turn error lost")
+	}
+}
+
+type historySource struct {
+	active session.ActiveHistory
+	saved  map[string]session.History
+}
+
+func (s *historySource) Active() session.ActiveHistory { return s.active }
+
+func (s *historySource) Load(id string) (session.History, error) {
+	h, ok := s.saved[id]
+	if !ok {
+		return session.History{}, errors.New("open /private/raw-load-error: denied")
+	}
+	return h, nil
+}
+
+func said(role session.Role, text string) session.Entry {
+	return session.Entry{Role: role, Text: text}
+}
+
+func readHistory(t *testing.T, conn *mcp.ClientSession, request session.HistoryRequest) (session.HistoryPage, string) {
+	t.Helper()
+	r, err := conn.CallTool(t.Context(), &mcp.CallToolParams{Name: "session_history", Arguments: request})
+	if err != nil || r.IsError || len(r.Content) != 1 {
+		t.Fatal(r, err)
+	}
+	content, ok := r.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("content = %T", r.Content[0])
+	}
+	if n := utf8.RuneCountInString(content.Text); n > 12000 {
+		t.Fatalf("MCP text has %d characters", n)
+	}
+	raw, err := json.Marshal(r.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text, structured any
+	if err := json.Unmarshal([]byte(content.Text), &text); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &structured); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(text, structured) {
+		t.Fatalf("text = %s, structured = %s", content.Text, raw)
+	}
+	var page session.HistoryPage
+	if err := json.Unmarshal([]byte(content.Text), &page); err != nil {
+		t.Fatal(err)
+	}
+	return page, content.Text
+}
+
+func rejectedHistory(t *testing.T, conn *mcp.ClientSession, request session.HistoryRequest, want error) {
+	t.Helper()
+	r, err := conn.CallTool(t.Context(), &mcp.CallToolParams{Name: "session_history", Arguments: request})
+	if err != nil || !r.IsError || r.StructuredContent != nil || len(r.Content) != 1 {
+		t.Fatal(r, err)
+	}
+	if content, ok := r.Content[0].(*mcp.TextContent); !ok || content.Text != "session_history: "+want.Error() {
+		t.Fatalf("error = %+v, want %v", r.Content[0], want)
+	}
+}
+
+func TestSessionHistoryOverMCPIsAuthenticatedAndRedacted(t *testing.T) {
+	c, ch := startChannel(t)
+	_, other := startChannel(t)
+	conn := dial(t, ch)
+	rejectedHistory(t, conn, session.HistoryRequest{}, session.ErrHistoryUnavailable)
+
+	hidden := []string{ch.Secret, "native-live", "native-saved", "native-job", "native-earlier", "native-earlier-job"}
+	leak := strings.Join(hidden, " ")
+	c.Source = &historySource{
+		active: session.ActiveHistory{Chat: "chat", NativeID: "native-live", History: session.History{
+			ID: "now", NativeID: "native-saved",
+			Renewal: &session.Renewal{Previous: "before", Entries: 2},
+			Entries: []session.Entry{said(session.RoleUser, "current "+leak), {Role: session.RoleSubagent, JobID: "j1"}},
+			Jobs:    []session.Job{{ID: "j1", Harness: "claude", Model: "candidate", Native: "native-job", Task: "task " + leak, State: session.StateFailed, Error: "raw-job-error", Result: "raw-job-result"}},
+		}},
+		saved: map[string]session.History{"before": {
+			ID: "before", NativeID: "native-earlier",
+			Renewal: &session.Renewal{Previous: "missing"},
+			Entries: []session.Entry{said(session.RoleUser, "earlier "+leak), said(session.RoleOrchestrator, leak)},
+			Jobs:    []session.Job{{ID: "j0", Native: "native-earlier-job"}},
+		}},
+	}
+
+	for _, unauthorized := range []Channel{{ch.Endpoint, other.Secret}, {ch.Endpoint, "wrong"}} {
+		var page session.HistoryPage
+		err := unauthorized.call(t.Context(), "session_history", session.HistoryRequest{}, &page)
+		if err == nil || err.Error() != "session_history: invalid session" || page.Exchanges != nil {
+			t.Fatal(page, err)
+		}
+	}
+
+	page, text := readHistory(t, conn, session.HistoryRequest{})
+	for _, value := range append(slices.Clone(hidden), "raw-job", "raw-load-error") {
+		if strings.Contains(text, value) {
+			t.Fatalf("leaked %q: %s", value, text)
+		}
+	}
+	if len(page.Exchanges) != 2 || len(page.Notes) != 1 || !strings.Contains(text, "[redacted]") {
+		t.Fatal(text)
+	}
+	for _, value := range hidden {
+		if found, text := readHistory(t, conn, session.HistoryRequest{Query: value}); len(found.Exchanges) != 0 {
+			t.Fatalf("search confirmed a hidden value: %s", text)
+		}
+	}
+
+	rejectedHistory(t, conn, session.HistoryRequest{Cursor: "native-live"}, session.ErrHistoryCursor)
+	err := ch.call(t.Context(), "session_history", map[string]int{"query": 7}, &session.HistoryPage{})
+	if err == nil || err.Error() != "session_history: "+session.ErrHistoryUnavailable.Error() {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionHistoryOverMCPScopesCursors(t *testing.T) {
+	c, ch := startChannel(t)
+	conn := dial(t, ch)
+	long := func(label string) string { return label + " shared " + strings.Repeat("x", 7000) }
+	first := session.History{ID: "first", Entries: []session.Entry{
+		said(session.RoleUser, long("first-old")),
+		said(session.RoleUser, long("first-new")),
+		said(session.RoleUser, long("after-cutoff")),
+	}}
+	second := session.History{ID: "second", Entries: []session.Entry{
+		said(session.RoleUser, long("second-old")),
+		said(session.RoleUser, long("second-new")),
+	}}
+	renewed := session.History{
+		ID: "renewed", Renewal: &session.Renewal{Previous: "first", Entries: 2},
+		Entries: []session.Entry{said(session.RoleUser, long("renewed"))},
+	}
+	source := &historySource{
+		active: session.ActiveHistory{Chat: "renewed", History: renewed},
+		saved:  map[string]session.History{"first": first, "second": second},
+	}
+	c.Source = source
+
+	page, _ := readHistory(t, conn, session.HistoryRequest{Query: "shared"})
+	cursor := page.NextCursor
+	if cursor == "" {
+		t.Fatal(page)
+	}
+	rejected := func(request session.HistoryRequest) {
+		t.Helper()
+		rejectedHistory(t, conn, request, session.ErrHistoryCursor)
+	}
+	for _, query := range []string{"", "other", "Shared"} {
+		rejected(session.HistoryRequest{Query: query, Cursor: cursor})
+	}
+
+	payload, mac, _ := strings.Cut(cursor, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []map[string]int{{"Chat": 1, "Start": 2}, {"Boundary": 3}, {"Offset": 1}} {
+		var position map[string]int
+		if err := json.Unmarshal(raw, &position); err != nil {
+			t.Fatal(err)
+		}
+		for field, value := range change {
+			position[field] = value
+		}
+		altered, err := json.Marshal(position)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rejected(session.HistoryRequest{Query: "shared", Cursor: base64.RawURLEncoding.EncodeToString(altered) + "." + mac})
+	}
+	rejected(session.HistoryRequest{Query: "shared", Cursor: payload + "." + strings.Repeat("A", len(mac))})
+
+	source.active = session.ActiveHistory{Chat: "second", History: second}
+	rejected(session.HistoryRequest{Query: "shared", Cursor: cursor})
+	foreign, _ := readHistory(t, conn, session.HistoryRequest{Query: "shared"})
+	source.active = session.ActiveHistory{Chat: "renewed", History: renewed}
+	rejected(session.HistoryRequest{Query: "shared", Cursor: foreign.NextCursor})
+
+	extended := renewed
+	extended.Renewal = &session.Renewal{Previous: "first", Entries: 3}
+	source.active.History = extended
+	rejected(session.HistoryRequest{Query: "shared", Cursor: cursor})
+	source.active.History = renewed
+
+	var seen []string
+	request := session.HistoryRequest{}
+	for range 10 {
+		page, _ := readHistory(t, conn, request)
+		var labels []string
+		for _, exchange := range page.Exchanges {
+			for _, message := range exchange.Messages {
+				label, _, _ := strings.Cut(message.Text, " ")
+				labels = append(labels, label)
+			}
+		}
+		seen = append(labels, seen...)
+		if request.Cursor = page.NextCursor; request.Cursor == "" {
+			break
+		}
+		source.active.History.Entries = append(slices.Clone(source.active.History.Entries), said(session.RoleUser, "appended"))
+	}
+	if want := []string{"first-old", "first-new", "renewed"}; !slices.Equal(seen, want) {
+		t.Fatalf("seen = %v, want %v", seen, want)
+	}
+}
+
+func TestSessionHistoryOverMCPTextBudget(t *testing.T) {
+	const sample = "say \"hi\" \\ path\nline\t<a&b> é 漢 🙂 \u2028 "
+	for name, renewal := range map[string]*session.Renewal{"plain": nil, "with note": {Previous: "missing"}} {
+		t.Run(name, func(t *testing.T) {
+			c, ch := startChannel(t)
+			conn := dial(t, ch)
+			source := &historySource{}
+			c.Source = source
+			read := func(message string) (pages []session.HistoryPage, sizes []int) {
+				t.Helper()
+				source.active = session.ActiveHistory{Chat: "chat", History: session.History{
+					ID: "now", Renewal: renewal, Entries: []session.Entry{said(session.RoleUser, message)},
+				}}
+				var request session.HistoryRequest
+				var rebuilt strings.Builder
+				for range 100 {
+					page, text := readHistory(t, conn, request)
+					pages, sizes = append(pages, page), append(sizes, utf8.RuneCountInString(text))
+					if len(page.Exchanges) != 1 || len(page.Exchanges[0].Messages) != 1 || (len(page.Notes) == 1) != (renewal != nil) {
+						t.Fatal(text)
+					}
+					rebuilt.WriteString(page.Exchanges[0].Messages[0].Text)
+					if request.Cursor = page.NextCursor; request.Cursor == "" {
+						break
+					}
+				}
+				if rebuilt.String() != message || request.Cursor != "" {
+					t.Fatalf("rebuilt %d of %d bytes", rebuilt.Len(), len(message))
+				}
+				for _, page := range pages {
+					if page.Exchanges[0].Partial != (len(pages) > 1) {
+						t.Fatal("wrong partial marker")
+					}
+				}
+				return pages, sizes
+			}
+
+			base := strings.Repeat(sample, 100)
+			_, sizes := read(base)
+			exact := base + strings.Repeat("a", 12000-sizes[0])
+			if pages, sizes := read(exact); len(pages) != 1 || sizes[0] != 12000 {
+				t.Fatalf("exact fit: pages = %d, sizes = %v", len(pages), sizes)
+			}
+			if pages, _ := read(exact + "a"); len(pages) != 2 {
+				t.Fatalf("one over: pages = %d", len(pages))
+			}
+			if pages, _ := read(strings.Repeat(sample, 1000)); len(pages) < 3 {
+				t.Fatalf("oversized: pages = %d", len(pages))
+			}
+		})
 	}
 }

@@ -104,8 +104,8 @@ func TestAgyLiveModeSwitching(t *testing.T) {
 			t.Fatalf("turn = %q, %v", res.text, res.err)
 		}
 		wantAct := []harness.ActivityEvent{
-			{ID: "lm1", Label: "running [redacted]", Done: false},
-			{ID: "lm1", Label: "running [redacted]", Done: true},
+			{ID: "lm1", Label: "running [redacted]", Action: harness.ActionTool, Done: false},
+			{ID: "lm1", Label: "running [redacted]", Action: harness.ActionTool, Done: true},
 		}
 		if !reflect.DeepEqual(activities, wantAct) {
 			t.Fatalf("activities = %+v, want %+v", activities, wantAct)
