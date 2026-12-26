@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
@@ -107,16 +106,21 @@ func (t *turnRun) dispatch(r turnRequest) error {
 	switch {
 	case r.resume:
 		_, err = t.coord.Resume(t.turnCtx, t.orchestrate, nil, t.show)
+		t.refreshHandoff()
 	case r.retry:
-		gitStatus, _ := changes.Status(t.ctx)
-		h := t.conversation.snapshot()
-		h.Paused, h.PausedJobs = nil, nil
 		t.dropped = t.droppedEffortNotices(r.jobID, r.target)
-		_, err = t.coord.RetryJob(t.turnCtx, r.jobID, r.target, session.Handoff(&h, gitStatus), t.orchestrate, nil, t.show)
+		_, err = t.coord.RetryJob(t.turnCtx, r.jobID, r.target, t.conversation.snapshot(), t.orchestrate, nil, t.show)
+		t.refreshHandoff()
 	default:
 		_, err = t.coord.Chat(t.turnCtx, instructions+r.text, t.orchestrate, nil, t.show)
 	}
 	return err
+}
+
+func (a *app) refreshHandoff() {
+	if a.coord.Principal == nil {
+		a.coord.RefreshHandoff(a.conversation.snapshot())
+	}
 }
 
 func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
@@ -127,7 +131,7 @@ func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
 		return "", err
 	}
 	if err := t.modes.prepareAgent(t.ctx); err != nil {
-		return "", err
+		return "", t.quotaPause(err, nil)
 	}
 	name, agent := t.conversation.active()
 	if agent == nil {
@@ -135,7 +139,10 @@ func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
 	}
 	t.limits.use(name)
 	t.activity.working("Orchestrator · " + t.conversation.target())
+	log := t.activity.record()
 	text, err := t.conversation.turn(t.turnCtx, agent, input)
+	actions := log.list()
+	t.activity.stopRecording()
 	t.observe()
 	if text != "" {
 		t.replyMessage(text)
@@ -143,10 +150,14 @@ func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
 	if errors.Is(err, harness.ErrEffortRejected) {
 		t.conversation.setEffort(agent.Effort())
 	}
-	if harness.Quota(err) {
-		err = fmt.Errorf("%w: %w", session.ErrPrincipal, err)
+	return text, t.quotaPause(err, actions)
+}
+
+func (t *turnRun) quotaPause(err error, actions []session.Activity) error {
+	if !harness.Quota(err) {
+		return err
 	}
-	return text, err
+	return &session.AttemptError{Attempt: t.conversation.attempt(actions), Err: fmt.Errorf("%w: %w", session.ErrPrincipal, err)}
 }
 
 func (t *turnRun) show(j session.Job) {
@@ -161,6 +172,7 @@ func (t *turnRun) show(j session.Job) {
 		t.systemMessage(notice)
 	}
 	t.conversation.record(j)
+	t.refreshHandoff()
 	t.activity.publish()
 	if j.State != session.StateRunning {
 		if err := t.save(); err != nil {

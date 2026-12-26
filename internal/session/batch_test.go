@@ -211,15 +211,15 @@ func TestPartialQuotaKeepsBatchOpen(t *testing.T) {
 			t.Fatal(saved)
 		}
 		c.Restore(&History{PausedJobs: saved.PausedJobs, Batch: saved.Batch})
-		if _, err := c.RetryJob(t.Context(), "nope", "b/two", "", turn, nil, show); err == nil {
+		if _, err := c.RetryJob(t.Context(), "nope", "b/two", History{}, turn, nil, show); err == nil {
 			t.Fatal("unknown job retried")
 		}
 		if one {
-			if _, err := c.RetryJob(t.Context(), ids[1], "b/two", "", turn, nil, show); !errors.Is(err, ErrQuota) || returned != "" || len(c.PausedJobs) != 1 || c.Paused.Job != ids[0] {
+			if _, err := c.RetryJob(t.Context(), ids[1], "b/two", History{}, turn, nil, show); !errors.Is(err, ErrQuota) || returned != "" || len(c.PausedJobs) != 1 || c.Paused.Job != ids[0] {
 				t.Fatal(err, returned, c.PausedJobs)
 			}
 		}
-		if _, err := c.RetryJob(t.Context(), "", "b/two", "", turn, nil, show); err != nil || c.Paused != nil || c.Batch != nil {
+		if _, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, nil, show); err != nil || c.Paused != nil || c.Batch != nil {
 			t.Fatal(err, c.Paused, c.Batch)
 		}
 		for _, id := range ids {

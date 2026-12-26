@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -335,7 +336,8 @@ func (f frame) track(progress *harness.Tracker) {
 	for _, block := range blocks {
 		switch block.Type {
 		case "tool_use":
-			progress.Start(block.ID, toolLabel(block.Name, block.Input))
+			action, paths := toolEvidence(block.Name, block.Input)
+			progress.Start(block.ID, toolLabel(block.Name, block.Input), action, paths...)
 		case "tool_result":
 			progress.Finish(block.ToolUseID)
 		}
@@ -357,4 +359,29 @@ func toolLabel(name string, input json.RawMessage) string {
 		return name + ": " + detail
 	}
 	return name
+}
+
+func toolEvidence(name string, input json.RawMessage) (harness.Action, []string) {
+	var fields struct {
+		File      string `json:"file_path"`
+		Notebook  string `json:"notebook_path"`
+		Directory string `json:"path"`
+	}
+	_ = json.Unmarshal(input, &fields)
+	var action harness.Action
+	switch {
+	case slices.Contains(editTools, name):
+		action = harness.ActionEdit
+	case name == "Read" || name == "NotebookRead" || name == "LS":
+		action = harness.ActionRead
+	case name == "Grep" || name == "Glob":
+		action = harness.ActionSearch
+	case name == "Bash" || name == "PowerShell":
+		return harness.ActionCommand, nil
+	case name == "WebFetch" || name == "WebSearch":
+		return harness.ActionWeb, nil
+	default:
+		return harness.ActionTool, nil
+	}
+	return action, []string{cmp.Or(fields.File, fields.Notebook, fields.Directory)}
 }

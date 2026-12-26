@@ -727,7 +727,10 @@ func TestRenewRefused(t *testing.T) {
 		{"only notices", "Nothing to renew yet.", session.History{Entries: []session.Entry{{Role: session.RoleSystem, Text: "notice"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := fakeApp(t, tempStore(t, false), tc.history, nil, nil)
+			a := fakeApp(t, tempStore(t, true), tc.history, nil, nil)
+			if err := put(".", "dirty.txt", "x\n"); err != nil {
+				t.Fatal(err)
+			}
 			agent := a.conversation.agent.(*harnesstest.Agent)
 			before, state := a.conversation.snapshot(), a.coord.Snapshot()
 			cleared := 0
@@ -765,7 +768,7 @@ func TestRenewOpenFailureKeepsContext(t *testing.T) {
 	if !strings.Contains(output.String(), "The previous conversation is saved; use /resume to go back.") || strings.Contains(output.String(), "Conversation renewed") {
 		t.Fatal(output.String())
 	}
-	if !strings.Contains(a.conversation.history.Carried, "build the parser") || a.coord.Handoff != a.conversation.history.Carried {
+	if !strings.Contains(a.conversation.history.Carried, "build the parser") || a.coord.Handoff != a.conversation.history.Carried+"\nBefore continuing implementation, inspect the working tree and verify unfinished work." {
 		t.Fatalf("history=%+v handoff=%q", a.conversation.history, a.coord.Handoff)
 	}
 	r.fail = false
@@ -808,7 +811,7 @@ func TestRenewKeepsConflictWorktrees(t *testing.T) {
 	}
 }
 
-func TestRenewChainKeepsLatestExchangeAndOneGitStatus(t *testing.T) {
+func TestRenewChainKeepsLatestExchangeAndOneInspectionNotice(t *testing.T) {
 	store := tempStore(t, true)
 	if err := put(".", "dirty.txt", "x\n"); err != nil {
 		t.Fatal(err)
@@ -829,7 +832,10 @@ func TestRenewChainKeepsLatestExchangeAndOneGitStatus(t *testing.T) {
 	a.setUI(captureUI(&strings.Builder{}))
 
 	renew(t, a)
-	for _, want := range []string{"Recent delegations:", "Git status:", "dirty.txt"} {
+	if strings.Contains(a.coord.Handoff, "dirty.txt") {
+		t.Fatal(a.coord.Handoff)
+	}
+	for _, want := range []string{"Recent delegations:", "inspect the working tree"} {
 		if !strings.Contains(a.coord.Handoff, want) || strings.Contains(a.conversation.history.Carried, want) {
 			t.Fatalf("%q: handoff=%q", want, a.coord.Handoff)
 		}
@@ -843,7 +849,10 @@ func TestRenewChainKeepsLatestExchangeAndOneGitStatus(t *testing.T) {
 	}
 
 	got := r.inputs["thread-2"][0]
-	expectCarriedOnce(t, got, "LATEST QUESTION", "LATEST ANSWER", "second chat", "Git status:", "dirty.txt")
+	expectCarriedOnce(t, got, "LATEST QUESTION", "LATEST ANSWER", "second chat", "inspect the working tree")
+	if strings.Contains(got, "dirty.txt") {
+		t.Fatal(got)
+	}
 }
 
 func TestResumeAfterRenewDropsRenewedContext(t *testing.T) {

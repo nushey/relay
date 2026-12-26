@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -331,5 +332,18 @@ func TestBaseBranchSharedAcrossRepository(t *testing.T) {
 	}
 	if branch, err := s.BaseBranch(); err != nil || branch != "" {
 		t.Fatal("not cleared", branch, err)
+	}
+}
+
+func TestSessionWithoutAttemptsKeepsItsPauses(t *testing.T) {
+	var h History
+	if err := json.Unmarshal([]byte(`{"Paused":{"input":"x","job":"j"},"Principal":{"input":"go"},"Jobs":[{"id":"j","state":"paused","harness":"a"}]}`), &h); err != nil {
+		t.Fatal(err)
+	}
+	c := New(map[string][]string{"a": {"one"}})
+	c.Restore(&h)
+	state := c.Snapshot()
+	if state.Principal.Input != "go" || len(state.PausedJobs) != 1 || state.PausedJobs[0].Input != "x" || state.PausedJobs[0].Attempts != nil {
+		t.Fatalf("%+v", state)
 	}
 }

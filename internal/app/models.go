@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/session"
 )
 
@@ -47,11 +46,8 @@ func (a *app) modelCommand(ctx context.Context, args string) (bool, error) {
 		return true, nil
 	}
 	defer a.modes.hold()()
-	state := c.Snapshot()
-	h := a.conversation.snapshot()
-	h.Paused, h.PausedJobs, h.Principal = state.Paused, state.PausedJobs, state.Principal
-	gitStatus, _ := changes.Status(ctx)
-	handoff := session.Handoff(&h, gitStatus)
+	h := c.Current(a.conversation.snapshot())
+	handoff := session.Handoff(&h)
 	if err = a.openOrchestrator(ctx, name, model, "", effort, true); err != nil {
 		return true, err
 	}

@@ -11,24 +11,65 @@ const (
 	handoffLimit   = 24000
 	itemHead       = 2000
 	itemTail       = 4000
-	statusLimit    = 10
-	statusWidth    = 200
 	jobLimit       = 8
 	handoffHeader  = "Relay handoff from a previous thread:"
+	inspectNotice  = "Before continuing implementation, inspect the working tree and verify unfinished work."
 	carriedTitle   = "Context carried from an earlier chat:"
 	carriedOmitted = "[context from an earlier chat omitted]"
 	replyOmitted   = "  Orchestrator: [reply omitted]"
 	messagesGap    = "[messages omitted: %d]"
+	pendingMessage = "[pending request, sent separately]"
 	cutMarker      = "\n[… cut …]\n"
+	activityTitle  = "Interrupted activity, oldest first (finished does not imply success):"
+	activityGap    = "[earlier activity omitted: %d]"
 )
+
+type activityEntry struct {
+	header string
+	line   string
+	suffix string
+}
 
 type exchange struct {
 	message string
 	replies []string
 }
 
-func Handoff(h *History, gitStatus string) string {
-	var lines []string
+func Handoff(h *History) string {
+	var attempts []Attempt
+	if h.Principal != nil {
+		attempts = h.Principal.Attempts
+	}
+	return buildHandoff(h, inspectNotice, nil, attempts)
+}
+
+func CarryOver(h *History) string {
+	return buildHandoff(h, "", nil, nil)
+}
+
+func jobHandoff(h History, job Job, attempts []Attempt) string {
+	h.Paused, h.PausedJobs, h.Principal = nil, nil, nil
+	var notes []string
+	if evidence := unmergedEvidence(job); evidence != "" {
+		notes = append(notes, "Edits from an earlier isolated attempt at this task were not merged into your working directory; Relay kept a "+evidence+".")
+	}
+	return buildHandoff(&h, inspectNotice, notes, attempts)
+}
+
+func unmergedEvidence(j Job) string {
+	patch := j.PatchPath != "" && (j.State != StateCompleted || len(j.ConflictFiles) > 0)
+	switch {
+	case patch && j.WorktreePath != "":
+		return "saved patch and preserved worktree"
+	case patch:
+		return "saved patch"
+	case j.WorktreePath != "":
+		return "preserved worktree"
+	}
+	return ""
+}
+
+func buildHandoff(h *History, notice string, lines []string, attempts []Attempt) string {
 	if len(h.PausedJobs) > 1 {
 		lines = append(lines, fmt.Sprintf("Pending: %d subagents paused on quota are waiting for retry.", len(h.PausedJobs)))
 	} else if len(h.PausedJobs) == 1 || h.Paused != nil {
@@ -43,6 +84,9 @@ func Handoff(h *History, gitStatus string) string {
 		lines = append(lines, "Recent delegations:")
 		for _, j := range h.Jobs[start:] {
 			entry := fmt.Sprintf("- %s · %s/%s · %s", j.ID, j.Harness, j.Model, j.State)
+			if evidence := unmergedEvidence(j); evidence != "" {
+				entry += " · edits not merged, " + evidence
+			}
 			if j.Task != "" {
 				entry += " — " + snippet(j.Task, 120)
 			}
@@ -52,30 +96,23 @@ func Handoff(h *History, gitStatus string) string {
 			lines = append(lines, entry)
 		}
 	}
-	if status := strings.TrimRight(gitStatus, " \r\n"); status != "" {
-		files := strings.Split(status, "\n")
-		lines = append(lines, "Git status:")
-		for _, file := range files[:min(len(files), statusLimit)] {
-			if runes := []rune(file); len(runes) > statusWidth {
-				file = string(runes[:statusWidth-1]) + "…"
-			}
-			lines = append(lines, file)
-		}
-		if len(files) > statusLimit {
-			lines = append(lines, fmt.Sprintf("+%d more", len(files)-statusLimit))
-		}
-	}
 	list := exchanges(h.Entries)
 	if len(h.Goals) > 0 && !slices.ContainsFunc(list, func(e exchange) bool { return e.message == h.Goals[0] }) {
 		list = slices.Insert(list, 0, exchange{message: h.Goals[0]})
 	}
-	budget := handoffLimit - utf8.RuneCountInString(handoffHeader)
+	if p := h.Principal; p != nil && p.Job == "" && len(p.Batch) == 0 {
+		list = omitPending(list)
+	}
+	budget := handoffLimit - utf8.RuneCountInString(handoffHeader) - cost(notice)
 	for _, line := range lines {
 		budget -= cost(line)
 	}
-	lines = slices.Insert(lines, pending, conversationLines(h.Carried, list, budget)...)
+	lines = slices.Insert(lines, pending, conversationLines(h.Carried, list, activityEntries(attempts), budget)...)
 	if len(lines) == 0 {
 		return ""
+	}
+	if notice != "" {
+		lines = append(lines, notice)
 	}
 	return handoffHeader + "\n" + strings.Join(lines, "\n")
 }
@@ -97,26 +134,119 @@ func exchanges(entries []Entry) []exchange {
 	return list
 }
 
+func omitPending(list []exchange) []exchange {
+	if len(list) == 0 {
+		return list
+	}
+	latest := len(list) - 1
+	if strings.TrimSpace(strings.Join(list[latest].replies, "\n")) == "" {
+		return list[:latest]
+	}
+	list[latest].message = pendingMessage
+	return list
+}
+
 func carriedContext(handoff string, free int) string {
 	if handoff == "" {
 		return ""
 	}
 	text := strings.TrimPrefix(handoff, handoffHeader+"\n")
 	text = strings.TrimPrefix(text, carriedTitle+"\n")
-	room := max(itemHead+itemTail, free-cost(carriedTitle)-1)
+	room := free - cost(carriedTitle) - 1
 	if utf8.RuneCountInString(text) > room {
 		keep := room - utf8.RuneCountInString(cutMarker)
+		if keep <= 0 {
+			return carriedOmitted
+		}
 		text = headTail(text, keep/3, keep-keep/3)
 	}
 	return carriedTitle + "\n" + text
 }
 
-func conversationLines(carried string, list []exchange, budget int) []string {
-	if len(list) == 0 {
-		if carried == "" {
-			return nil
+func activityEntries(attempts []Attempt) []activityEntry {
+	var entries []activityEntry
+	for i, attempt := range attempts {
+		target := "unknown target"
+		if attempt.Harness != "" {
+			target = attempt.Harness + "/" + attempt.Model
 		}
-		return []string{carriedContext(carried, budget)}
+		header := fmt.Sprintf("Attempt %d · %s:", i+1, target)
+		if len(attempt.Activity) == 0 {
+			entries = append(entries, activityEntry{header: header, line: "- No tool activity recorded."})
+		}
+		for _, a := range attempt.Activity {
+			state := "Started "
+			if a.Done {
+				state = "Finished "
+			}
+			line := "- " + state + a.Action
+			if len(a.Paths) > 0 {
+				line += " " + strings.Join(a.Paths, ", ")
+			}
+			suffix := ""
+			if !a.Done {
+				suffix = " (outcome unknown)"
+			}
+			entries = append(entries, activityEntry{header, line, suffix})
+		}
+	}
+	return entries
+}
+
+func activityLines(entries []activityEntry, first int) []string {
+	if len(entries) == 0 {
+		return nil
+	}
+	lines := []string{activityTitle}
+	if first > 0 {
+		lines = append(lines, fmt.Sprintf(activityGap, first))
+	}
+	for i := first; i < len(entries); i++ {
+		if i == first || entries[i].header != entries[i-1].header {
+			lines = append(lines, entries[i].header)
+		}
+		lines = append(lines, entries[i].line+entries[i].suffix)
+	}
+	return lines
+}
+
+func fitActivity(entries []activityEntry, budget int) []string {
+	if all := activityLines(entries, 0); totalCost(all) <= budget {
+		return all
+	}
+	used := totalCost(activityLines(entries, len(entries)))
+	first := len(entries)
+	for first > 0 {
+		e := entries[first-1]
+		size := cost(e.line + e.suffix)
+		if first == len(entries) || entries[first].header != e.header {
+			size += cost(e.header)
+		}
+		if used+size > budget {
+			room := budget - used - cost(e.header) - cost("…"+e.suffix)
+			if first == len(entries) && room > 0 {
+				e.line = string([]rune(e.line)[:room]) + "…"
+				return activityLines(append(entries[:first-1:first-1], e), first-1)
+			}
+			break
+		}
+		used += size
+		first--
+	}
+	return activityLines(entries, first)
+}
+
+func conversationLines(carried string, list []exchange, activity []activityEntry, budget int) []string {
+	if len(list) == 0 {
+		reserved := 0
+		if carried != "" {
+			reserved = cost(carriedOmitted)
+		}
+		shown := fitActivity(activity, budget-reserved)
+		if carried == "" {
+			return shown
+		}
+		return append([]string{carriedContext(carried, budget-totalCost(shown))}, shown...)
 	}
 	const title = "Conversation:"
 	messages := make([]string, len(list))
@@ -129,15 +259,18 @@ func conversationLines(carried string, list []exchange, budget int) []string {
 		}
 		full += cost(messages[i]) + cost(replies[i])
 	}
-	carried = carriedContext(carried, budget-full)
-	full += cost(carried)
-	shownCarried, shownMessages, shownReplies := carried, messages, replies
+	carriedRoom := max(budget-full, cost(carriedTitle)+itemHead+itemTail+1)
+	wanted := carriedContext(carried, carriedRoom)
+	shownActivity := activityLines(activity, 0)
+	full += cost(wanted) + totalCost(shownActivity)
+	shownCarried, shownMessages, shownReplies := wanted, messages, replies
 	if full > budget {
 		shownMessages, shownReplies = make([]string, len(list)), make([]string, len(list))
 		if carried != "" {
 			shownCarried = carriedOmitted
 		}
-		used := cost(shownCarried) + cost(title) + cost(fmt.Sprintf(messagesGap, len(list)))
+		reserved := totalCost(activityLines(activity, len(activity)))
+		used := cost(shownCarried) + cost(title) + cost(fmt.Sprintf(messagesGap, len(list))) + reserved
 		admitMessage := func(i int) bool {
 			size := cost(messages[i])
 			if replies[i] != "" {
@@ -171,10 +304,14 @@ func conversationLines(carried string, list []exchange, budget int) []string {
 			admitMessage(latest)
 		}
 		admitReply(latest)
-		if size := cost(carried) - cost(shownCarried); used+size <= budget {
-			used += size
-			shownCarried = carried
+		if !slices.Contains(shownMessages, "") {
+			used -= cost(fmt.Sprintf(messagesGap, len(list)))
 		}
+		shownActivity = fitActivity(activity, budget-used+reserved)
+		used += totalCost(shownActivity) - reserved
+		fitted := carriedContext(carried, min(carriedRoom, budget-used+cost(shownCarried)))
+		used += cost(fitted) - cost(shownCarried)
+		shownCarried = fitted
 		for i := latest - 1; i > 0 && admitMessage(i); i-- {
 		}
 		for i := latest - 1; i >= 0 && admitReply(i); i-- {
@@ -202,7 +339,15 @@ func conversationLines(carried string, list []exchange, budget int) []string {
 	if omitted > 0 {
 		lines = append(lines, fmt.Sprintf(messagesGap, omitted))
 	}
-	return lines
+	return append(lines, shownActivity...)
+}
+
+func totalCost(lines []string) int {
+	total := 0
+	for _, line := range lines {
+		total += cost(line)
+	}
+	return total
 }
 
 func cost(line string) int {

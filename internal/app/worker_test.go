@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"github.com/nushey/relay/internal/harness/harnesstest"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -51,10 +53,13 @@ func TestRetryPausedSubagentWithPlainHandoff(t *testing.T) {
 	if len(tasks) != 2 || turns != 2 || a.coord.Paused != nil {
 		t.Fatal(tasks, turns)
 	}
-	for _, want := range []string{"Relay handoff", "go", "work.txt", "original task"} {
+	for _, want := range []string{"Relay handoff", "go", "inspect the working tree", "original task"} {
 		if !strings.Contains(tasks[1], want) {
 			t.Fatalf("retry missing %q:\n%s", want, tasks[1])
 		}
+	}
+	if strings.Contains(tasks[1], "work.txt") {
+		t.Fatal(tasks[1])
 	}
 	if len(a.conversation.history.Jobs) != 1 || a.conversation.history.Jobs[0].ID != id || a.conversation.history.Jobs[0].State != session.StateCompleted {
 		t.Fatal(a.conversation.history.Jobs)
@@ -265,5 +270,271 @@ func TestDeadWorkerWithdrawsItsQueuedPrompt(t *testing.T) {
 	}
 	if !slices.Equal(asked, []string{"a"}) {
 		t.Fatalf("asked = %q", asked)
+	}
+}
+
+func TestSwitchedHandoffFollowsRetriedJobs(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) {
+			var mu sync.Mutex
+			exhausted := map[string]bool{"a": true, "b": true}
+			work := func(_ context.Context, _ harness.Options, task string) (string, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if exhausted[taskName(task)] {
+					exhausted[taskName(task)] = false
+					return "", &harness.Error{Kind: harness.KindQuota}
+				}
+				return "done", nil
+			}
+			r := parallelApp(t, false, session.AccessRead, []string{"a", "b"}, work)
+			a := r.app
+			r.run(t, "review")
+			first, second := r.job(t, "a"), r.job(t, "b")
+			recorded := &recorder{inputs: map[string][]string{}}
+			a.principal = recorded.open
+			if _, err := a.command(t.Context(), "/model alt/x"); err != nil {
+				t.Fatal(err)
+			}
+			if restart {
+				saved, _, err := a.store.List()
+				if err != nil || len(saved) != 1 || saved[0].Handoff == "" {
+					t.Fatal(saved, err)
+				}
+				worker := a.subagent
+				a = fakeApp(t, a.store, saved[0], func(_ *app, input string) (string, error) {
+					recorded.inputs["thread-1"] = append(recorded.inputs["thread-1"], input)
+					return "reported", nil
+				}, nil)
+				a.subagent = worker
+			}
+			if err := a.chat(t.Context(), "/retry "+second.ID+" fake/n"); err != nil {
+				t.Fatal(err)
+			}
+			saved, _, err := a.store.List()
+			if err != nil || len(recorded.inputs["thread-1"]) != 0 {
+				t.Fatal(recorded.inputs, err)
+			}
+			for _, want := range []string{
+				"Pending: a subagent paused on quota",
+				first.ID + " · fake/m · paused",
+				second.ID + " · fake/n · completed",
+			} {
+				if !strings.Contains(saved[0].Handoff, want) {
+					t.Fatalf("handoff missing %q:\n%s", want, saved[0].Handoff)
+				}
+			}
+			if err := a.chat(t.Context(), "/retry alt/x"); err != nil {
+				t.Fatal(err)
+			}
+			inputs := recorded.inputs["thread-1"]
+			if len(inputs) != 1 || a.coord.Handoff != "" {
+				t.Fatal(inputs, a.coord.Handoff)
+			}
+			for _, want := range []string{
+				first.ID + " · alt/x · completed",
+				second.ID + " · fake/n · completed",
+				first.ID + " · alt/x · read · completed",
+				second.ID + " · fake/n · read · completed",
+			} {
+				if !strings.Contains(inputs[0], want) {
+					t.Fatalf("input missing %q:\n%s", want, inputs[0])
+				}
+			}
+			if strings.Contains(inputs[0], "Pending:") || strings.Contains(inputs[0], "· paused") {
+				t.Fatal(inputs[0])
+			}
+		})
+	}
+}
+
+func TestInterleavedAndRetriedWorkersKeepTheirOwnActivity(t *testing.T) {
+	meet := barrier(2)
+	var mu sync.Mutex
+	runs := map[string]int{}
+	var a *parallelRun
+	a = parallelApp(t, false, session.AccessRead, []string{"a", "b"}, func(_ context.Context, options harness.Options, task string) (string, error) {
+		name := taskName(task)
+		mu.Lock()
+		runs[name]++
+		run := runs[name]
+		mu.Unlock()
+		if run == 1 {
+			options.Host.Activity(harness.ActivityEvent{ID: "1", Action: harness.ActionEdit, Paths: []string{name}})
+			if err := meet(); err != nil {
+				return "", err
+			}
+			if name == "a" {
+				options.Host.Activity(harness.ActivityEvent{ID: "1", Action: harness.ActionEdit, Done: true})
+			}
+		}
+		if err := a.save(); err != nil {
+			return "", err
+		}
+		return "", harness.ErrQuota
+	})
+	a.run(t, "review")
+	a.run(t, "/retry alt/x")
+	paused := onlySaved(t, a.store).PausedJobs
+	if len(paused) != 2 {
+		t.Fatalf("%+v", paused)
+	}
+	for _, pause := range paused {
+		name := taskName(pause.Input)
+		want := []session.Attempt{
+			{Harness: "fake", Model: "m", Activity: []session.Activity{{Action: "edit", Done: name == "a", Paths: []string{name}}}},
+			{Harness: "alt", Model: "x"},
+		}
+		if !reflect.DeepEqual(pause.Attempts, want) {
+			t.Fatalf("%s: %+v", name, pause.Attempts)
+		}
+	}
+}
+
+func TestPausedIsolatedWriterSavesActivityUnmerged(t *testing.T) {
+	var retried []string
+	exhausted := true
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		name := taskName(task)
+		if name == "a" {
+			return "done", nil
+		}
+		if !exhausted {
+			retried = append(retried, task)
+			return "done", nil
+		}
+		exhausted = false
+		options.Host.Activity(harness.ActivityEvent{ID: "1", Action: harness.ActionEdit, Paths: []string{"b.partial"}})
+		return "", errors.Join(harness.ErrQuota, put(options.WorkDir, "b.partial", "half\n"))
+	}, []string{"a", "b"})
+	r.run(t, "write")
+	saved := onlySaved(t, r.store)
+	want := []session.Activity{{Action: "edit", Paths: []string{"b.partial"}}}
+	if len(saved.PausedJobs) != 1 || !reflect.DeepEqual(saved.PausedJobs[0].Attempts[0].Activity, want) {
+		t.Fatalf("%+v", saved.PausedJobs)
+	}
+	r.expectPatch(t, r.job(t, "b"), "b.partial")
+	if _, err := os.Stat("b.partial"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("paused edit merged", err)
+	}
+	b := r.job(t, "b")
+	r.run(t, "/retry "+b.ID+" alt/x")
+	if len(retried) != 1 {
+		t.Fatalf("retries = %q", retried)
+	}
+	if !strings.Contains(retried[0], "b.partial") {
+		t.Errorf("retry missing activity path of the unmerged edit:\n%s", retried[0])
+	}
+	if !strings.Contains(strings.ToLower(retried[0]), "patch") {
+		t.Errorf("retry does not mention the saved patch holding the unmerged edit:\n%s", retried[0])
+	}
+	r.expectPatch(t, b, "b.partial")
+}
+
+func TestRetriedWorkersReceiveOnlyTheirOwnActivity(t *testing.T) {
+	for _, bulk := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bulk=%t", bulk), func(t *testing.T) {
+			tasks := []string{"context for alpha\na", "context for beta\nb", "c"}
+			paths := map[string]string{"a": "evidence/alpha", "b": "evidence/beta", "c": "evidence/sibling"}
+			var mu sync.Mutex
+			inputs := map[string][]string{}
+			r := parallelApp(t, false, session.AccessRead, tasks, func(_ context.Context, options harness.Options, task string) (string, error) {
+				name := taskName(task)
+				mu.Lock()
+				inputs[name] = append(inputs[name], task)
+				run := len(inputs[name])
+				mu.Unlock()
+				if run < 3 {
+					toolCall(options.Host, harness.ActionEdit, fmt.Sprintf("%s_%d.go", paths[name], run), name != "b")
+					if name != "c" {
+						return "", harness.ErrQuota
+					}
+				}
+				return "done", nil
+			})
+			r.run(t, "review")
+			var retries []string
+			if bulk {
+				retries = []string{"/retry alt/x", "/retry alt/x"}
+			} else {
+				a, b := "/retry "+r.job(t, tasks[0]).ID+" alt/x", "/retry "+r.job(t, tasks[1]).ID+" alt/x"
+				retries = []string{a, a, b, b}
+			}
+			for _, retry := range retries {
+				r.run(t, retry)
+			}
+			if len(inputs["a"]) != 3 || len(inputs["b"]) != 3 || len(inputs["c"]) != 1 || len(r.returns) != 1 || len(r.coord.Snapshot().PausedJobs) != 0 {
+				t.Fatalf("inputs = %q returns = %q", inputs, r.returns)
+			}
+			for i, name := range []string{"a", "b"} {
+				for run := 1; run < 3; run++ {
+					input := inputs[name][run]
+					if !strings.HasSuffix(input, "\n\n"+tasks[i]) || strings.Contains(input, "secret-") {
+						t.Errorf("%s retry %d = %q", name, run, input)
+					}
+					for attempt := 1; attempt <= run; attempt++ {
+						if want := fmt.Sprintf("%s_%d.go", paths[name], attempt); !strings.Contains(input, want) {
+							t.Errorf("%s retry %d missing activity path %q:\n%s", name, run, want, input)
+						}
+					}
+					for other, path := range paths {
+						if other != name && strings.Contains(input, path) {
+							t.Errorf("%s retry %d discloses activity of %s:\n%s", name, run, other, input)
+						}
+					}
+				}
+			}
+			if strings.Contains(r.returns[0], "evidence/") {
+				t.Errorf("resolved activity in the batch report:\n%s", r.returns[0])
+			}
+		})
+	}
+}
+
+func TestWaitingHandoffNamesPatchesSavedByARetry(t *testing.T) {
+	for _, test := range []struct {
+		state   session.JobState
+		failure error
+	}{
+		{session.StatePaused, harness.ErrQuota},
+		{session.StateFailed, errors.New("CLI died")},
+	} {
+		t.Run(string(test.state), func(t *testing.T) {
+			var mu sync.Mutex
+			runs := map[string]int{}
+			r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+				name := taskName(task)
+				mu.Lock()
+				runs[name]++
+				run := runs[name]
+				mu.Unlock()
+				if run == 1 {
+					return "", harness.ErrQuota
+				}
+				return "", errors.Join(test.failure, put(options.WorkDir, name+".partial", "half\n"))
+			}, []string{"a", "b"})
+			r.run(t, "write")
+			recorded := &recorder{inputs: map[string][]string{}}
+			r.app.principal = recorded.open
+			if _, err := r.app.command(t.Context(), "/model alt/x"); err != nil {
+				t.Fatal(err)
+			}
+			r.run(t, "/retry alt/x")
+			handoff := onlySaved(t, r.store).Handoff
+			if test.state == session.StateFailed {
+				inputs := recorded.inputs["thread-1"]
+				if len(inputs) != 1 {
+					t.Fatalf("delivered inputs = %q", inputs)
+				}
+				handoff = inputs[0]
+			}
+			for _, name := range []string{"a", "b"} {
+				job := r.job(t, name)
+				r.expectPatch(t, job, name+".partial")
+				if want := job.ID + " · alt/x · " + string(test.state) + " · edits not merged, saved patch"; !strings.Contains(handoff, want) {
+					t.Errorf("handoff missing %q:\n%s", want, handoff)
+				}
+			}
+		})
 	}
 }

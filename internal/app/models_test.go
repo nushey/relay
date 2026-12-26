@@ -1,10 +1,15 @@
 package app
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
@@ -89,7 +94,7 @@ func TestModelSwitchDeliversHandoffOnce(t *testing.T) {
 				t.Fatal(handled, err)
 			}
 			handoff := a.coord.Handoff
-			if !strings.Contains(handoff, "build the parser") || !strings.Contains(handoff, "previous orchestrator turn paused on quota") {
+			if strings.Contains(handoff, "build the parser") || !strings.Contains(handoff, "previous orchestrator turn paused on quota") {
 				t.Fatal(handoff)
 			}
 			if err := a.chat(t.Context(), "/model "+target); err != nil {
@@ -100,7 +105,7 @@ func TestModelSwitchDeliversHandoffOnce(t *testing.T) {
 			}
 			got := r.inputs["thread-1"]
 			pending := instructions + "build the parser"
-			if len(*old) != 1 || len(got) != 2 || got[0] != handoff+"\n\n"+pending || strings.Contains(got[1], "Relay handoff") {
+			if len(*old) != 1 || len(got) != 2 || got[0] != handoff+"\n\n"+pending || strings.Count(got[0], "build the parser") != 1 || strings.Contains(got[1], "Relay handoff") {
 				t.Fatal(*old, got)
 			}
 			name, model, err := a.coord.Target(target)
@@ -109,6 +114,9 @@ func TestModelSwitchDeliversHandoffOnce(t *testing.T) {
 			}
 			if a.coord.Principal != nil || a.coord.Handoff != "" || a.conversation.history.Model != model || a.conversation.history.Observed != "observed-"+name || a.conversation.history.NativeID != "thread-1" {
 				t.Fatal(a.coord.Principal, a.conversation.history)
+			}
+			if count(a.conversation.history.Entries, "build the parser") != 1 {
+				t.Fatal(a.conversation.history.Entries)
 			}
 			for _, want := range []string{"Orchestrator · " + name + " · requested " + model + " · unverified model", "Orchestrator · " + name + " · observed observed-" + name} {
 				if !strings.Contains(output.String(), want) {
@@ -131,6 +139,47 @@ func TestModelOpenFailureKeepsPause(t *testing.T) {
 	}
 	if err := a.chat(t.Context(), "/retry"); err != nil || len(*old) != 2 || (*old)[1] != (*old)[0] {
 		t.Fatal(err, *old)
+	}
+	if strings.Count((*old)[1], "build the parser") != 1 || count(a.conversation.history.Entries, "build the parser") != 1 {
+		t.Fatal(*old, a.conversation.history.Entries)
+	}
+}
+
+func TestModelSwitchKeepsRequestBehindBatchReport(t *testing.T) {
+	const report = "Relay delegation batch finished:\n- j1 · fake/m · write · completed"
+	history := session.History{
+		Goals:     []string{"build the parser"},
+		Entries:   []session.Entry{{Role: session.RoleUser, Text: "build the parser"}, {Role: session.RoleOrchestrator, Text: "queued"}},
+		Principal: &session.Pause{Input: report, Job: "j1", Batch: []string{"j1"}, DelegationAllowed: true},
+	}
+	a := fakeApp(t, tempStore(t, false), history, nil, nil)
+	r := &recorder{inputs: map[string][]string{}}
+	a.principal = r.open
+	if handled, err := a.command(t.Context(), "/model alt/x"); err != nil || handled {
+		t.Fatal(handled, err)
+	}
+	if err := a.chat(t.Context(), "/model alt/x"); err != nil {
+		t.Fatal(err)
+	}
+	got := r.inputs["thread-1"]
+	if len(got) != 1 || !strings.Contains(got[0], "- User: build the parser\n  Orchestrator: queued") || !strings.HasSuffix(got[0], "\n\n"+report) || strings.Count(got[0], report) != 1 {
+		t.Fatal(got)
+	}
+}
+
+func TestModelSwitchUsesCurrentJobs(t *testing.T) {
+	history := session.History{
+		Goals: []string{"build the parser"},
+		Jobs:  []session.Job{{ID: "j1", Harness: "fake", Model: "m", State: session.StatePaused}},
+	}
+	a := fakeApp(t, tempStore(t, false), history, nil, nil)
+	a.coord.Amend(session.Job{ID: "j1", Harness: "alt", Model: "x", State: session.StateCompleted})
+	a.principal = (&recorder{inputs: map[string][]string{}}).open
+	if _, err := a.command(t.Context(), "/model alt/x"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(a.coord.Handoff, "- j1 · alt/x · completed") {
+		t.Fatal(a.coord.Handoff)
 	}
 }
 
@@ -168,5 +217,88 @@ func TestModelsAndNoArgModelCommands(t *testing.T) {
 	}
 	if strings.TrimSpace(output.String()) != "Orchestrator · fake" {
 		t.Fatalf("no-arg /model without model = %q", output.String())
+	}
+}
+
+func TestSwitchedOrchestratorThatStopsDropsTheResolvedNotice(t *testing.T) {
+	for name, failure := range map[string]error{"failed": errors.New("boom"), "cancelled": context.Canceled} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := pausedPrincipal(t, tempStore(t, false))
+			var inputs []string
+			var work tui.Work
+			a.setUI(tui.UI{Work: func(w tui.Work) { work = w }})
+			a.principal = func(context.Context, string, string, string) (harness.Agent, error) {
+				return &harnesstest.Agent{NativeID: "next", ModelName: "n", OnTurn: func(_ context.Context, input string) (string, error) {
+					inputs = append(inputs, input)
+					if len(inputs) > 1 {
+						return "ok", nil
+					}
+					if errors.Is(failure, context.Canceled) {
+						work.Cancel()
+					}
+					return "", failure
+				}}, nil
+			}
+			if handled, err := a.command(t.Context(), "/model fake/n"); handled || err != nil {
+				t.Fatal(handled, err)
+			}
+			if err := a.chat(t.Context(), "/model fake/n"); err != nil {
+				t.Fatal(err)
+			}
+			saved := onlySaved(t, a.store)
+			if saved.Principal != nil || !strings.Contains(saved.Handoff, "build the parser") || strings.Contains(saved.Handoff, "Pending:") {
+				t.Fatalf("%q %+v", saved.Handoff, saved.Principal)
+			}
+			if err := a.chat(t.Context(), "something else"); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(inputs[1], "build the parser") || strings.Contains(inputs[1], "Pending:") || onlySaved(t, a.store).Handoff != "" {
+				t.Fatalf("%q", inputs[1])
+			}
+		})
+	}
+}
+
+func TestModelSwitchDeliversEveryAttemptsActivityUntilRecovery(t *testing.T) {
+	calls := 0
+	var old []string
+	a := fakeApp(t, tempStore(t, false), session.History{}, func(a *app, input string) (string, error) {
+		old = append(old, input)
+		calls++
+		toolCall(orchestratorHost{a}, harness.ActionEdit, fmt.Sprintf("evidence/attempt_%d.go", calls), false)
+		return "", harness.ErrQuota
+	}, nil)
+	for _, input := range []string{"build the parser", "/retry"} {
+		if err := a.chat(t.Context(), input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(old) != 2 || old[1] != old[0] {
+		t.Fatalf("same-thread retry changed the input: %q", old)
+	}
+	r := &recorder{inputs: map[string][]string{}}
+	a.principal = r.open
+	if handled, err := a.command(t.Context(), "/model alt/x"); err != nil || handled {
+		t.Fatal(handled, err)
+	}
+	for _, input := range []string{"/model alt/x", "something unrelated"} {
+		if err := a.chat(t.Context(), input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := r.inputs["thread-1"]
+	if len(got) != 2 {
+		t.Fatalf("inputs = %q", got)
+	}
+	for _, want := range []string{"evidence/attempt_1.go", "evidence/attempt_2.go"} {
+		if !strings.Contains(got[0], want) {
+			t.Errorf("switched input missing activity path %q:\n%s", want, got[0])
+		}
+	}
+	if strings.Count(got[0], "build the parser") != 1 || strings.Contains(got[0], "secret-") {
+		t.Errorf("switched input = %q", got[0])
+	}
+	if strings.Contains(got[1], "evidence/") {
+		t.Errorf("resolved activity in an unrelated input:\n%s", got[1])
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -198,6 +200,39 @@ func TestContextUsageFromSessionUpdates(t *testing.T) {
 		}
 		if got := a.Context(); got != step.want {
 			t.Fatalf("context after %s = %+v, want %+v", step.params, got, step.want)
+		}
+	}
+}
+
+func TestActivityEvidenceFromToolCalls(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.ToSlash(filepath.Join(root, "a.go"))
+	for _, step := range []struct {
+		call   string
+		action harness.Action
+		paths  []string
+	}{
+		{`"title":"Edit ` + file + `"`, harness.ActionTool, nil},
+		{`"title":"Edit","kind":"edit","locations":[{"path":"` + file + `"}],"rawInput":{"Path":"b.go","Content":"private"}`, harness.ActionEdit, []string{"a.go", "b.go"}},
+		{`"title":"echo secret","kind":"execute","locations":[{"path":"a.go"}],"rawInput":{"CommandLine":"echo secret"}`, harness.ActionCommand, nil},
+		{`"title":"private query","kind":"search","rawInput":{"Query":"private query"}`, harness.ActionSearch, nil},
+		{`"title":"page","kind":"fetch","locations":[{"path":"https://example.com"}]`, harness.ActionWeb, nil},
+		{`"title":"odd","kind":"read","rawInput":"text","locations":[{"path":"a.go"}]`, harness.ActionRead, []string{"a.go"}},
+	} {
+		var got []harness.ActivityEvent
+		a := &agent{id: "s1", progress: harness.NewTracker(harness.Options{GrantRoot: root, WorkDir: root, Host: harnesstest.Host{OnActivity: func(e harness.ActivityEvent) { got = append(got, e) }}})}
+		for _, update := range []string{`"sessionUpdate":"tool_call",` + step.call, `"sessionUpdate":"tool_call_update","status":"failed"`} {
+			if err := a.update(json.RawMessage(`{"sessionId":"s1","update":{"toolCallId":"x",` + update + `}}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(got) != 2 || !got[1].Done {
+			t.Fatalf("events = %+v", got)
+		}
+		for _, activity := range got {
+			if activity.Action != step.action || !reflect.DeepEqual(activity.Paths, step.paths) {
+				t.Errorf("%s evidence = %q %q, want %q %q", step.call, activity.Action, activity.Paths, step.action, step.paths)
+			}
 		}
 	}
 }

@@ -47,8 +47,8 @@ func TestCodexAppServer(t *testing.T) {
 			t.Fatalf("progress = %q", progress)
 		}
 		wantAct := []harness.ActivityEvent{
-			{ID: "c1", Label: "Command: go vet [redacted]", Done: false},
-			{ID: "c1", Label: "Command: go vet [redacted]", Done: true},
+			{ID: "c1", Label: "Command: go vet [redacted]", Action: harness.ActionCommand, Done: false},
+			{ID: "c1", Label: "Command: go vet [redacted]", Action: harness.ActionCommand, Done: true},
 		}
 		if !reflect.DeepEqual(activities, wantAct) {
 			t.Fatalf("activities = %+v, want %+v", activities, wantAct)

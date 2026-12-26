@@ -15,10 +15,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nushey/relay/internal/app"
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/session"
+	"github.com/nushey/relay/internal/testkit"
+	"github.com/nushey/relay/internal/tui"
 )
 
 func TestMain(m *testing.M) {
@@ -135,6 +138,119 @@ func TestDelegationEffortAcrossProcesses(t *testing.T) {
 	}
 }
 
+const (
+	interruptedRequest = "build the parser"
+	interruptedPath    = "internal/parser/interrupted_7f3a9c.go"
+)
+
+func TestInterruptedTurnHandoffAcrossProcesses(t *testing.T) {
+	installSimulatedCLIs(t)
+	testkit.IsolateConfig(t)
+	t.Chdir(t.TempDir())
+	ctx := t.Context()
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies []string
+	run := func(args []string, inputs ...string) {
+		t.Helper()
+		ask := func(prompt tui.Prompt) string {
+			if prompt.Kind == tui.Select && len(prompt.Options) > 0 {
+				return prompt.Options[0].Value
+			}
+			if len(inputs) == 0 {
+				return "/exit"
+			}
+			input := inputs[0]
+			inputs = inputs[1:]
+			return input
+		}
+		ui := tui.UI{Emit: func(e tui.Entry) {
+			if e.Role == tui.RoleOrchestrator {
+				replies = append(replies, e.Text)
+			}
+		}}
+		if err := app.Run(ctx, args, ask, ui); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	run([]string{"codex/requested-model"}, interruptedRequest)
+	store, err := session.OpenStore(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions, _, err := store.List()
+	if err != nil || len(sessions) != 1 || sessions[0].Principal == nil {
+		t.Fatalf("sessions = %+v, err = %v, want one paused session", sessions, err)
+	}
+	pause := sessions[0].Principal
+	wantAttempts := []session.Attempt{{Harness: "codex", Model: "requested-model", Activity: []session.Activity{
+		{Action: "edit", Done: true, Paths: []string{interruptedPath}},
+		{Action: "command"},
+		{Action: "web"},
+	}}}
+	if !reflect.DeepEqual(pause.Attempts, wantAttempts) {
+		t.Fatalf("saved attempts = %+v, want %+v", pause.Attempts, wantAttempts)
+	}
+	if !strings.HasSuffix(pause.Input, "\n\n"+interruptedRequest) {
+		t.Fatalf("saved pending input = %q", pause.Input)
+	}
+	saved := readSavedSession(t, sessions[0].ID)
+
+	run([]string{"resume"}, "/model claude/detected-provider-model")
+	if len(replies) != 1 {
+		t.Fatalf("replies = %q, want the replacement's echo of its input", replies)
+	}
+	received := replies[0]
+
+	for _, line := range []string{
+		"- Finished edit " + interruptedPath + "\n",
+		"- Started command (outcome unknown)",
+		"- Started web (outcome unknown)",
+	} {
+		if !strings.Contains(received, line) {
+			t.Errorf("replacement input lacks %q:\n%s", line, received)
+		}
+	}
+	if count := strings.Count(received, interruptedRequest); count != 1 || !strings.HasSuffix(received, "\n\n"+pause.Input) {
+		t.Errorf("pending request appears %d times, want once at the end:\n%s", count, received)
+	}
+	encodedRoot, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	excluded := []string{"raw-command-argument", "raw-search-query", "Command: ", "Edit: ", "Web search: "}
+	for label, check := range map[string]struct{ text, root string }{
+		"saved session":     {saved, strings.Trim(string(encodedRoot), `"`)},
+		"replacement input": {received, root},
+	} {
+		for _, secret := range append(excluded, check.root) {
+			if strings.Contains(check.text, secret) {
+				t.Errorf("%s contains %q:\n%s", label, secret, check.text)
+			}
+		}
+	}
+}
+
+func readSavedSession(t *testing.T, id string) string {
+	t.Helper()
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches, err := filepath.Glob(filepath.Join(config, "relay", "projects", "*", id+".json"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("saved session files = %q, err = %v", matches, err)
+	}
+	data, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 func runClaude(ctx context.Context, job session.Job, task string) (string, string, error) {
 	options := harness.Options{Effort: job.Effort, Host: harnesstest.Host{OnApprove: func(harness.Permission) bool { return true }}}
 	agent, err := registry.Open(ctx, options, "claude", job.Model, "")
@@ -198,6 +314,7 @@ func simulateCodex() {
 			Method string          `json:"method"`
 			Params struct {
 				Model    string                     `json:"model"`
+				Approval string                     `json:"approvalPolicy"`
 				Config   map[string]json.RawMessage `json:"config"`
 				ThreadID string                     `json:"threadId"`
 				Input    []struct {
@@ -230,7 +347,13 @@ func simulateCodex() {
 				err := json.Unmarshal(raw, &effort)
 				check(err == nil && effort == "high", "unexpected Codex effort: %s", raw)
 			}
-			reply(map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model", "reasoningEffort": effort})
+			thread := map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model", "reasoningEffort": effort}
+			if request.Params.Approval != "" {
+				check(request.Params.Approval == "untrusted", "unexpected approval policy: %q", request.Params.Approval)
+				thread["approvalPolicy"], thread["approvalsReviewer"] = "untrusted", "user"
+				thread["sandbox"] = map[string]string{"type": "dangerFullAccess"}
+			}
+			reply(thread)
 		case "turn/start":
 			check(request.Params.ThreadID == "thread-1" && len(request.Params.Input) == 1, "unexpected turn: %+v", request.Params)
 			turns++
@@ -240,6 +363,21 @@ func simulateCodex() {
 				write(map[string]any{"method": method, "params": params})
 			}
 			reply(map[string]any{"turn": map[string]string{"id": turnID, "status": "inProgress"}})
+			if strings.HasSuffix(request.Params.Input[0].Text, interruptedRequest) {
+				dir, err := os.Getwd()
+				check(err == nil, "Codex working directory: %v", err)
+				for _, item := range []map[string]any{
+					{"id": "edit-1", "type": "fileChange", "changes": []map[string]string{{"path": filepath.Join(dir, interruptedPath)}}},
+					{"id": "command-1", "type": "commandExecution", "command": "printf raw-command-argument"},
+					{"id": "search-1", "type": "webSearch", "query": "raw-search-query"},
+				} {
+					notify("item/started", map[string]any{"item": item})
+				}
+				notify("item/completed", map[string]any{"item": map[string]any{"id": "edit-1", "type": "fileChange"}})
+				notify("turn/completed", map[string]any{"turn": map[string]any{"id": turnID, "status": "failed",
+					"error": map[string]string{"message": "limit reached", "codexErrorInfo": "usageLimitExceeded"}}})
+				continue
+			}
 			notify("model/rerouted", map[string]any{"toModel": "reported-model"})
 			notify("item/completed", map[string]any{"item": map[string]string{"type": "agentMessage", "text": "answer to " + request.Params.Input[0].Text}})
 			notify("turn/completed", map[string]any{"turn": map[string]string{"id": turnID, "status": "completed"}})
@@ -267,6 +405,10 @@ func simulateClaude() {
 	if request.Type == "control_request" {
 		check(slices.Contains(args, "--no-session-persistence"), "unexpected discovery arguments: %q", args)
 		fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[{"value":"detected-alias","resolvedModel":"detected-provider-model","supportsEffort":true,"supportedEffortLevels":["low","high","max"]},{"value":"detected-provider-model"}]}}}`)
+	} else if strings.Contains(request.Message.Content, interruptedRequest) {
+		result, err := json.Marshal(request.Message.Content)
+		check(err == nil, "encode Claude result: %v", err)
+		fmt.Printf(`{"type":"result","subtype":"success","result":%s}`+"\n", result)
 	} else {
 		check(request.Type == "user" && strings.Contains(request.Message.Content, "Change the file"), "unexpected Claude request: %+v", request)
 		check(slices.Contains(args, "--model=detected-provider-model") && !slices.Contains(args, "--mcp-config"), "unexpected worker arguments: %q", args)

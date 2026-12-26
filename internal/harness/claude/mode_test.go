@@ -110,8 +110,8 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 			t.Fatalf("turn = %q, %v", res.text, res.err)
 		}
 		wantAct := []harness.ActivityEvent{
-			{ID: "m1", Label: "Bash: echo [redacted]", Done: false},
-			{ID: "m1", Label: "Bash: echo [redacted]", Done: true},
+			{ID: "m1", Label: "Bash: echo [redacted]", Action: harness.ActionCommand, Done: false},
+			{ID: "m1", Label: "Bash: echo [redacted]", Action: harness.ActionCommand, Done: true},
 		}
 		if !reflect.DeepEqual(activities, wantAct) {
 			t.Fatalf("activities = %+v, want %+v", activities, wantAct)
@@ -197,8 +197,8 @@ func TestClaudeLiveModeSwitching(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []harness.ActivityEvent{
-			{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: false},
-			{ID: "t1", Label: "Bash: go test ./... [redacted]", Done: true},
+			{ID: "t1", Label: "Bash: go test ./... [redacted]", Action: harness.ActionCommand, Done: false},
+			{ID: "t1", Label: "Bash: go test ./... [redacted]", Action: harness.ActionCommand, Done: true},
 		}
 		if !reflect.DeepEqual(activities, want) {
 			t.Fatalf("yolo activities = %+v, want %+v", activities, want)

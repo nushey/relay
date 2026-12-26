@@ -13,7 +13,7 @@ Relay is a terminal chat for **Codex**, **Claude Code**, and **Antigravity**. Sw
 ## How it works
 
 - **Native local CLIs:** Relay talks directly to your installed `codex`, `claude`, and `agy` CLIs using your local subscriptions—no API keys or copied config.
-- **One conversation across models:** Switch the active model anytime with `F2` or `/model`. When you switch providers or retry a paused task on another model, Relay sends your messages, model replies, recent delegations, and Git status to the new provider, up to a size limit—keep secrets out of chat.
+- **One conversation across models:** Switch the active model anytime with `F2` or `/model`. When you switch providers or retry a paused task on another model, Relay sends your messages, model replies, and recent delegations to the new provider, up to a size limit, and asks it to inspect the working tree—keep secrets out of chat. After a quota pause, it also sends a [limited record of the interrupted activity](#resuming-after-a-quota-pause).
 - **Single and parallel delegation:** Ask the active model to delegate one or more tasks. Read-only tasks run directly in your project directory. Parallel editing tasks each run in a temporary Git worktree starting from your current files (including uncommitted changes) and merge back as unstaged changes. Conflicting worktrees are kept so you can inspect them (`F3`) and clean them up with `/clean`.
 - **Local storage:** Conversations, base branch settings, patches, and temporary worktrees are stored outside your project in `%APPDATA%\relay` (Windows) or `$XDG_CONFIG_HOME/relay` / `~/.config/relay` (Linux).
 
@@ -109,6 +109,33 @@ The header shows how full the active conversation is and the quota left for the 
 - **Quota:** Relay checks quota in the background at startup and after turns, at most every 5 minutes per CLI. When a window has 10% or less left, it suggests `/model`. Some windows apply to a single model, so check the window name.
 
 Relay only warns; it never switches or renews on its own. A failed check is silent; `/usage` shows the error.
+
+### Resuming after a quota pause
+
+When a quota limit pauses a turn or a delegated task, you decide when and where to continue. Reopening the saved conversation keeps the pause.
+
+| What is paused | Command | What the next agent receives |
+| --- | --- | --- |
+| Active model's turn | `/retry` | The pending request again, on the same thread. A handoff still waiting for delivery goes with it. |
+| Active model's turn | `/model CLI/model` | A handoff with the recorded activity, then the pending request on a new thread. |
+| Delegated tasks | `/retry CLI/model` | Each paused worker gets its original task and context, plus only its own recorded activity. |
+| One delegated task | `/retry job-id CLI/model` | The same, for that task only. |
+
+Completed delegations do not run again.
+
+The handoff contains the pending request once, without removing anything from your saved chat. Earlier identical requests and partial replies stay. Task states and pause notices are updated before delivery. The handoff is limited to 24,000 characters; the pending request is added separately. Pause notices, task summaries, your first request and the latest exchange are kept first. The newest activity that fits comes before older chat, is listed oldest to newest, and omissions are marked.
+
+**What is saved and shared.** Relay saves the pause with the conversation on your machine, including the CLI and model of each attempt. The next agent, possibly from another provider, receives your messages, model replies, task summaries and results, and the pending request. For each recorded action it also receives the kind of action (such as read, edit or command), whether it started or finished, and project-relative file paths when the CLI reports them as separate fields. Commands, URLs, search queries and tool titles are left out of the activity record. They can still reach the next agent if they appear in messages, replies, tasks or results.
+
+Relay keeps the activity of every attempt until the request or task is no longer paused, then removes that record and keeps the chat. The saved record can be larger than what is sent.
+
+**Read the record with care.**
+
+- **Finished** means the tool call ended. It does not show that it succeeded, that a test passed or that an edit was applied.
+- **Started** without a finish means the outcome is unknown.
+- No recorded actions or paths does not prove that nothing changed.
+
+Recovery covers quota pauses, not general crashes. It does not restore files. A paused parallel editing task has not merged its edits; a retry can run in a different directory, so check any saved patch or preserved worktree (`F3`).
 
 ### Shortcuts
 

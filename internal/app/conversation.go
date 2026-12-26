@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"slices"
@@ -75,6 +76,12 @@ func (c *conversation) target() string {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	return formatTarget(c.history.Harness, c.history.Model, c.history.Observed)
+}
+
+func (c *conversation) attempt(actions []session.Activity) session.Attempt {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return session.Attempt{Harness: c.history.Harness, Model: cmp.Or(c.history.Model, c.history.Observed), Activity: actions}
 }
 
 func (c *conversation) setTarget(name, model string) {

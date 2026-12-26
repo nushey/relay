@@ -1,9 +1,11 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -35,7 +37,7 @@ func (workerHooks) Integrate(context.Context, BatchPlan, []Job) (BatchOutcome, e
 	return BatchOutcome{}, nil
 }
 
-func (c *Coordinator) execute(ctx context.Context, hooks BatchHooks, limit int, ids []string, handoff string, show func(Job)) {
+func (c *Coordinator) execute(ctx context.Context, hooks BatchHooks, limit int, ids []string, retry *retryContext, show func(Job)) {
 	plan, err := hooks.Prepare(ctx, c.batch(ids))
 	if ctx.Err() == nil && err != nil {
 		for _, id := range ids {
@@ -56,8 +58,10 @@ func (c *Coordinator) execute(ctx context.Context, hooks BatchHooks, limit int, 
 			active++
 			show(job)
 			task := job.Task
-			if handoff != "" {
-				task = handoff + "\n\n" + task
+			if retry != nil {
+				if handoff := jobHandoff(c.Current(retry.history), job, retry.attempts[job.ID]); handoff != "" {
+					task = handoff + "\n\n" + task
+				}
 			}
 			go func() {
 				result, observed, err := hooks.Run(ctx, plan, job, task)
@@ -76,7 +80,14 @@ func (c *Coordinator) execute(ctx context.Context, hooks BatchHooks, limit int, 
 				job.State = StateCancelled
 			case errors.Is(o.err, ErrQuota):
 				job.State, job.Error = StatePaused, o.err.Error()
-				c.PausedJobs = append(c.PausedJobs, Pause{Input: job.Task, Job: job.ID})
+				attempt := interrupted(o.err)
+				attempt.Harness, attempt.Model = job.Harness, cmp.Or(job.Model, job.Observed)
+				var earlier []Attempt
+				if retry != nil {
+					earlier = retry.attempts[job.ID]
+				}
+				attempts := append(slices.Clip(earlier), attempt)
+				c.PausedJobs = append(c.PausedJobs, Pause{Input: job.Task, Job: job.ID, Attempts: attempts})
 				c.syncPaused()
 			case o.err != nil:
 				job.State, job.Error = StateFailed, o.err.Error()

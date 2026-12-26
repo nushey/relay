@@ -38,7 +38,7 @@ func TestMissingHost(t *testing.T) {
 	}
 	Options{}.Notify("notice")
 	var progress Tracker
-	progress.Start("t1", "go test")
+	progress.Start("t1", "go test", ActionTool)
 	progress.Finish("t1")
 }
 

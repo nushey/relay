@@ -1,5 +1,10 @@
 package session
 
+import (
+	"errors"
+	"slices"
+)
+
 type Access string
 
 const (
@@ -52,9 +57,69 @@ type Job struct {
 	PatchPath     string   `json:"patch_path,omitempty"`
 }
 
+type Activity struct {
+	Action string   `json:"action"`
+	Done   bool     `json:"done,omitempty"`
+	Paths  []string `json:"paths,omitempty"`
+}
+
+type Attempt struct {
+	Harness  string     `json:"harness,omitempty"`
+	Model    string     `json:"model,omitempty"`
+	Activity []Activity `json:"activity,omitempty"`
+}
+
+// AttemptError carries what an interrupted Turn or Worker call observed, so the coordinator stores it
+// with the pause it records. For workers the coordinator fills in the target from the job.
+type AttemptError struct {
+	Attempt Attempt
+	Err     error
+}
+
+func (e *AttemptError) Error() string { return e.Err.Error() }
+
+func (e *AttemptError) Unwrap() error { return e.Err }
+
+func interrupted(err error) Attempt {
+	var carried *AttemptError
+	if errors.As(err, &carried) {
+		return carried.Attempt
+	}
+	return Attempt{}
+}
+
 type Pause struct {
-	Input             string   `json:"input"`
-	Job               string   `json:"job,omitempty"`
-	Batch             []string `json:"batch,omitempty"`
-	DelegationAllowed bool     `json:"delegation_allowed,omitempty"`
+	Input             string    `json:"input"`
+	Job               string    `json:"job,omitempty"`
+	Batch             []string  `json:"batch,omitempty"`
+	DelegationAllowed bool      `json:"delegation_allowed,omitempty"`
+	Attempts          []Attempt `json:"attempts,omitempty"`
+}
+
+func (p Pause) clone() Pause {
+	p.Batch = slices.Clone(p.Batch)
+	p.Attempts = slices.Clone(p.Attempts)
+	for i := range p.Attempts {
+		p.Attempts[i].Activity = slices.Clone(p.Attempts[i].Activity)
+		for j := range p.Attempts[i].Activity {
+			p.Attempts[i].Activity[j].Paths = slices.Clone(p.Attempts[i].Activity[j].Paths)
+		}
+	}
+	return p
+}
+
+func clonePause(p *Pause) *Pause {
+	if p == nil {
+		return nil
+	}
+	copied := p.clone()
+	return &copied
+}
+
+func clonePauses(list []Pause) []Pause {
+	list = slices.Clone(list)
+	for i := range list {
+		list[i] = list[i].clone()
+	}
+	return list
 }

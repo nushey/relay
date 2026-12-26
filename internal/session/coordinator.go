@@ -80,15 +80,7 @@ func (c *Coordinator) IsPaused() bool {
 func (c *Coordinator) Snapshot() Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	clone := func(p *Pause) *Pause {
-		if p == nil {
-			return nil
-		}
-		copied := *p
-		copied.Batch = slices.Clone(p.Batch)
-		return &copied
-	}
-	return Snapshot{clone(c.Paused), slices.Clone(c.PausedJobs), clone(c.Principal), c.Handoff, slices.Clone(c.Batch), maps.Clone(c.jobs)}
+	return Snapshot{clonePause(c.Paused), clonePauses(c.PausedJobs), clonePause(c.Principal), c.Handoff, slices.Clone(c.Batch), maps.Clone(c.jobs)}
 }
 
 func (c *Coordinator) Amend(job Job) {
@@ -102,10 +94,10 @@ func (c *Coordinator) Amend(job Job) {
 func (c *Coordinator) Restore(h *History) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.Principal, c.Handoff = h.Principal, h.Handoff
-	c.PausedJobs, c.Batch = slices.Clone(h.PausedJobs), slices.Clone(h.Batch)
+	c.Principal, c.Handoff = clonePause(h.Principal), h.Handoff
+	c.PausedJobs, c.Batch = clonePauses(h.PausedJobs), slices.Clone(h.Batch)
 	if len(c.PausedJobs) == 0 && h.Paused != nil {
-		c.PausedJobs = []Pause{*h.Paused}
+		c.PausedJobs = []Pause{h.Paused.clone()}
 	}
 	if len(c.Batch) == 0 {
 		for _, pause := range c.PausedJobs {

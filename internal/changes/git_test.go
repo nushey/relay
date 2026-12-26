@@ -12,26 +12,6 @@ import (
 	"github.com/nushey/relay/internal/testkit"
 )
 
-func TestStatusReportsWorkingTreeChanges(t *testing.T) {
-	t.Chdir(testkit.InitRepo(t))
-	writePath(t, "shared.txt", "initial\n")
-	writePath(t, "deleted.txt", "before deletion\n")
-	testkit.Git(t, "add", ".")
-	testkit.Git(t, "commit", "-m", "baseline commit")
-
-	writePath(t, "shared.txt", "working tree change\n")
-	writePath(t, "new file.txt", "untracked content\n")
-	if err := os.Remove("deleted.txt"); err != nil {
-		t.Fatal(err)
-	}
-
-	status, err := Status(t.Context())
-	if err != nil || !strings.Contains(status, "shared.txt") || !strings.Contains(status, "new file.txt") || !strings.Contains(status, "deleted.txt") {
-		t.Fatalf("Status() = %q, %v", status, err)
-	}
-
-}
-
 func TestHeadBeforeFirstCommit(t *testing.T) {
 	t.Chdir(testkit.InitRepo(t))
 	if head, err := Head(t.Context()); err != nil || head != "" {
@@ -79,9 +59,6 @@ func TestOutsideRepository(t *testing.T) {
 	}
 	if _, err := Head(t.Context()); !errors.Is(err, ErrOutsideRepository) {
 		t.Fatalf("Head err = %v", err)
-	}
-	if _, err := Status(t.Context()); !errors.Is(err, ErrOutsideRepository) {
-		t.Fatalf("Status err = %v", err)
 	}
 }
 

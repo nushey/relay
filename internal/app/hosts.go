@@ -40,6 +40,7 @@ type jobHost struct {
 	a                           *app
 	jobID, title, root, workDir string
 	readOnly                    bool
+	log                         *attemptLog
 }
 
 func (h jobHost) Approve(p harness.Permission) bool {
@@ -57,7 +58,10 @@ func (h jobHost) Notify(message string) { h.a.system(message) }
 
 func (h jobHost) Progress(tool string) { h.a.activity.progress(h.jobID, tool) }
 
-func (h jobHost) Activity(ev harness.ActivityEvent) { h.a.activity.report(h.jobID, ev) }
+func (h jobHost) Activity(ev harness.ActivityEvent) {
+	h.log.add(ev)
+	h.a.activity.report(h.jobID, ev)
+}
 
 func resolvePaths(dir string, p harness.Permission) harness.Permission {
 	p.Paths = slices.Clone(p.Paths)

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
@@ -68,13 +67,12 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 		h.Paused, h.PausedJobs, h.Principal = nil, nil, nil
 		chat := h
 		chat.Jobs = nil
-		carried = session.Handoff(&chat, "")
-		if carried == session.Handoff(&session.History{Carried: h.Carried}, "") {
+		carried = session.CarryOver(&chat)
+		if carried == session.CarryOver(&session.History{Carried: h.Carried}) {
 			a.system("Nothing to renew yet.")
 			return nil
 		}
-		gitStatus, _ := changes.Status(ctx)
-		handoff = session.Handoff(&h, gitStatus)
+		handoff = session.Handoff(&h)
 	}
 	a.setLoading("Starting session…")
 	cleared := false

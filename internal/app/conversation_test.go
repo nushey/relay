@@ -141,7 +141,7 @@ func TestSaveBetweenQuotaPauseAndItsRecordCanBeRetriedAfterRestart(t *testing.T)
 	run := &turnRun{app: a, ctx: t.Context(), turnCtx: t.Context()}
 	var saved session.History
 	_, err := a.coord.Chat(t.Context(), "go", run.orchestrate, func(context.Context, session.Job, string) (string, string, error) {
-		return "", "", session.ErrQuota
+		return "", "", &session.AttemptError{Attempt: session.Attempt{Activity: []session.Activity{{Action: "read"}}}, Err: session.ErrQuota}
 	}, func(j session.Job) {
 		if j.State == session.StatePaused {
 			if err := a.save(); err != nil {
@@ -151,7 +151,7 @@ func TestSaveBetweenQuotaPauseAndItsRecordCanBeRetriedAfterRestart(t *testing.T)
 		}
 		run.show(j)
 	})
-	if !errors.Is(err, session.ErrQuota) || len(saved.PausedJobs) != 1 {
+	if !errors.Is(err, session.ErrQuota) || len(saved.PausedJobs) != 1 || len(saved.PausedJobs[0].Attempts) != 1 || len(saved.PausedJobs[0].Attempts[0].Activity) != 1 {
 		t.Fatalf("err = %v, saved = %+v", err, saved)
 	}
 
@@ -176,7 +176,7 @@ func TestSaveBetweenRetryAndItsFirstRecordIsInterruptedAfterRestart(t *testing.T
 	run := &turnRun{app: a, ctx: t.Context(), turnCtx: t.Context()}
 	var saved session.History
 	a.coord.Hooks = nil
-	_, err := a.coord.RetryJob(t.Context(), "", "fake/n", "", run.orchestrate, func(context.Context, session.Job, string) (string, string, error) {
+	_, err := a.coord.RetryJob(t.Context(), "", "fake/n", session.History{}, run.orchestrate, func(context.Context, session.Job, string) (string, string, error) {
 		return "", "", session.ErrQuota
 	}, func(j session.Job) {
 		if j.State == session.StateRunning {
