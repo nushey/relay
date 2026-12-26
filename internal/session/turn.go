@@ -72,6 +72,10 @@ func (c *Coordinator) RetryJob(ctx context.Context, id, target, handoff string, 
 			job := c.jobs[id]
 			job.Harness, job.Model, job.Native, job.Observed, job.Denied = name, model, "", "", nil
 			job.ConflictFiles = nil
+			if c.ValidateEffort(name, model, job.Effort) != nil {
+				c.warnings = append(c.warnings, fmt.Sprintf("Warning: effort %q is not supported by %s/%s; delegation %s uses the default effort.", job.Effort, name, model, job.ID))
+				job.Effort = ""
+			}
 			job.State = StateQueued
 			c.jobs[id] = job
 		}

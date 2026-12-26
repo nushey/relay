@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/nushey/relay/internal/harness"
 )
@@ -32,7 +33,15 @@ func (a *agent) setup(ctx context.Context, model, resume string) error {
 	if err := a.setMode(ctx, state); err != nil {
 		return err
 	}
-	return a.selectModel(ctx, state, model)
+	state, err = a.selectModel(ctx, state, model)
+	if err != nil {
+		return err
+	}
+	a.adoptEffort(state.thoughtLevelOptions())
+	if a.options.Effort == "" {
+		return nil
+	}
+	return a.applyEffort(ctx, a.options.Effort)
 }
 
 func (a *agent) initialize(ctx context.Context) (acpCapabilities, error) {
@@ -127,15 +136,15 @@ func (a *agent) adoptSession(state acpModelState, resume string) error {
 	return nil
 }
 
-func (a *agent) selectModel(ctx context.Context, state acpModelState, model string) error {
+func (a *agent) selectModel(ctx context.Context, state acpModelState, model string) (acpModelState, error) {
 	config, current, ids := state.modelOptions()
-	a.models = ids
+	a.models, a.modelConfig = ids, config
 	a.model.Store(current)
 	if model == "" || model == current {
-		return nil
+		return state, nil
 	}
 	if len(ids) > 0 && !slices.Contains(ids, model) {
-		return fmt.Errorf("Antigravity model %q is unavailable", model)
+		return state, fmt.Errorf("Antigravity model %q is unavailable", model)
 	}
 	method := "session/set_model"
 	params := map[string]any{"sessionId": a.ID(), "modelId": model}
@@ -146,16 +155,76 @@ func (a *agent) selectModel(ctx context.Context, state acpModelState, model stri
 	a.model.Store("")
 	state = acpModelState{}
 	if err := a.call(ctx, method, params, &state); err != nil {
-		return err
+		return state, err
 	}
 	_, observed, _ := state.modelOptions()
 	if observed != "" {
 		a.model.Store(observed)
 	}
 	if a.Model() != "" && a.Model() != model {
-		return fmt.Errorf("Antigravity selected %q for requested model %q", a.Model(), model)
+		return state, fmt.Errorf("Antigravity selected %q for requested model %q", a.Model(), model)
 	}
+	return state, nil
+}
+
+func (a *agent) adoptEffort(config, current string, levels []string) {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	a.thoughtConfig, a.effort, a.efforts = config, current, levels
+}
+
+func (a *agent) applyEffort(ctx context.Context, effort string) error {
+	a.stateMu.RLock()
+	sessionID, config, offered := a.id, a.thoughtConfig, a.efforts
+	a.stateMu.RUnlock()
+	if config == "" || !slices.Contains(offered, effort) {
+		return effortRejected(effort, "available: "+strings.Join(offered, ", "), nil)
+	}
+	var state acpModelState
+	if err := a.call(ctx, "session/set_config_option", map[string]string{"sessionId": sessionID, "configId": config, "value": effort}, &state); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return effortRejected(effort, err.Error(), err)
+	}
+	observedConfig, observed, levels := state.thoughtLevelOptions()
+	if observed != effort {
+		return effortRejected(effort, fmt.Sprintf("observed %q", observed), nil)
+	}
+	a.adoptEffort(observedConfig, observed, levels)
 	return nil
+}
+
+func effortRejected(effort, detail string, cause error) error {
+	return harness.NewError("agy", harness.KindEffortRejected, fmt.Sprintf("Antigravity did not apply the %s effort: %s", effort, detail), cause)
+}
+
+func (a *agent) SetEffort(ctx context.Context, effort string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if effort == "" || a.ID() == "" {
+		return harness.ErrLiveEffortUnsupported
+	}
+	wait, done := a.Grace(ctx, a.grace)
+	defer done()
+	err := a.applyEffort(wait, effort)
+	if err != nil && ctx.Err() != nil && !a.Alive() {
+		return ctx.Err()
+	}
+	return err
+}
+
+func (a *agent) Effort() string {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.effort
+}
+
+func (a *agent) effortSpec() harness.EffortSpec {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return harness.EffortSpec{Levels: slices.Clone(a.efforts), Default: a.effort}
 }
 
 func mcpEnvList(o harness.Options) []map[string]string {

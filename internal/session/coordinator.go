@@ -26,6 +26,7 @@ type Coordinator struct {
 	Hooks              BatchHooks
 	WorktreesSupported bool
 	models             map[string][]string
+	efforts            map[string]map[string]EffortSpec
 	mu                 sync.Mutex
 	jobs               map[string]Job
 	busy               bool

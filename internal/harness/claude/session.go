@@ -30,6 +30,8 @@ type agent struct {
 	observed string
 	usage    harness.ContextUsage
 	mode     harness.Mode
+	effort   string
+	previous string
 	active   *activeTurn
 }
 
@@ -59,7 +61,7 @@ func open(ctx context.Context, command launcher, options harness.Options, model,
 		return nil, err
 	}
 	lifetime, cancel := context.WithCancel(ctx)
-	return &agent{lifetime: lifetime, cancel: cancel, command: command, options: options, server: server, config: config, model: model, id: id, started: resume != "", mode: options.Mode}, nil
+	return &agent{lifetime: lifetime, cancel: cancel, command: command, options: options, server: server, config: config, model: model, id: id, started: resume != "", mode: options.Mode, effort: options.Effort}, nil
 }
 
 func newSessionID() string {
@@ -148,6 +150,21 @@ func (c *agent) Close() {
 }
 
 func (c *agent) Alive() bool { return c.lifetime.Err() == nil }
+
+func (c *agent) SetEffort(_ context.Context, effort string) error {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if effort != c.effort {
+		c.previous, c.effort = c.effort, effort
+	}
+	return nil
+}
+
+func (c *agent) Effort() string {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.effort
+}
 
 func (c *agent) Model() string {
 	c.stateMu.RLock()

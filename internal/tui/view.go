@@ -130,22 +130,26 @@ func (m *model) renderHeader(width int) string {
 	} else if m.status.Branch != "" {
 		repoLabel = m.status.Branch
 	}
+	target := m.status.Target
+	if target != "" && m.status.Effort != "" {
+		target += " (" + m.status.Effort + ")"
+	}
 	figures, figuresWidth := "", 0
-	if m.status.Target != "" {
-		figures, figuresWidth = m.figures(avail - 4 - cells(m.status.Target))
+	if target != "" {
+		figures, figuresWidth = m.figures(avail - 4 - cells(target))
 	}
 	room := avail - figuresWidth
 	switch {
-	case m.status.Target != "" && repoLabel != "" && room >= cells(m.status.Target)+cells(repoLabel)+7:
-		meta = "   " + stylePrimary.Render(m.status.Target) + styleDim.Render(" · "+repoLabel)
-		metaWidth = 3 + cells(m.status.Target) + 3 + cells(repoLabel)
-	case m.status.Target != "" && m.status.Repo != "" && room >= cells(m.status.Target)+cells(m.status.Repo)+7:
-		meta = "   " + stylePrimary.Render(m.status.Target) + styleDim.Render(" · "+m.status.Repo)
-		metaWidth = 3 + cells(m.status.Target) + 3 + cells(m.status.Repo)
-	case m.status.Target != "" && avail >= 6:
-		target := clip(m.status.Target, avail-4)
-		meta = "   " + stylePrimary.Render(target)
-		metaWidth = 3 + cells(target)
+	case target != "" && repoLabel != "" && room >= cells(target)+cells(repoLabel)+7:
+		meta = "   " + stylePrimary.Render(target) + styleDim.Render(" · "+repoLabel)
+		metaWidth = 3 + cells(target) + 3 + cells(repoLabel)
+	case target != "" && m.status.Repo != "" && room >= cells(target)+cells(m.status.Repo)+7:
+		meta = "   " + stylePrimary.Render(target) + styleDim.Render(" · "+m.status.Repo)
+		metaWidth = 3 + cells(target) + 3 + cells(m.status.Repo)
+	case target != "" && avail >= 6:
+		clipped := clip(target, avail-4)
+		meta = "   " + stylePrimary.Render(clipped)
+		metaWidth = 3 + cells(clipped)
 	case repoLabel != "" && avail >= 6:
 		repo := clip(repoLabel, avail-4)
 		meta = "   " + styleDim.Render(repo)

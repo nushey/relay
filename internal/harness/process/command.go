@@ -17,6 +17,7 @@ type Spec struct {
 	Args             []string
 	WorkDir          string
 	Redact           func(string) string
+	watch            *stderrWatch
 }
 
 type launched struct {
@@ -66,7 +67,7 @@ func RunCommand(ctx context.Context, workDir, command string, timeout time.Durat
 }
 
 func launch(ctx context.Context, spec Spec) (launched, error) {
-	stderr := &StderrTail{redact: spec.Redact}
+	stderr := &StderrTail{redact: spec.Redact, watch: spec.watch}
 	cmd := spec.Command(ctx, spec.Executable, spec.Args...)
 	isolate(cmd, spec.WorkDir)
 	cmd.Stderr = stderr

@@ -134,6 +134,7 @@ func (v *activity) publish() {
 			ConflictFiles: slices.Clone(j.ConflictFiles),
 			WorktreePath:  j.WorktreePath,
 			PatchPath:     j.PatchPath,
+			Effort:        j.Effort,
 		})
 	}
 	v.jobMu.Unlock()

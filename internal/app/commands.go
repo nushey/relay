@@ -9,7 +9,7 @@ import (
 	"github.com/nushey/relay/internal/tui"
 )
 
-const help = `/models · /model [CLI/model] · /default [CLI/model|-] · /new · /clear · /renew · /resume · /clean
+const help = `/models · /model [CLI/model] · /effort · /default [CLI/model|-] · /new · /clear · /renew · /resume · /clean
 /mode [ask|auto|yolo] · /skill [filter] · /jobs · /base [branch|-] · /diff · /retry [[job-id] CLI/model] · /context · /usage · /help · /exit`
 
 var commandHints = []tui.CommandHint{
@@ -19,6 +19,7 @@ var commandHints = []tui.CommandHint{
 	{Name: "/context", Description: "Show how full the conversation context is"},
 	{Name: "/default", Description: "View, set, or clear the default startup model"},
 	{Name: "/diff", Description: "Review branch changes file by file"},
+	{Name: "/effort", Description: "Choose the reasoning effort of the active model"},
 	{Name: "/exit", Description: "Quit Relay"},
 	{Name: "/help", Description: "Show available commands"},
 	{Name: "/jobs", Description: "List delegated jobs"},
@@ -55,6 +56,8 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		a.modelsCommand()
 	case "/model":
 		return a.modelCommand(ctx, args)
+	case "/effort":
+		return true, a.effortCommand(ctx, args)
 	case "/mode":
 		return true, a.modeCommand(ctx, args)
 	case "/default":

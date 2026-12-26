@@ -62,6 +62,28 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	if target, err := b.DefaultModel(); err != nil || target != "" {
 		t.Fatal("cleared default", target, err)
 	}
+	check := func(model, effort string) {
+		t.Helper()
+		if m, e, err := b.Default(); err != nil || m != model || e != effort {
+			t.Fatal(m, e, err)
+		}
+	}
+	if err := a.SaveDefault("b/two", "high"); err != nil {
+		t.Fatal(err)
+	}
+	check("b/two", "high")
+	if err := a.SaveDefaultModel("a/one"); err != nil {
+		t.Fatal(err)
+	}
+	check("a/one", "")
+	if err := a.SaveDefault("", "high"); err != nil {
+		t.Fatal(err)
+	}
+	check("", "")
+	if err := os.WriteFile(filepath.Join(a.root, "defaults.json"), []byte(`{"model":"b/two"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("b/two", "")
 	if err := os.WriteFile(filepath.Join(a.root, "defaults.json"), []byte(`{"*":"b/two","review":"a/one"}`), 0600); err != nil {
 		t.Fatal(err)
 	}

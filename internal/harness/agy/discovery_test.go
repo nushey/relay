@@ -20,12 +20,14 @@ func TestAgySkillsDiscovery(t *testing.T) {
 		}
 	}
 
+	wantItems := []harness.ModelSpec{{ID: "default"}, {ID: "chosen"}}
+
 	models, err := discover(t.Context(), command("commands"), 1500*time.Millisecond)
 	wantSkills := []harness.Skill{
 		{Name: "build", Description: "Build app"},
 		{Name: "plan", Description: "Plan task"},
 	}
-	if err != nil || !reflect.DeepEqual(models.IDs, []string{"default", "chosen"}) || !reflect.DeepEqual(models.Skills, wantSkills) {
+	if err != nil || !reflect.DeepEqual(models.Items, wantItems) || !reflect.DeepEqual(models.Skills, wantSkills) {
 		t.Fatalf("models = %+v, err = %v", models, err)
 	}
 
@@ -42,7 +44,22 @@ func TestAgySkillsDiscovery(t *testing.T) {
 
 	start := time.Now()
 	models, err = discover(t.Context(), command("no-commands"), 80*time.Millisecond)
-	if err != nil || !reflect.DeepEqual(models.IDs, []string{"default", "chosen"}) || len(models.Skills) != 0 || time.Since(start) > 2*time.Second {
+	if err != nil || !reflect.DeepEqual(models.Items, wantItems) || len(models.Skills) != 0 || time.Since(start) > 2*time.Second {
 		t.Fatalf("no-commands models = %+v, err = %v, elapsed = %s", models, err, time.Since(start))
+	}
+
+	for mode, want := range map[string][]harness.ModelSpec{
+		"effort": {
+			{ID: "default", Effort: harness.EffortSpec{Levels: []string{"low", "medium", "high"}, Default: "medium"}},
+			{ID: "chosen", Effort: harness.EffortSpec{Levels: []string{"low", "high", "denied", "ignored"}, Default: "low"}},
+			{ID: "plain"},
+			{ID: "locked"},
+		},
+		"effort-nomodel": wantItems,
+	} {
+		models, err = discover(t.Context(), command(mode), 0)
+		if err != nil || !reflect.DeepEqual(models.Items, want) {
+			t.Fatalf("%s models = %+v, err = %v", mode, models, err)
+		}
 	}
 }

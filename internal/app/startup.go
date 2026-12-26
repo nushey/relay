@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -187,6 +188,7 @@ func (a *app) discover(ctx context.Context) (bool, error) {
 		return false, errors.New("no authenticated CLI with available models")
 	}
 	a.coord = session.New(discovery.Models)
+	a.coord.SetModelSpecs(modelSpecs(discovery.Specs))
 	a.coord.Aliases = discovery.Aliases
 	restored := a.conversation.snapshot()
 	a.coord.Restore(&restored)
@@ -238,19 +240,20 @@ func repoName(ctx context.Context) string {
 	return ""
 }
 
-func (a *app) loadDefaultModel() string {
-	saved, err := a.store.DefaultModel()
+func (a *app) loadDefault() (model, effort string) {
+	model, effort, err := a.store.Default()
 	if err != nil {
 		a.fail("Warning: could not read saved default model: " + err.Error())
-		return ""
+		return "", ""
 	}
-	return saved
+	return model, effort
 }
 
 func (a *app) resolveStartupTarget(requestedTarget string) {
-	a.setDefaultTarget(a.loadDefaultModel())
+	savedTarget, savedEffort := a.loadDefault()
+	a.setDefault(savedTarget, savedEffort)
 	h := a.conversation.snapshot()
-	name, model := h.Harness, h.Model
+	name, model, effort := h.Harness, h.Model, h.Effort
 	if requestedTarget != "" {
 		var err error
 		if name, model, err = a.coord.Target(requestedTarget); err != nil {
@@ -258,7 +261,7 @@ func (a *app) resolveStartupTarget(requestedTarget string) {
 		}
 	} else if h.ID == "" && a.defaultTarget != "" {
 		if defaultName, defaultModel, err := a.coord.Target(a.defaultTarget); err == nil {
-			name, model = defaultName, defaultModel
+			name, model, effort = defaultName, defaultModel, savedEffort
 		} else {
 			a.fail("Warning: default model " + a.defaultTarget + " unavailable; falling back.")
 		}
@@ -273,4 +276,5 @@ func (a *app) resolveStartupTarget(requestedTarget string) {
 		}
 	}
 	a.conversation.setTarget(name, model)
+	a.conversation.setEffort(a.supportedEffort(name, cmp.Or(model, h.Observed), effort))
 }

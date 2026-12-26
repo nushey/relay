@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,7 +38,7 @@ func (a *app) openSession(ctx context.Context) {
 	h := a.conversation.snapshot()
 	if h.ID != "" && h.NativeID == "" {
 		a.system("No recoverable native session ID. History is loaded; use /model to start another thread.")
-	} else if err := a.openOrchestrator(ctx, h.Harness, h.Model, h.NativeID, h.ID != "" || !a.interactive()); err != nil {
+	} else if err := a.openOrchestrator(ctx, h.Harness, h.Model, h.NativeID, h.Effort, h.ID != "" || !a.interactive()); err != nil {
 		a.fail(err.Error() + " · Use /model to start another thread.")
 	}
 }
@@ -109,14 +110,14 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 		return err
 	}
 	a.conversation.close()
-	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model, Carried: carried})
+	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model, Effort: h.Effort, Carried: carried})
 	a.coord.Handoff = handoff
 	a.updateStatus()
 	a.resetSessionState()
 	a.ui.Clear()
 	a.activity.publish()
 	a.prepareWorktrees(ctx)
-	openErr := a.openOrchestrator(ctx, h.Harness, h.Model, "", !a.interactive())
+	openErr := a.openOrchestrator(ctx, h.Harness, h.Model, "", h.Effort, !a.interactive())
 	if openErr != nil {
 		a.fail(openErr.Error() + " · Use /model to start another thread.")
 	}
@@ -206,6 +207,7 @@ func (a *app) resumeSession(ctx context.Context) error {
 	a.conversation.load(selected)
 	a.replayHistory(selected.Entries, interrupted)
 	a.coord.Restore(&selected)
+	a.conversation.setEffort(a.supportedEffort(selected.Harness, cmp.Or(selected.Model, selected.Observed), selected.Effort))
 	a.prepareWorktrees(ctx)
 	a.activity.publish()
 	a.openSession(ctx)

@@ -68,7 +68,7 @@ func connect(t *testing.T, ch Channel) func(context.Context, string, any, any) e
 				gotProps = append(gotProps, k)
 			}
 			slices.Sort(gotProps)
-			if wantProps := []string{"access", "context", "harness", "model", "task"}; !slices.Equal(gotProps, wantProps) {
+			if wantProps := []string{"access", "context", "effort", "harness", "model", "task"}; !slices.Equal(gotProps, wantProps) {
 				t.Fatalf("delegate schema properties = %v, want %v", gotProps, wantProps)
 			}
 			if !slices.Equal(schema.Required, []string{"task"}) {
@@ -376,5 +376,32 @@ func TestAgentResultKeepsCompletedResultWithLocalNotice(t *testing.T) {
 	}
 	if result["result"] != "findings" || result["error"] != nil || result["worktree_path"] != "/wt/job" || strings.Contains(fmt.Sprint(result), "synthetic raw detail") {
 		t.Fatal(result)
+	}
+}
+
+func TestDelegateEffortOverMCP(t *testing.T) {
+	c, ch := startChannel(t)
+	c.SetModelSpecs(map[string][]session.ModelSpec{"claude": {{ID: "candidate", Effort: session.EffortSpec{Levels: []string{"low", "high"}}}}})
+	call := connect(t, ch)
+	turn := func(ctx context.Context, _ string) (string, error) {
+		var out map[string]any
+		err := call(ctx, "delegate", delegateRequest{Model: "candidate", Task: "t", Effort: "max"}, &out)
+		if err == nil {
+			t.Fatal("unsupported effort accepted", out)
+		}
+		if err := call(ctx, "delegate", delegateRequest{Model: "candidate", Task: "t", Effort: "high"}, &out); err != nil || out["effort"] != "high" {
+			t.Fatal(out, err)
+		}
+		id, _ := out["id"].(string)
+		for _, tool := range []string{"agent_status", "agent_result"} {
+			clear(out)
+			if err := call(ctx, tool, query{ID: id}, &out); err != nil || out["effort"] != "high" {
+				t.Fatal(tool, out, err)
+			}
+		}
+		return "", errors.New("stop")
+	}
+	if _, err := c.Chat(t.Context(), "start", turn, nil, func(session.Job) {}); err == nil {
+		t.Fatal("turn error lost")
 	}
 }

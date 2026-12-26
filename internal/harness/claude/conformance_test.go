@@ -16,6 +16,13 @@ func TestAgentConformance(t *testing.T) {
 		Name: "claude", Prompt: "delegate", Secret: "test-secret",
 		RedactsProgress: true,
 		Context:         harness.ContextUsage{Used: 1200, Window: 200000},
+		Effort:          "low", NextEffort: "high",
+		OpenEffort: func(t *testing.T, options harness.Options) (harness.Agent, error) {
+			return open(t.Context(), fakeClaude(t, "effort"), options, "", "")
+		},
+		RejectEffort: func(t *testing.T) (harness.Agent, error) {
+			return open(t.Context(), fakeClaude(t, "unknown-effort"), harness.Options{Effort: "bogus"}, "", "")
+		},
 		Open: func(t *testing.T, options harness.Options) (harness.Agent, error) {
 			options.ReportContext = true
 			return open(t.Context(), fakeClaude(t, "deny"), options, "detected-provider-model", "")

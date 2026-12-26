@@ -39,6 +39,7 @@ type History struct {
 	Updated                  time.Time
 	Harness, Model, NativeID string
 	Observed                 string
+	Effort                   string `json:",omitempty"`
 	Entries                  []Entry
 	Goals                    []string
 	Jobs                     []Job
@@ -131,26 +132,41 @@ func writeJSON(path string, value any) error {
 	return os.Rename(f.Name(), path)
 }
 
-func (s *Store) DefaultModel() (string, error) {
-	var saved struct {
-		Model string `json:"model"`
-	}
-	raw, err := os.ReadFile(filepath.Join(s.root, "defaults.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if err := json.Unmarshal(raw, &saved); err != nil {
-		return "", err
-	}
-	return saved.Model, nil
+type defaults struct {
+	Model  string `json:"model"`
+	Effort string `json:"effort,omitempty"`
 }
 
-func (s *Store) SaveDefaultModel(target string) error {
-	return writeJSON(filepath.Join(s.root, "defaults.json"), map[string]string{"model": target})
+func (s *Store) defaultsFile() string { return filepath.Join(s.root, "defaults.json") }
+
+func (s *Store) Default() (model, effort string, err error) {
+	var saved defaults
+	raw, err := os.ReadFile(s.defaultsFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return "", "", err
+	}
+	return saved.Model, saved.Effort, nil
 }
+
+func (s *Store) SaveDefault(model, effort string) error {
+	if model == "" {
+		effort = ""
+	}
+	return writeJSON(s.defaultsFile(), defaults{model, effort})
+}
+
+func (s *Store) DefaultModel() (string, error) {
+	model, _, err := s.Default()
+	return model, err
+}
+
+func (s *Store) SaveDefaultModel(target string) error { return s.SaveDefault(target, "") }
 
 func (s *Store) Mode() (string, error) {
 	var saved struct {

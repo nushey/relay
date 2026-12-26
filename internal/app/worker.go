@@ -30,7 +30,7 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 	turn, endTurn := context.WithCancel(a.promptCtx())
 	defer endTurn()
 	host := jobHost{ctx: turn, a: a, jobID: job.ID, title: title, root: root, workDir: workDir, readOnly: readOnly}
-	options := harness.Options{Mode: mode, WorkDir: workDir, GrantRoot: root, ReadOnly: readOnly, Host: host}
+	options := harness.Options{Mode: mode, WorkDir: workDir, GrantRoot: root, ReadOnly: readOnly, Effort: job.Effort, Host: host}
 	var err error
 	for {
 		release, err = a.opening(ctx, func(ctx context.Context) error {

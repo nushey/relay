@@ -160,6 +160,10 @@ func TestAgyProcess(t *testing.T) {
 	if (mode == "resume" || mode == "load") && params.SessionID != "native-session" {
 		t.Fatalf("unexpected session to resume: %q", params.SessionID)
 	}
+	if mode == "effort" || mode == "effort-nomodel" || mode == "effort-hang" {
+		serveEffort(mode, session, in, send, reply)
+		os.Exit(0)
+	}
 	sessionID := `"sessionId":"native-session",`
 	if mode == "load" {
 		sessionID = ""
@@ -171,11 +175,11 @@ func TestAgyProcess(t *testing.T) {
 	reply(session, `{`+sessionID+`"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"default","options":[{"value":"default"},{"group":"favorites","options":[{"value":"chosen"}]}]}]}`)
 	if mode == "commands" {
 		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"plan","description":"Plan\n  task"},{"name":"build","description":"Build\tapp"},{"name":"build","description":"Duplicate"},{"name":"","description":"Empty"}]}}`)})
-		_, _ = os.Stdin.Read(make([]byte, 16))
-		os.Exit(0)
 	}
-	if mode == "no-commands" {
-		_, _ = os.Stdin.Read(make([]byte, 16))
+	if mode == "commands" || mode == "no-commands" {
+		for request := (acpFrame{}); in.Decode(&request) == nil; {
+			reply(request, `{}`)
+		}
 		os.Exit(0)
 	}
 	if selected == "default" || selected == "auto" || selected == "reject-set" || strings.HasPrefix(mode, "live-mode") {
@@ -381,4 +385,76 @@ func TestAgyProcess(t *testing.T) {
 	}
 	reply(prompt, `{"stopReason":"end_turn"}`)
 	os.Exit(0)
+}
+
+func serveEffort(mode string, session acpFrame, in *json.Decoder, send func(map[string]any), reply func(acpFrame, string)) {
+	levels := map[string][]string{"default": {"low", "medium", "high"}, "chosen": {"low", "high", "denied", "ignored"}}
+	efforts := map[string]string{"default": "medium", "chosen": "low"}
+	model := "default"
+	values := func(list []string) (options []map[string]string) {
+		for _, value := range list {
+			options = append(options, map[string]string{"value": value})
+		}
+		return options
+	}
+	state := func() string {
+		config := []map[string]any{{
+			"id": "model", "category": "model", "type": "select", "currentValue": model,
+			"options": []map[string]any{{"value": "default"}, {"group": "favorites", "options": values([]string{"chosen", "plain", "locked"})}},
+		}}
+		if offered := levels[model]; offered != nil {
+			config = append(config, map[string]any{
+				"id": "thought_level", "category": "thought_level", "type": "select", "currentValue": efforts[model],
+				"options": []map[string]any{{"group": "levels", "options": values(offered)}},
+			})
+		}
+		result := map[string]any{"sessionId": "native-session", "configOptions": config}
+		if mode == "effort-nomodel" {
+			result = map[string]any{"sessionId": "native-session", "models": map[string]any{
+				"currentModelId": "default", "availableModels": []map[string]string{{"modelId": "default"}, {"modelId": "chosen"}},
+			}}
+		}
+		data, _ := json.Marshal(result)
+		return string(data)
+	}
+	refuse := func(request acpFrame, code int) {
+		send(map[string]any{"id": request.ID, "error": map[string]any{"code": code, "message": "refused"}})
+	}
+	reply(session, state())
+	for request := (acpFrame{}); in.Decode(&request) == nil; {
+		if request.Method == "session/prompt" {
+			send(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": "native-session",
+				"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": model + ":" + efforts[model]}},
+			}})
+			reply(request, `{"stopReason":"end_turn"}`)
+			continue
+		}
+		var params struct {
+			Config string `json:"configId"`
+			Value  string `json:"value"`
+		}
+		_ = json.Unmarshal(request.Params, &params)
+		switch {
+		case request.Method != "session/set_config_option" || mode == "effort-nomodel":
+			refuse(request, -32601)
+		case params.Config == "model" && (params.Value == model || params.Value == "locked"):
+			refuse(request, -32603)
+		case params.Config == "model":
+			model = params.Value
+			reply(request, state())
+		case mode == "effort-hang":
+			send(map[string]any{"method": "session/update", "params": map[string]any{
+				"sessionId": "native-session",
+				"update":    map[string]any{"sessionUpdate": "tool_call", "toolCallId": "effort", "title": "effort", "status": "in_progress"},
+			}})
+		case params.Value == "denied":
+			refuse(request, -32602)
+		default:
+			if params.Value != "ignored" {
+				efforts[model] = params.Value
+			}
+			reply(request, state())
+		}
+	}
 }

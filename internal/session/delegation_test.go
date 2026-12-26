@@ -36,3 +36,16 @@ func TestDelegateValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestDelegateEffort(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	c.SetModelSpecs(map[string][]ModelSpec{"a": {{ID: "one", Effort: EffortSpec{Levels: []string{"low"}}}}})
+	c.accepting = true
+	if job, err := c.Delegate(Request{Task: "t", Model: "one", Effort: "max"}); err == nil || len(c.Batch) != 0 {
+		t.Fatal(job, err)
+	}
+	job, err := c.Delegate(Request{Task: "t", Model: "one", Effort: "low"})
+	if err != nil || job.Effort != "low" {
+		t.Fatal(job, err)
+	}
+}

@@ -7,9 +7,9 @@ import (
 )
 
 func TestErrorKinds(t *testing.T) {
-	sentinels := []error{ErrQuota, ErrSessionNotFound, ErrAuth, ErrModeRejected}
+	sentinels := []error{ErrQuota, ErrSessionNotFound, ErrAuth, ErrModeRejected, ErrEffortRejected, ErrLiveEffortUnsupported}
 	for kind, want := range map[ErrorKind]error{
-		KindQuota: ErrQuota, KindSessionNotFound: ErrSessionNotFound, KindAuth: ErrAuth, KindModeRejected: ErrModeRejected, KindProtocol: nil,
+		KindQuota: ErrQuota, KindSessionNotFound: ErrSessionNotFound, KindAuth: ErrAuth, KindModeRejected: ErrModeRejected, KindEffortRejected: ErrEffortRejected, KindProtocol: nil,
 	} {
 		cause := errors.New("cause")
 		err := fmt.Errorf("open: %w", NewError("codex", kind, "failed", cause))

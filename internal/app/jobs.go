@@ -19,7 +19,11 @@ func (a *app) jobTitle(job session.Job) string {
 }
 
 func jobLabel(j session.Job) string {
-	label := fmt.Sprintf("[%s] %s/%s · %s", j.ID, j.Harness, j.Model, j.State)
+	target := j.Harness + "/" + j.Model
+	if j.Effort != "" {
+		target += " (" + j.Effort + ")"
+	}
+	label := fmt.Sprintf("[%s] %s · %s", j.ID, target, j.State)
 	if j.State != session.StateRunning {
 		if j.Observed == "" {
 			return label + " · unverified model"

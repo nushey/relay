@@ -276,3 +276,29 @@ func TestHeaderHighlightsFiguresPastTheLimits(t *testing.T) {
 		t.Fatalf("quota highlight = %q", header)
 	}
 }
+
+func TestHeaderShowsEffortNextToTheTarget(t *testing.T) {
+	m := figuresModel(Status{Target: "codex/gpt", Effort: "high", Repo: "relay", Mode: "ask", Context: "ctx 42%"})
+	if header := ansi.Strip(m.renderHeader(80)); !strings.Contains(header, "   codex/gpt (high) · relay · ctx 42% ") {
+		t.Fatalf("header = %q", header)
+	}
+	m = figuresModel(Status{Effort: "high", Repo: "relay", Mode: "ask"})
+	if header := ansi.Strip(m.renderHeader(80)); strings.Contains(header, "high") {
+		t.Fatalf("effort without a target = %q", header)
+	}
+}
+
+func TestHeaderWithEffortClipsOnNarrowWidths(t *testing.T) {
+	m := figuresModel(Status{Target: "claude/claude-sonnet-5-6", Effort: "xhigh", Repo: "relay", Branch: "feat/effort", Mode: "ask", Context: "ctx 42%", Quota: "5h 61% wk 87% left", QuotaShort: "5h 61% left"})
+	for width := 8; width <= 120; width++ {
+		if header := m.renderHeader(width); lipgloss.Width(header) > width {
+			t.Fatalf("header at width %d = %q", width, ansi.Strip(header))
+		}
+	}
+	if header := ansi.Strip(m.renderHeader(40)); !strings.Contains(header, "claude/claude") || strings.Contains(header, "relay") {
+		t.Fatalf("narrow header = %q", header)
+	}
+	if header := ansi.Strip(m.renderHeader(80)); !strings.Contains(header, "(xhigh) · relay · ctx 42%") || strings.Contains(header, "feat/effort") {
+		t.Fatalf("figures should outrank repo and branch = %q", header)
+	}
+}

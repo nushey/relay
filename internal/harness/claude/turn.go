@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -40,7 +41,7 @@ func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 	first := !c.started
 	opts := c.options
 	c.stateMu.RLock()
-	opts.Mode = c.mode
+	opts.Mode, opts.Effort = c.mode, c.effort
 	c.stateMu.RUnlock()
 	args := modeArgs(opts.Mode)
 	if opts.ReadOnly {
@@ -48,6 +49,9 @@ func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 	}
 	if c.model != "" {
 		args = append(args, "--model="+c.model)
+	}
+	if opts.Effort != "" {
+		args = append(args, "--effort="+opts.Effort)
 	}
 	id := c.ID()
 	if c.started {
@@ -82,13 +86,22 @@ func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 	if reportedID != "" {
 		c.started = true
 	}
-	if first && ctx.Err() != nil {
+	if first && (ctx.Err() != nil || errors.Is(err, harness.ErrEffortRejected)) {
 		c.started, c.unsure = false, true
 	}
 	c.stateMu.Lock()
 	c.observed = model
 	if usage.Used > 0 {
 		c.usage = usage
+	}
+	switch {
+	case err == nil:
+		c.previous = opts.Effort
+	case errors.Is(err, harness.ErrEffortRejected):
+		if c.effort == opts.Effort {
+			c.effort = c.previous
+		}
+		c.previous = ""
 	}
 	c.stateMu.Unlock()
 	return text, err
@@ -184,15 +197,30 @@ func runTurn(ctx context.Context, command launcher, args []string, expected, tas
 				return nil
 			}
 		}
-	})
+	}, effortInspections(options.Effort)...)
 	if cause := context.Cause(streamCtx); cause != nil && ctx.Err() == nil {
-		if errors.Is(cause, errContextTimeout) {
-			err = nil
-		} else {
+		switch {
+		case !errors.Is(cause, errContextTimeout):
 			err = fmt.Errorf("Claude Code stream: %w", cause)
+		case !errors.Is(err, harness.ErrEffortRejected):
+			err = nil
 		}
 	}
 	return reader.text, reader.model, reader.id, err
+}
+
+var effortWarning = regexp.MustCompile(`(?i)warning: (unknown|invalid) --effort value`)
+
+func effortInspections(effort string) []func(string) error {
+	if effort == "" {
+		return nil
+	}
+	return []func(string) error{func(stderr string) error {
+		if !effortWarning.MatchString(stderr) {
+			return nil
+		}
+		return harness.NewError("claude", harness.KindEffortRejected, fmt.Sprintf("Claude Code rejected effort %q", effort), nil)
+	}}
 }
 
 func (a *activeTurn) readContext(out *json.Decoder, answer func(frame)) {

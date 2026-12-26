@@ -272,7 +272,7 @@ func TestContextFigureSurvivesAgentRestartOnSameThread(t *testing.T) {
 	a, agent := contextApp(t, tempStore(t, false), &out)
 	agent.Usage = harness.ContextUsage{Used: 50, Window: 100}
 	a.updateStatus()
-	a.conversation.swap(&harnesstest.Agent{NativeID: agent.NativeID}, nil, "fake", "m", harness.ModeYolo, false)
+	a.conversation.swap(&harnesstest.Agent{NativeID: agent.NativeID}, nil, "fake", "m", "", harness.ModeYolo, false)
 	run(t, a, "/context")
 	if !strings.Contains(out.String(), "50 of 100 tokens") {
 		t.Fatalf("/context = %q", out.String())
