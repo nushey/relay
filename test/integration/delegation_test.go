@@ -84,7 +84,9 @@ func TestDelegationAcrossProcesses(t *testing.T) {
 		}
 		return runClaude(ctx, job, task)
 	}
-	answer, err := c.Chat(ctx, "delegate", turn, run, func(session.Job) {})
+	c.Hooks = runHooks(run)
+	c.Hooks = runHooks(run)
+	answer, err := c.Chat(ctx, "delegate", turn, func(session.Job) {})
 	if err != nil || handoff == "" || answer != "answer to "+handoff {
 		t.Fatalf("answer = %q, handoff = %q, err = %v", answer, handoff, err)
 	}
@@ -139,7 +141,8 @@ func TestDelegationEffortAcrossProcesses(t *testing.T) {
 		}
 		return codex.Turn(ctx, input)
 	}
-	if _, err := c.Chat(ctx, "delegate", turn, runClaude, func(session.Job) {}); err != nil {
+	c.Hooks = runHooks(runClaude)
+	if _, err := c.Chat(ctx, "delegate", turn, func(session.Job) {}); err != nil {
 		t.Fatal(err)
 	}
 	job, err := c.Lookup(id)
@@ -187,15 +190,11 @@ func TestInterruptedTurnHandoffAcrossProcesses(t *testing.T) {
 	}
 
 	run([]string{"codex/requested-model"}, interruptedRequest)
-	store, err := session.OpenStore(ctx)
-	if err != nil {
-		t.Fatal(err)
+	listed := onlySession(t)
+	if listed.Principal == nil {
+		t.Fatalf("session = %+v, want it paused", listed)
 	}
-	sessions, _, err := store.List()
-	if err != nil || len(sessions) != 1 || sessions[0].Principal == nil {
-		t.Fatalf("sessions = %+v, err = %v, want one paused session", sessions, err)
-	}
-	pause := sessions[0].Principal
+	pause := listed.Principal
 	wantAttempts := []session.Attempt{{Harness: "codex", Model: "requested-model", Activity: []session.Activity{
 		{Action: "edit", Done: true, Paths: []string{interruptedPath}},
 		{Action: "command"},
@@ -207,7 +206,7 @@ func TestInterruptedTurnHandoffAcrossProcesses(t *testing.T) {
 	if !strings.HasSuffix(pause.Input, "\n\n"+interruptedRequest) {
 		t.Fatalf("saved pending input = %q", pause.Input)
 	}
-	saved := readSavedSession(t, sessions[0].ID)
+	saved := readSavedSession(t, listed.ID)
 
 	run([]string{"resume"}, "/model claude/detected-provider-model")
 	if len(replies) != 1 {
@@ -354,6 +353,15 @@ func (r recovery) run(args []string, quota string, steps ...string) recoveryRun 
 func (r recovery) saved() session.History {
 	t := r.t
 	t.Helper()
+	var saved session.History
+	if err := json.Unmarshal([]byte(readSavedSession(t, onlySession(t).ID)), &saved); err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+func onlySession(t *testing.T) session.History {
+	t.Helper()
 	store, err := session.OpenStore(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -362,11 +370,7 @@ func (r recovery) saved() session.History {
 	if err != nil || len(sessions) != 1 {
 		t.Fatalf("sessions = %+v, err = %v, want one", sessions, err)
 	}
-	var saved session.History
-	if err := json.Unmarshal([]byte(readSavedSession(t, sessions[0].ID)), &saved); err != nil {
-		t.Fatal(err)
-	}
-	return saved
+	return sessions[0]
 }
 
 func (r recovery) pausedPrincipal() session.Pause {
@@ -792,4 +796,18 @@ func delegate(relay map[string]string, task string) {
 	check(err == nil, "delegate: %v", err)
 	defer response.Body.Close()
 	check(response.StatusCode == http.StatusOK, "delegate status: %s", response.Status)
+}
+
+type runHooks func(context.Context, session.Job, string) (string, string, error)
+
+func (runHooks) Prepare(context.Context, []session.Job) (session.BatchPlan, error) {
+	return session.BatchPlan{}, nil
+}
+
+func (h runHooks) Run(ctx context.Context, _ session.BatchPlan, job session.Job, task string) (string, string, error) {
+	return h(ctx, job, task)
+}
+
+func (runHooks) Integrate(context.Context, session.BatchPlan, []session.Job) (session.BatchOutcome, error) {
+	return session.BatchOutcome{}, nil
 }

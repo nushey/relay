@@ -52,20 +52,14 @@ func (m *model) View() tea.View {
 		rows := m.renderJobDetail(m.jobs[jobIdx], width)
 		top := max(0, min(m.jobScroll, max(0, len(rows)-space)))
 		bottom := min(len(rows), top+space)
-		screen = append(screen, rows[top:bottom]...)
-		for i := bottom - top; i < space; i++ {
-			screen = append(screen, "")
-		}
+		screen = appendPadded(screen, rows[top:bottom], space)
 	} else if len(m.entries) == 0 && space >= 3 {
 		screen = append(screen, renderEmpty(width, space, m.status.Loading)...)
 	} else {
 		rows := m.rows()
 		bottom := max(0, len(rows)-m.scroll)
 		top := max(0, bottom-space)
-		screen = append(screen, rows[top:bottom]...)
-		for i := bottom - top; i < space; i++ {
-			screen = append(screen, "")
-		}
+		screen = appendPadded(screen, rows[top:bottom], space)
 	}
 
 	if jobBar != "" {
@@ -85,6 +79,14 @@ func (m *model) View() tea.View {
 		view.Cursor = tea.NewCursor(cursorX, panelTop+cursorRow)
 	}
 	return view
+}
+
+func appendPadded(screen, window []string, space int) []string {
+	screen = append(screen, window...)
+	for i := len(window); i < space; i++ {
+		screen = append(screen, "")
+	}
+	return screen
 }
 
 func fullScreen(screen []string, height int) tea.View {
@@ -294,15 +296,13 @@ func (m *model) statusBadge() (string, string) {
 	switch {
 	case m.kind() == Permission:
 		return "▲ Permission", styleAmberBold.Render("▲ Permission")
-	case m.kind() == Confirm:
-		return "▲ Confirmation", styleAmberBold.Render("▲ Confirmation")
 	case m.selecting():
 		return "● select", styleMuted.Render("● select")
-	case m.picking:
+	case m.picker == pickerModel:
 		return "● select model", styleMuted.Render("● select model")
-	case m.pickingDefault:
+	case m.picker == pickerDefault:
 		return "● default model", styleMuted.Render("● default model")
-	case m.pickingSkill:
+	case m.picker == pickerSkill:
 		return "● select skill", styleMuted.Render("● select skill")
 	case m.question():
 		return "▲ Answer pending", styleAmberBold.Render("▲ Answer pending")

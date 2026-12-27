@@ -73,7 +73,7 @@ func editedContent() DiffFileContent {
 	updated = slices.Insert(updated, 20, "inserted-a", "inserted-b")
 	updated = slices.Delete(updated, 4, 5)
 	return DiffFileContent{
-		Path: "a.go", Status: "M", OldLines: old, NewLines: updated,
+		Path: "a.go", OldLines: old, NewLines: updated,
 		Hunks: []DiffHunk{
 			{OldStart: 5, OldCount: 1, NewStart: 5},
 			{OldStart: 21, NewStart: 20, NewCount: 2},

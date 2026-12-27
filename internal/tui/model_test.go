@@ -29,9 +29,7 @@ func TestClearResetsTranscriptJobsAndTransientState(t *testing.T) {
 	m.selectedJobID = "j1"
 	m.jobCycleSteps = 1
 	m.jobScroll = 3
-	m.picking = true
-	m.pickingDefault = true
-	m.pickingSkill = true
+	m.picker = pickerSkill
 	m.filter = input{text: []rune("abc"), pos: 3}
 	m.selection = 1
 	m.cmdSelection = 2
@@ -49,9 +47,9 @@ func TestClearResetsTranscriptJobsAndTransientState(t *testing.T) {
 	if m.jobBarRow != -1 || m.jobSpans != nil {
 		t.Fatalf("job bar layout not cleared: row=%d spans=%v", m.jobBarRow, m.jobSpans)
 	}
-	if m.picking || m.pickingDefault || m.pickingSkill || len(m.filter.text) != 0 || m.selection != 0 || m.cmdSelection != 0 || m.cmdDismissed {
-		t.Fatalf("transient picker/command state not cleared: picking=%v default=%v skill=%v filter=%q sel=%d cmdSel=%d cmdDismissed=%v",
-			m.picking, m.pickingDefault, m.pickingSkill, string(m.filter.text), m.selection, m.cmdSelection, m.cmdDismissed)
+	if m.picker != pickerNone || len(m.filter.text) != 0 || m.selection != 0 || m.cmdSelection != 0 || m.cmdDismissed {
+		t.Fatalf("transient picker/command state not cleared: picker=%v filter=%q sel=%d cmdSel=%d cmdDismissed=%v",
+			m.picker, string(m.filter.text), m.selection, m.cmdSelection, m.cmdDismissed)
 	}
 	if m.status.Target != "codex/gpt" || m.status.DefaultTarget != "claude/sonnet" || len(m.models) != 2 || len(m.skills) != 1 || string(m.draft.text) != "keep me" {
 		t.Fatalf("preserved state disturbed: status=%+v models=%v skills=%v draft=%q", m.status, m.models, m.skills, string(m.draft.text))

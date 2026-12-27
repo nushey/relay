@@ -43,14 +43,14 @@ func TestRetryPausedSubagentWithPlainHandoff(t *testing.T) {
 	if err := a.chat(t.Context(), "go"); err != nil {
 		t.Fatal(err)
 	}
-	if a.coord.Paused == nil || a.conversation.history.Jobs[0].State != session.StatePaused {
+	if len(a.coord.PausedJobs) == 0 || a.conversation.history.Jobs[0].State != session.StatePaused {
 		t.Fatal("delegation not paused", a.conversation.history.Jobs)
 	}
 	id := a.conversation.history.Jobs[0].ID
 	if err := a.chat(t.Context(), "/retry fake/n"); err != nil {
 		t.Fatal(err)
 	}
-	if len(tasks) != 2 || turns != 2 || a.coord.Paused != nil {
+	if len(tasks) != 2 || turns != 2 || len(a.coord.PausedJobs) > 0 {
 		t.Fatal(tasks, turns)
 	}
 	for _, want := range []string{"Relay handoff", "go", "inspect the working tree", "original task"} {
@@ -570,7 +570,6 @@ func TestRetryJobsUsesEachCurrentTarget(t *testing.T) {
 		t.Run(fmt.Sprintf("one=%t", one), func(t *testing.T) {
 			var mu sync.Mutex
 			quota := map[string]int{"b": 1, "c": 2}
-			var ran []string
 			r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
 				name := taskName(task)
 				mu.Lock()
@@ -581,34 +580,14 @@ func TestRetryJobsUsesEachCurrentTarget(t *testing.T) {
 				}
 				return "done", put(cmp.Or(options.WorkDir, "."), name+".txt", name+"\n")
 			}, []string{"a", "b", "c"})
-			open := r.subagent
-			r.subagent = func(ctx context.Context, options harness.Options, name, model, resume string) (harness.Agent, error) {
-				agent, err := open(ctx, options, name, model, resume)
-				if err != nil {
-					return nil, err
-				}
-				worker := agent.(*harnesstest.Agent)
-				turn := worker.OnTurn
-				worker.OnTurn = func(ctx context.Context, task string) (string, error) {
-					mu.Lock()
-					ran = append(ran, taskName(task)+" "+name+"/"+model)
-					mu.Unlock()
-					return turn(ctx, task)
-				}
-				return worker, nil
-			}
+			take := r.trackWorkers()
 			retry := func(jobID, target string, want ...string) {
 				t.Helper()
-				mu.Lock()
-				ran = nil
-				mu.Unlock()
+				take()
 				if err := r.retryJobs(t.Context(), jobID, target); err != nil {
 					t.Fatal(err)
 				}
-				mu.Lock()
-				defer mu.Unlock()
-				slices.Sort(ran)
-				if !slices.Equal(ran, want) {
+				if ran := take(); !slices.Equal(ran, want) {
 					t.Fatalf("ran = %q, want %q\n%s", ran, want, r.log())
 				}
 			}

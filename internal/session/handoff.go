@@ -109,10 +109,10 @@ func buildHandoff(h *History, notice string, lines []string, attempts []Attempt)
 				entry += " · edits not merged, " + evidence
 			}
 			if j.Task != "" {
-				entry += " — " + snippet(j.Task, 120)
+				entry += " — " + Snippet(j.Task, 120)
 			}
 			if j.State == StateCompleted && j.Result != "" {
-				entry += " => " + snippet(j.Result, 160)
+				entry += " => " + Snippet(j.Result, 160)
 			}
 			lines = append(lines, entry)
 		}
@@ -400,7 +400,7 @@ func headTail(text string, head, tail int) (string, bool) {
 	return string(runes[:head]) + cutMarker + string(runes[len(runes)-tail:]), true
 }
 
-func snippet(text string, limit int) string {
+func Snippet(text string, limit int) string {
 	text = strings.Join(strings.Fields(text), " ")
 	runes := []rune(text)
 	if len(runes) > limit {

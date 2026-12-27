@@ -55,9 +55,9 @@ func (t *StderrTail) Explain(err error) error {
 }
 
 type stderrWatch struct {
-	inspections []func(string) error
-	line        []byte
-	rejected    atomic.Pointer[error]
+	inspect  func(string) error
+	line     []byte
+	rejected atomic.Pointer[error]
 }
 
 func (w *stderrWatch) observe(data []byte) {
@@ -65,8 +65,8 @@ func (w *stderrWatch) observe(data []byte) {
 		return
 	}
 	text := append(w.line, data...)
-	for _, inspection := range w.inspections {
-		if err := inspection(string(text)); err != nil {
+	if w.inspect != nil {
+		if err := w.inspect(string(text)); err != nil {
 			w.rejected.Store(&err)
 			return
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
 	"github.com/nushey/relay/internal/session"
+	"github.com/nushey/relay/internal/testkit"
 )
 
 func TestWorktreeNewSessionRemovesPreserved(t *testing.T) {
@@ -45,10 +46,7 @@ func TestWorktreeResumeKeepsIntegratingAndPrunesOrphans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, err := changes.Head(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	head := strings.TrimSpace(testkit.Git(t, "rev-parse", "HEAD"))
 	add := func(id string) string {
 		if err := os.MkdirAll(r.store.WorktreesDir(), 0700); err != nil {
 			t.Fatal(err)

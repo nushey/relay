@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/nushey/relay/internal/harness"
@@ -17,12 +18,7 @@ func (a *app) activeSkills() []harness.Skill {
 }
 
 func (a *app) hasActiveSkill(name string) bool {
-	for _, s := range a.activeSkills() {
-		if s.Name == name {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(a.activeSkills(), func(s harness.Skill) bool { return s.Name == name })
 }
 
 func (a *app) publishSkills() {

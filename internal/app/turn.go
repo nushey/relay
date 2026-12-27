@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/nushey/relay/internal/harness"
@@ -11,7 +12,8 @@ import (
 	"github.com/nushey/relay/internal/tui"
 )
 
-const instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. Choose harness and model from list_models, or honor a user-specified target exactly. Never launch background work. To run work in parallel, queue up to 8 delegations in one turn. Set access to \"read\" for tasks that must not modify files (reviews, research, investigation) and \"write\" otherwise: read delegations run in parallel in the shared tree. Several write delegations, alone or mixed with reads, also run in parallel, each in an isolated Git worktree that Relay merges back after the batch; give them independent tasks. A conflicting or unmergeable job keeps its worktree, reported by agent_result as worktree_path and conflict_files. Outside Git or on Git older than 2.38, a write delegation must be queued alone. After queueing, end the turn immediately without editing, polling, or executing further tools. Relay runs the batch and returns every ID and state in this thread; read agent_result for each and report the outcomes or ask the user when a decision or approval is needed.\n\n"
+var instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. Choose harness and model from list_models, or honor a user-specified target exactly. Never launch background work. To run work in parallel, queue up to " + strconv.Itoa(session.BatchLimit) + " delegations in one turn. Set access to \"read\" for tasks that must not modify files (reviews, research, investigation) and \"write\" otherwise: read delegations run in parallel in the shared tree. Several write delegations, alone or mixed with reads, also run in parallel, each in an isolated Git worktree that Relay merges back after the batch; give them independent tasks. A conflicting or unmergeable job keeps its worktree, reported by agent_result as worktree_path and conflict_files. Outside Git or on Git older than 2.38, a write delegation must be queued alone. After queueing, end the turn immediately without editing, polling, or executing further tools. Relay runs the batch and returns every ID and state in this thread; read agent_result for each and report the outcomes or ask the user when a decision or approval is needed.\n\n"
+
 const principalPaused = "Orchestrator paused on quota. Use /recover to choose an action, /retry to resend the pending input on the same thread, or /model CLI/model to continue on a new thread."
 const reportPending = "Batch report pending: no orchestrator is active. Use /model CLI/model or /recover to continue."
 const pendingKept = "The pending input is kept. Use /recover to choose an action, /retry to resend it on the same thread, or /model CLI/model to continue on a new thread."
@@ -113,14 +115,14 @@ func (a *app) admit(text string) (r turnRequest, ok bool) {
 			a.fail(err.Error())
 			return r, false
 		}
-		if c.Paused == nil {
+		if len(c.PausedJobs) == 0 {
 			a.system("No paused delegation.")
 			return r, false
 		}
 	case c.Principal != nil && !r.resume:
 		a.system(principalNotice(c.Principal))
 		return r, false
-	case c.Paused != nil && !r.resume:
+	case len(c.PausedJobs) > 0 && !r.resume:
 		a.system(delegatePaused)
 		return r, false
 	}
@@ -131,14 +133,14 @@ func (t *turnRun) dispatch(r turnRequest) error {
 	var err error
 	switch {
 	case r.resume:
-		_, err = t.coord.Resume(t.turnCtx, t.orchestrate, nil, t.show)
+		_, err = t.coord.Resume(t.turnCtx, t.orchestrate, t.show)
 		t.refreshHandoff()
 	case r.retry:
 		t.dropped = t.droppedEffortNotices(r.jobID, r.target)
-		_, err = t.coord.RetryJob(t.turnCtx, r.jobID, r.target, t.conversation.snapshot(), t.orchestrate, nil, t.show)
+		_, err = t.coord.RetryJob(t.turnCtx, r.jobID, r.target, t.conversation.snapshot(), t.orchestrate, t.show)
 		t.refreshHandoff()
 	default:
-		_, err = t.coord.Chat(t.turnCtx, instructions+r.text, t.orchestrate, nil, t.show)
+		_, err = t.coord.Chat(t.turnCtx, instructions+r.text, t.orchestrate, t.show)
 	}
 	return err
 }

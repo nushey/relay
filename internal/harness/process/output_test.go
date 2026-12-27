@@ -74,7 +74,7 @@ func TestStreamDrainsOutputWhileWriting(t *testing.T) {
 			return err
 		}
 		return readFlood(input, func(frame *floodFrame) error { return out.Decode(frame) })
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

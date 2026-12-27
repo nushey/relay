@@ -8,26 +8,37 @@ import (
 )
 
 func (m *model) renderPanel(width, height int) ([]string, string, int, int) {
-	framed := height >= 10 && width >= 16
-	innerWidth := width
-	if framed {
-		innerWidth = max(1, width-4)
-	}
+	innerWidth, framed := panelFrame(width, height)
 
 	switch {
 	case m.permission():
 		return m.consentPanel(width, height, innerWidth, framed)
 	case m.selecting():
 		return m.selectPanel(width, height, innerWidth, framed)
-	case m.picking:
+	case m.picker == pickerModel:
 		return m.modelPanel(width, height, innerWidth, framed)
-	case m.pickingDefault:
+	case m.picker == pickerDefault:
 		return m.defaultModelPanel(width, height, innerWidth, framed)
-	case m.pickingSkill:
+	case m.picker == pickerSkill:
 		return m.skillPanel(width, height, innerWidth, framed)
 	default:
 		return m.composerPanel(width, height, innerWidth, framed)
 	}
+}
+
+func panelFrame(width, height int) (innerWidth int, framed bool) {
+	if height >= 10 && width >= 16 {
+		return max(1, width-4), true
+	}
+	return width, false
+}
+
+func chromeRows(height, jobCount int) (header, jobBar int) {
+	header = 1
+	if height >= 6 {
+		header = 2
+	}
+	return header, min(1, jobCount)
 }
 
 func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]string, string, int, int) {
@@ -35,10 +46,6 @@ func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]stri
 	choices := [][2]string{{"y", "Allow once"}, {"n", "Deny"}}
 	if m.questions[0].prompt.Session {
 		choices = [][2]string{{"y", "Allow once"}, {"s", "Allow for this session"}, {"n", "Deny"}}
-	}
-	if m.kind() == Confirm {
-		title = "Confirmation"
-		choices = [][2]string{{"y", "Yes"}, {"n", "No"}}
 	}
 	denied := choices[len(choices)-1][1]
 	var pills, keys []string
@@ -57,17 +64,11 @@ func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]stri
 	}
 	hints := strings.Join(keys, " · ") + " · Enter Confirm · Esc " + denied
 	prompt := m.questions[0].prompt
-	promptText := ""
-	if m.kind() == Confirm {
-		promptText = strings.TrimSpace(prompt.Text)
-	}
 	heading := prompt.heading()
 	if !framed {
 		label := title + " · " + plain
 		if heading != "" {
 			label = heading + " · " + plain
-		} else if promptText != "" {
-			label = strings.ReplaceAll(promptText, "\n", " ") + " · " + plain
 		}
 		rows := []string{styleAmberBold.Render(clip(label, width))}
 		return append(rows, m.consentDetail(height, width, len(rows))...), hints, 0, -1
@@ -80,11 +81,6 @@ func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]stri
 		}
 	}
 	var footer []string
-	if promptText != "" {
-		for _, line := range wrapWords(promptText, innerWidth) {
-			footer = append(footer, styleBrightBold.Render(line))
-		}
-	}
 	pillRow := strings.Join(append(pills, state), "   ")
 	if lipgloss.Width(pillRow) > innerWidth {
 		footer = append(footer, pills...)
@@ -103,11 +99,7 @@ func (m *model) consentDetail(height, width, used int) []string {
 		return nil
 	}
 	lines := wrapWords(formatDetailText(detail), width)
-	header := 1
-	if height >= 6 {
-		header = 2
-	}
-	bar := min(1, len(m.jobs))
+	header, bar := chromeRows(height, len(m.jobs))
 	window := max(1, height-header-bar-1-used-height/4)
 	overflow := len(lines) > window
 	if overflow {
@@ -260,11 +252,6 @@ func frameBox(title string, body []string, width int, border, titleStyle lipglos
 }
 
 func (m *model) editorBodyWidth() int {
-	width := max(1, m.width)
-	height := max(1, m.height)
-	innerWidth := width
-	if height >= 10 && width >= 16 {
-		innerWidth = max(1, width-4)
-	}
+	innerWidth, _ := panelFrame(max(1, m.width), max(1, m.height))
 	return max(1, innerWidth-2)
 }

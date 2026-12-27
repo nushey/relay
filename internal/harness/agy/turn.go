@@ -1,11 +1,9 @@
 package agy
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 
@@ -98,17 +96,11 @@ func (a *agent) update(data json.RawMessage) error {
 	}
 	switch event.Update.Kind {
 	case "available_commands_update":
-		seen := make(map[string]bool)
 		var skills []harness.Skill
 		for _, cmd := range event.Update.Commands {
-			name := harness.CleanSkillText(cmd.Name)
-			if name == "" || seen[name] {
-				continue
-			}
-			seen[name] = true
-			skills = append(skills, harness.Skill{Name: name, Description: harness.CleanSkillText(cmd.Description)})
+			skills = append(skills, harness.Skill{Name: cmd.Name, Description: harness.CleanSkillText(cmd.Description)})
 		}
-		slices.SortFunc(skills, func(x, y harness.Skill) int { return cmp.Compare(x.Name, y.Name) })
+		skills = harness.NormalizeSkills(skills)
 		a.stateMu.Lock()
 		a.skills = skills
 		a.stateMu.Unlock()

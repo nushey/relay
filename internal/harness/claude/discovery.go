@@ -49,21 +49,19 @@ func discover(ctx context.Context, command launcher) (harness.Models, error) {
 		if len(models.Items) == 0 {
 			return errors.New("Claude Code did not report available model identifiers")
 		}
-		seenSkill := map[string]bool{}
+		var skills []harness.Skill
 		for _, cmd := range response.Commands {
-			name := harness.CleanSkillText(cmd.Name)
-			if cmd.Builtin || name == "" || seenSkill[name] {
+			if cmd.Builtin {
 				continue
 			}
-			seenSkill[name] = true
-			models.Skills = append(models.Skills, harness.Skill{
-				Name:        name,
+			skills = append(skills, harness.Skill{
+				Name:        cmd.Name,
 				Description: cmp.Or(harness.CleanSkillText(cmd.MenuDescription), harness.CleanSkillText(cmd.Description)),
 			})
 		}
-		slices.SortFunc(models.Skills, func(a, b harness.Skill) int { return cmp.Compare(a.Name, b.Name) })
+		models.Skills = harness.NormalizeSkills(skills)
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		return harness.Models{}, err
 	}

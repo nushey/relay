@@ -27,19 +27,19 @@ func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui
 	if !resuming {
 		ui.SetStatus(tui.Status{Loading: "Starting…"})
 	}
-	store, err := session.OpenStore(ctx)
-	if err != nil {
+	fail := func(err error) error {
 		if !resuming {
 			ui.SetStatus(tui.Status{})
 		}
 		return err
 	}
+	store, err := session.OpenStore(ctx)
+	if err != nil {
+		return fail(err)
+	}
 	release, err := store.Lock()
 	if err != nil {
-		if !resuming {
-			ui.SetStatus(tui.Status{})
-		}
-		return err
+		return fail(err)
 	}
 	defer release()
 	a := newApp(store, ask, ui)
@@ -135,9 +135,7 @@ func (a *app) start(ctx context.Context, args []string) error {
 		a.system(help)
 	}
 	a.announcePause()
-	if name, _ := a.conversation.active(); len(a.coord.Models()[name]) > 0 {
-		a.checkQuota(name)
-	}
+	a.checkActiveQuota()
 	a.ui.SetCycleMode(func() { a.modes.cycle(ctx) })
 	return a.converse(ctx)
 }
@@ -239,7 +237,7 @@ func (a *app) converse(ctx context.Context) error {
 				continue
 			}
 		}
-		if _, agent := a.conversation.active(); agent == nil && !(strings.HasPrefix(text, "/retry ") && a.coord.Paused != nil) {
+		if _, agent := a.conversation.active(); agent == nil && !(strings.HasPrefix(text, "/retry ") && len(a.coord.PausedJobs) > 0) {
 			a.system("Use /model CLI/model")
 			continue
 		}
@@ -251,11 +249,8 @@ func (a *app) converse(ctx context.Context) error {
 }
 
 func repoName(ctx context.Context) string {
-	if root, err := changes.Root(ctx); err == nil && root != "" {
+	if root := projectRoot(ctx); root != "" {
 		return filepath.Base(root)
-	}
-	if cwd, err := os.Getwd(); err == nil && cwd != "" {
-		return filepath.Base(cwd)
 	}
 	return ""
 }

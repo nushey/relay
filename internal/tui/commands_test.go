@@ -77,8 +77,8 @@ func TestSlashCommandAutocomplete(t *testing.T) {
 	m.draft = input{}
 	typeText(m, "/model")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !m.picking || len(chat) != 0 {
-		t.Fatalf("exact /model enter should open picker, picking=%v submitted=%d", m.picking, len(chat))
+	if m.picker != pickerModel || len(chat) != 0 {
+		t.Fatalf("exact /model enter should open picker, picker=%v submitted=%d", m.picker, len(chat))
 	}
 }
 

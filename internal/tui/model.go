@@ -7,47 +7,54 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
+type pickerMode int
+
+const (
+	pickerNone pickerMode = iota
+	pickerModel
+	pickerDefault
+	pickerSkill
+)
+
 type model struct {
-	ctx            context.Context
-	config         Config
-	events         <-chan tea.Msg
-	onCycleMode    func()
-	questions      []questionMsg
-	draft          input
-	reply          input
-	consent        string
-	consentScroll  int
-	entries        []Entry
-	status         Status
-	models         []string
-	skills         []Skill
-	work           Work
-	jobs           []JobView
-	selectedJobID  string
-	jobCycleSteps  int
-	jobScroll      int
-	jobBarRow      int
-	jobSpans       []jobSpan
-	stopping       bool
-	started        time.Time
-	now            time.Time
-	ticking        bool
-	picking        bool
-	pickingDefault bool
-	pickingSkill   bool
-	filter         input
-	selection      int
-	cmdSelection   int
-	cmdDismissed   bool
-	width          int
-	height         int
-	scroll         int
-	markdown       markdownCache
-	quitArmed      bool
-	history        []string
-	recalled       int
-	unsent         input
-	diff           *diffView
+	ctx           context.Context
+	config        Config
+	events        <-chan tea.Msg
+	onCycleMode   func()
+	questions     []questionMsg
+	draft         input
+	reply         input
+	consent       string
+	consentScroll int
+	entries       []Entry
+	status        Status
+	models        []string
+	skills        []Skill
+	work          Work
+	jobs          []JobView
+	selectedJobID string
+	jobCycleSteps int
+	jobScroll     int
+	jobBarRow     int
+	jobSpans      []jobSpan
+	stopping      bool
+	started       time.Time
+	now           time.Time
+	ticking       bool
+	picker        pickerMode
+	filter        input
+	selection     int
+	cmdSelection  int
+	cmdDismissed  bool
+	width         int
+	height        int
+	scroll        int
+	markdown      markdownCache
+	quitArmed     bool
+	history       []string
+	recalled      int
+	unsent        input
+	diff          *diffView
 }
 
 func (m *model) elapsed() string {
@@ -57,17 +64,17 @@ func (m *model) elapsed() string {
 func (m *model) clear() {
 	m.entries = nil
 	m.jobs = nil
-	m.selectedJobID = ""
-	m.jobCycleSteps = 0
-	m.jobScroll = 0
+	m.clearJobSelection()
 	m.scroll = 0
 	m.jobBarRow = -1
 	m.jobSpans = nil
-	m.picking = false
-	m.pickingDefault = false
-	m.pickingSkill = false
+	m.picker = pickerNone
 	m.filter = input{}
 	m.selection = 0
-	m.cmdSelection = 0
+	m.resetCommands()
+}
+
+func (m *model) resetCommands() {
 	m.cmdDismissed = false
+	m.cmdSelection = 0
 }

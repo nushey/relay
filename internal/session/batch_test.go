@@ -82,7 +82,7 @@ func TestBatchRunsConcurrentlyAndReportsEveryJob(t *testing.T) {
 		close(release)
 	}()
 	shown := 0
-	if answer, err := c.Chat(t.Context(), "go", turn, nil, func(Job) { shown++ }); err != nil || answer != "done" || turns != 2 || shown != 12 || c.Batch != nil {
+	if answer, err := c.Chat(t.Context(), "go", turn, func(Job) { shown++ }); err != nil || answer != "done" || turns != 2 || shown != 12 || c.Batch != nil {
 		t.Fatal(answer, err, turns, shown, c.Batch)
 	}
 }
@@ -129,7 +129,7 @@ func TestIsolatedWritersIntegrate(t *testing.T) {
 				}
 				return "", ErrPrincipal
 			}
-			if _, err := c.Chat(t.Context(), "go", turn, nil, func(Job) {}); !errors.Is(err, ErrPrincipal) {
+			if _, err := c.Chat(t.Context(), "go", turn, func(Job) {}); !errors.Is(err, ErrPrincipal) {
 				t.Fatal(err)
 			}
 			if job, _ := c.Lookup(ids[0]); job.State != test.state {
@@ -145,7 +145,7 @@ func TestIsolatedWritersIntegrate(t *testing.T) {
 					t.Error(err)
 				}
 				return "", errors.New("stop")
-			}, nil, func(Job) {})
+			}, func(Job) {})
 			if err == nil {
 				t.Fatal("expected stop")
 			}
@@ -173,7 +173,7 @@ func TestPartialFailureDisablesDelegation(t *testing.T) {
 		}
 		return "", nil
 	}
-	if _, err := c.Chat(t.Context(), "go", turn, nil, func(Job) {}); err != nil || turns != 2 {
+	if _, err := c.Chat(t.Context(), "go", turn, func(Job) {}); err != nil || turns != 2 {
 		t.Fatal(err, turns)
 	}
 }
@@ -206,7 +206,7 @@ func TestPartialQuotaKeepsBatchOpen(t *testing.T) {
 			return "", nil
 		}
 		show := func(Job) {}
-		if _, err := c.Chat(t.Context(), "go", turn, nil, show); !errors.Is(err, ErrQuota) || integrated != 1 {
+		if _, err := c.Chat(t.Context(), "go", turn, show); !errors.Is(err, ErrQuota) || integrated != 1 {
 			t.Fatal(err, integrated)
 		}
 		saved := c.Snapshot()
@@ -214,16 +214,16 @@ func TestPartialQuotaKeepsBatchOpen(t *testing.T) {
 			t.Fatal(saved)
 		}
 		c.Restore(&History{PausedJobs: saved.PausedJobs, Batch: saved.Batch})
-		if _, err := c.RetryJob(t.Context(), "nope", "b/two", History{}, turn, nil, show); err == nil {
+		if _, err := c.RetryJob(t.Context(), "nope", "b/two", History{}, turn, show); err == nil {
 			t.Fatal("unknown job retried")
 		}
 		if one {
-			if _, err := c.RetryJob(t.Context(), ids[1], "b/two", History{}, turn, nil, show); !errors.Is(err, ErrQuota) || returned != "" || len(c.PausedJobs) != 1 || c.Paused.Job != ids[0] {
+			if _, err := c.RetryJob(t.Context(), ids[1], "b/two", History{}, turn, show); !errors.Is(err, ErrQuota) || returned != "" || len(c.PausedJobs) != 1 || c.Snapshot().Paused.Job != ids[0] {
 				t.Fatal(err, returned, c.PausedJobs)
 			}
 		}
-		if _, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, nil, show); err != nil || c.Paused != nil || c.Batch != nil {
-			t.Fatal(err, c.Paused, c.Batch)
+		if _, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, show); err != nil || c.Snapshot().Paused != nil || c.Batch != nil {
+			t.Fatal(err, c.Snapshot().Paused, c.Batch)
 		}
 		for _, id := range ids {
 			if !strings.Contains(returned, id) {
@@ -245,7 +245,7 @@ func TestQuotaPauseRecordsWriterIsolation(t *testing.T) {
 			delegateAll(t, c, Request{Task: "default"}, Request{Task: "write", Access: AccessWrite}, Request{Task: "read", Access: AccessRead})
 			return "", nil
 		}
-		if _, err := c.Chat(t.Context(), "go", turn, nil, func(Job) {}); !errors.Is(err, ErrQuota) {
+		if _, err := c.Chat(t.Context(), "go", turn, func(Job) {}); !errors.Is(err, ErrQuota) {
 			t.Fatal(err)
 		}
 		paused := c.Snapshot().PausedJobs
@@ -292,7 +292,7 @@ func TestBatchCancellation(t *testing.T) {
 		delegateAll(t, c, r, r, r, r, r, r)
 		return "", nil
 	}
-	if _, err := c.Chat(ctx, "go", turn, nil, func(Job) {}); !errors.Is(err, context.Canceled) || turns != 1 || len(final) != 6 || c.Batch != nil {
+	if _, err := c.Chat(ctx, "go", turn, func(Job) {}); !errors.Is(err, context.Canceled) || turns != 1 || len(final) != 6 || c.Batch != nil {
 		t.Fatal(err, turns, len(final), c.Batch)
 	}
 	for _, job := range final {
@@ -312,7 +312,7 @@ func TestPrepareFailureFailsBatch(t *testing.T) {
 		}
 		return "", nil
 	}
-	if _, err := c.Chat(t.Context(), "go", turn, nil, func(Job) {}); err != nil {
+	if _, err := c.Chat(t.Context(), "go", turn, func(Job) {}); err != nil {
 		t.Fatal(err)
 	}
 	if job, _ := c.Lookup(id); job.State != StateFailed || job.Error != "no snapshot" {
@@ -342,7 +342,7 @@ func TestCancelOnePausedJobThenRetrySibling(t *testing.T) {
 			}
 			return "", nil
 		}
-		if _, err := c.Chat(t.Context(), "go", turn, nil, func(Job) {}); !errors.Is(err, ErrQuota) {
+		if _, err := c.Chat(t.Context(), "go", turn, func(Job) {}); !errors.Is(err, ErrQuota) {
 			t.Fatal(err)
 		}
 		stuck, _ := c.Lookup(ids[0])
@@ -371,7 +371,7 @@ func TestCancelOnePausedJobThenRetrySibling(t *testing.T) {
 			c.Hooks = hooks
 		}
 		ran = nil
-		if _, err := c.RetryJob(t.Context(), ids[1], "b/two", History{}, turn, nil, func(Job) {}); err != nil {
+		if _, err := c.RetryJob(t.Context(), ids[1], "b/two", History{}, turn, func(Job) {}); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(ran, []string{ids[1]}) || len(inputs) != 2 || c.IsPaused() || c.Batch != nil {
@@ -411,7 +411,7 @@ func TestCancelAllPausedJobsReturnsToChat(t *testing.T) {
 			}
 			return "answer", nil
 		}
-		if _, err := c.Chat(t.Context(), "go", turn, nil, func(Job) {}); !errors.Is(err, ErrQuota) {
+		if _, err := c.Chat(t.Context(), "go", turn, func(Job) {}); !errors.Is(err, ErrQuota) {
 			t.Fatal(err)
 		}
 		targets := []string{""}
@@ -440,7 +440,7 @@ func TestCancelAllPausedJobsReturnsToChat(t *testing.T) {
 		}
 		for _, next := range []*Coordinator{reload(c, History{}), c} {
 			inputs = inputs[:1]
-			if answer, err := next.Chat(t.Context(), "new", turn, nil, func(Job) {}); err != nil || answer != "answer" || !slices.Equal(inputs, []string{"go", "new"}) || runs != 2 {
+			if answer, err := next.Chat(t.Context(), "new", turn, func(Job) {}); err != nil || answer != "answer" || !slices.Equal(inputs, []string{"go", "new"}) || runs != 2 {
 				t.Fatal(answer, err, inputs, runs)
 			}
 		}
@@ -485,8 +485,8 @@ func TestCancelJobsFromLegacyPause(t *testing.T) {
 	}
 	history.Handoff = Handoff(&history)
 	c.Restore(&history)
-	if _, _, err := c.CancelJobs("nope"); err == nil || !strings.Contains(err.Error(), "nope") || c.Paused == nil {
-		t.Fatal(err, c.Paused)
+	if _, _, err := c.CancelJobs("nope"); err == nil || !strings.Contains(err.Error(), "nope") || c.Snapshot().Paused == nil {
+		t.Fatal(err, c.Snapshot().Paused)
 	}
 	if jobs, _, err := c.CancelJobs("job"); err != nil || len(jobs) != 1 || jobs[0].State != StateCancelled {
 		t.Fatal(jobs, err)
@@ -501,7 +501,7 @@ func TestCancelJobsFromLegacyPause(t *testing.T) {
 		return "", nil
 	}
 	restored := reload(c, history)
-	if _, err := restored.Chat(t.Context(), "new", turn, nil, func(Job) {}); err != nil || !slices.Equal(inputs, []string{c.Handoff + "\n\nnew"}) {
+	if _, err := restored.Chat(t.Context(), "new", turn, func(Job) {}); err != nil || !slices.Equal(inputs, []string{c.Handoff + "\n\nnew"}) {
 		t.Fatal(err, inputs)
 	}
 }

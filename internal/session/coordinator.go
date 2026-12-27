@@ -18,7 +18,6 @@ type Snapshot struct {
 }
 
 type Coordinator struct {
-	Paused             *Pause
 	PausedJobs         []Pause
 	Principal          *Pause
 	Batch              []string
@@ -51,7 +50,7 @@ func (c *Coordinator) Reset() error {
 		return err
 	}
 	clear(c.jobs)
-	c.Paused, c.PausedJobs = nil, nil
+	c.PausedJobs = nil
 	c.Principal = nil
 	c.Handoff = ""
 	c.Batch, c.queue = nil, nil
@@ -78,21 +77,17 @@ func (c *Coordinator) Models() map[string][]string { return c.models }
 func (c *Coordinator) IsPaused() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.Principal != nil || c.Paused != nil
+	return c.Principal != nil || len(c.PausedJobs) > 0
 }
 
 func (c *Coordinator) Snapshot() Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return Snapshot{clonePause(c.Paused), clonePauses(c.PausedJobs), clonePause(c.Principal), c.Handoff, slices.Clone(c.Batch), maps.Clone(c.jobs)}
+	return Snapshot{firstPause(c.PausedJobs), clonePauses(c.PausedJobs), clonePause(c.Principal), c.Handoff, slices.Clone(c.Batch), maps.Clone(c.jobs)}
 }
 
 func (c *Coordinator) Amend(job Job) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := c.jobs[job.ID]; ok {
-		c.jobs[job.ID] = job
-	}
+	c.amend(job.ID, func(current *Job) { *current = job })
 }
 
 func (c *Coordinator) Restore(h *History) {
@@ -108,16 +103,15 @@ func (c *Coordinator) Restore(h *History) {
 			c.Batch = append(c.Batch, pause.Job)
 		}
 	}
-	c.syncPaused()
 	for _, j := range h.Jobs {
 		c.jobs[j.ID] = j
 	}
 }
 
-func (c *Coordinator) syncPaused() {
-	c.Paused = nil
-	if len(c.PausedJobs) > 0 {
-		first := c.PausedJobs[0]
-		c.Paused = &first
+func firstPause(list []Pause) *Pause {
+	if len(list) == 0 {
+		return nil
 	}
+	first := list[0].clone()
+	return &first
 }

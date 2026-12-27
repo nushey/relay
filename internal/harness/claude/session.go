@@ -73,39 +73,46 @@ func newSessionID() string {
 }
 
 func initialize(in *json.Encoder, out *json.Decoder, redact func(string) string, inspect func(frame) error) (json.RawMessage, error) {
-	if err := in.Encode(map[string]any{
-		"type": "control_request", "request_id": "relay-init",
-		"request": map[string]string{"subtype": "initialize"},
-	}); err != nil {
+	response, err := control(in, out, "relay-init", "initialize", inspect)
+	if err != nil {
 		return nil, err
+	}
+	if response.Subtype != "success" {
+		return nil, initializeFailed(redact(cmp.Or(response.Error, response.Subtype)))
+	}
+	return response.Response, nil
+}
+
+func control(in *json.Encoder, out *json.Decoder, id, subtype string, inspect func(frame) error) (controlResponse, error) {
+	if err := in.Encode(map[string]any{
+		"type": "control_request", "request_id": id,
+		"request": map[string]string{"subtype": subtype},
+	}); err != nil {
+		return controlResponse{}, err
 	}
 	for {
 		var event frame
 		if err := out.Decode(&event); err != nil {
-			return nil, err
+			return controlResponse{}, err
 		}
 		if inspect != nil {
 			if err := inspect(event); err != nil {
-				return nil, err
+				return controlResponse{}, err
 			}
 		}
 		switch event.Type {
 		case "control_request":
 			if err := answerRequest(in, event, harness.Options{}, ""); err != nil {
-				return nil, err
+				return controlResponse{}, err
 			}
 		case "control_response":
 			var response controlResponse
 			if err := json.Unmarshal(event.Response, &response); err != nil {
-				return nil, err
+				return controlResponse{}, err
 			}
-			if response.RequestID != "relay-init" {
-				continue
+			if response.RequestID == id {
+				return response, nil
 			}
-			if response.Subtype != "success" {
-				return nil, initializeFailed(redact(cmp.Or(response.Error, response.Subtype)))
-			}
-			return response.Response, nil
 		}
 	}
 }
@@ -135,7 +142,7 @@ func checkResumable(ctx context.Context, command launcher, id string, options ha
 			return initializeFailed(options.Redact(cmp.Or(detail, event.Subtype)))
 		})
 		return err
-	})
+	}, nil)
 }
 
 func (f frame) missing() bool {

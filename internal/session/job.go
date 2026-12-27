@@ -13,17 +13,17 @@ const (
 )
 
 const (
-	batchLimit  = 8
+	BatchLimit  = 8
 	workerLimit = 4
 )
 
 type Request struct {
 	Harness string `json:"harness,omitempty"`
 	Model   string `json:"model,omitempty"`
-	Effort  string `json:"effort,omitempty"`
+	Effort  string `json:"effort,omitempty" jsonschema:"reasoning effort level supported by the target model; omit for the model default"`
 	Task    string `json:"task"`
 	Context string `json:"context,omitempty"`
-	Access  Access `json:"access,omitempty"`
+	Access  Access `json:"access,omitempty" jsonschema:"read for work that changes no files, write (default) otherwise"`
 }
 
 type JobState string
@@ -71,7 +71,7 @@ type Attempt struct {
 	Isolated bool       `json:"isolated,omitempty"`
 }
 
-// AttemptError carries what an interrupted Turn or Worker call observed, so the coordinator stores it
+// AttemptError carries what an interrupted Turn or BatchHooks.Run call observed, so the coordinator stores it
 // with the pause it records. For workers the coordinator fills in the target from the job.
 type AttemptError struct {
 	Attempt Attempt

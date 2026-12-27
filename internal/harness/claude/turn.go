@@ -198,7 +198,7 @@ func runTurn(ctx context.Context, command launcher, args []string, expected, tas
 				return nil
 			}
 		}
-	}, effortInspections(options.Effort)...)
+	}, effortInspection(options.Effort))
 	if cause := context.Cause(streamCtx); cause != nil && ctx.Err() == nil {
 		switch {
 		case !errors.Is(cause, errContextTimeout):
@@ -212,16 +212,16 @@ func runTurn(ctx context.Context, command launcher, args []string, expected, tas
 
 var effortWarning = regexp.MustCompile(`(?i)warning: (unknown|invalid) --effort value`)
 
-func effortInspections(effort string) []func(string) error {
+func effortInspection(effort string) func(string) error {
 	if effort == "" {
 		return nil
 	}
-	return []func(string) error{func(stderr string) error {
+	return func(stderr string) error {
 		if !effortWarning.MatchString(stderr) {
 			return nil
 		}
 		return harness.NewError("claude", harness.KindEffortRejected, fmt.Sprintf("Claude Code rejected effort %q", effort), nil)
-	}}
+	}
 }
 
 func (a *activeTurn) readContext(out *json.Decoder, answer func(frame)) {

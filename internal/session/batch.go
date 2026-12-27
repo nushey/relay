@@ -25,19 +25,7 @@ type BatchHooks interface {
 	Integrate(ctx context.Context, plan BatchPlan, jobs []Job) (BatchOutcome, error)
 }
 
-type workerHooks Worker
-
-func (workerHooks) Prepare(context.Context, []Job) (BatchPlan, error) { return BatchPlan{}, nil }
-
-func (w workerHooks) Run(ctx context.Context, _ BatchPlan, job Job, task string) (string, string, error) {
-	return w(ctx, job, task)
-}
-
-func (workerHooks) Integrate(context.Context, BatchPlan, []Job) (BatchOutcome, error) {
-	return BatchOutcome{}, nil
-}
-
-func (c *Coordinator) execute(ctx context.Context, hooks BatchHooks, limit int, ids []string, retry *retryContext, show func(Job)) {
+func (c *Coordinator) execute(ctx context.Context, hooks BatchHooks, ids []string, retry *retryContext, show func(Job)) {
 	plan, err := hooks.Prepare(ctx, c.batch(ids))
 	if ctx.Err() == nil && err != nil {
 		for _, id := range ids {
@@ -52,7 +40,7 @@ func (c *Coordinator) execute(ctx context.Context, hooks BatchHooks, limit int, 
 	done := make(chan outcome)
 	next, active := 0, 0
 	for {
-		for active < limit && next < len(ids) && ctx.Err() == nil {
+		for active < workerLimit && next < len(ids) && ctx.Err() == nil {
 			job := c.update(ids[next], func(job *Job) { job.State = StateRunning })
 			next++
 			active++
@@ -89,7 +77,6 @@ func (c *Coordinator) execute(ctx context.Context, hooks BatchHooks, limit int, 
 				}
 				attempts := append(slices.Clip(earlier), attempt)
 				c.PausedJobs = append(c.PausedJobs, Pause{Input: job.Task, Job: job.ID, Attempts: attempts})
-				c.syncPaused()
 			case o.err != nil:
 				job.State, job.Error = StateFailed, o.err.Error()
 			case plan.Isolated && job.Access == AccessWrite:
@@ -197,10 +184,9 @@ func (c *Coordinator) CancelJobs(id string) ([]Job, func(), error) {
 		}
 		return nil, nil, errors.New("no paused delegation")
 	}
-	paused, pausedJobs, handoff := c.Paused, c.PausedJobs, c.Handoff
+	pausedJobs, handoff := c.PausedJobs, c.Handoff
 	batch, warnings, blocked := c.Batch, c.warnings, c.blocked
 	c.PausedJobs = kept
-	c.syncPaused()
 	c.closeBatch()
 	return cancelled, func() {
 		c.mu.Lock()
@@ -208,7 +194,7 @@ func (c *Coordinator) CancelJobs(id string) ([]Job, func(), error) {
 		for _, job := range previous {
 			c.jobs[job.ID] = job
 		}
-		c.Paused, c.PausedJobs, c.Handoff = paused, pausedJobs, handoff
+		c.PausedJobs, c.Handoff = pausedJobs, handoff
 		c.Batch, c.warnings, c.blocked = batch, warnings, blocked
 	}, nil
 }

@@ -546,7 +546,6 @@ func pausedWriters(t *testing.T) (*parallelRun, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	quota := map[string]int{"b": 1, "c": 1}
-	var ran []string
 	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
 		name := taskName(task)
 		mu.Lock()
@@ -557,31 +556,8 @@ func pausedWriters(t *testing.T) (*parallelRun, func() []string) {
 		}
 		return "done", put(cmp.Or(options.WorkDir, "."), name+".txt", name+"\n")
 	}, []string{"a", "b", "c"})
-	open := r.subagent
-	r.subagent = func(ctx context.Context, options harness.Options, name, model, resume string) (harness.Agent, error) {
-		agent, err := open(ctx, options, name, model, resume)
-		if err != nil {
-			return nil, err
-		}
-		worker := agent.(*harnesstest.Agent)
-		turn := worker.OnTurn
-		worker.OnTurn = func(ctx context.Context, task string) (string, error) {
-			mu.Lock()
-			ran = append(ran, taskName(task)+" "+name+"/"+model)
-			mu.Unlock()
-			return turn(ctx, task)
-		}
-		return worker, nil
-	}
+	take := r.trackWorkers()
 	r.run(t, "write")
-	take := func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		got := ran
-		ran = nil
-		slices.Sort(got)
-		return got
-	}
 	take()
 	return r, take
 }

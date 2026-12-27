@@ -27,7 +27,7 @@ func TestStartupDefaultResolution(t *testing.T) {
 
 	t.Run("uses saved default", func(t *testing.T) {
 		store := tempStore(t, false)
-		if err := store.SaveDefaultModel("claude/sonnet"); err != nil {
+		if err := store.SaveDefault("claude/sonnet", ""); err != nil {
 			t.Fatal(err)
 		}
 		var out strings.Builder
@@ -40,7 +40,7 @@ func TestStartupDefaultResolution(t *testing.T) {
 
 	t.Run("explicit arg overrides default", func(t *testing.T) {
 		store := tempStore(t, false)
-		if err := store.SaveDefaultModel("claude/sonnet"); err != nil {
+		if err := store.SaveDefault("claude/sonnet", ""); err != nil {
 			t.Fatal(err)
 		}
 		var out strings.Builder
@@ -53,7 +53,7 @@ func TestStartupDefaultResolution(t *testing.T) {
 
 	t.Run("unavailable default warns and falls back", func(t *testing.T) {
 		store := tempStore(t, false)
-		if err := store.SaveDefaultModel("claude/removed"); err != nil {
+		if err := store.SaveDefault("claude/removed", ""); err != nil {
 			t.Fatal(err)
 		}
 		var out strings.Builder
@@ -106,7 +106,7 @@ func TestStartupDefaultResolution(t *testing.T) {
 
 	t.Run("resumed session keeps its own target", func(t *testing.T) {
 		store := tempStore(t, false)
-		if err := store.SaveDefaultModel("claude/sonnet"); err != nil {
+		if err := store.SaveDefault("claude/sonnet", ""); err != nil {
 			t.Fatal(err)
 		}
 		var out strings.Builder

@@ -41,7 +41,7 @@ func TestDefaultCommandSaveAndClearWithoutSwitching(t *testing.T) {
 	if handled, err := a.command(t.Context(), "/default x"); !handled || err != nil {
 		t.Fatalf("/default x failed: %v %v", handled, err)
 	}
-	if saved, err := store.DefaultModel(); err != nil || saved != "alt/x" {
+	if saved, _, err := store.Default(); err != nil || saved != "alt/x" {
 		t.Fatalf("saved default = %q, err=%v", saved, err)
 	}
 	if a.defaultTarget != "alt/x" || statuses[len(statuses)-1].DefaultTarget != "alt/x" {
@@ -63,7 +63,7 @@ func TestDefaultCommandSaveAndClearWithoutSwitching(t *testing.T) {
 	if handled, err := a.command(t.Context(), "/default -"); !handled || err != nil {
 		t.Fatalf("clear default failed: %v %v", handled, err)
 	}
-	if saved, err := store.DefaultModel(); err != nil || saved != "" {
+	if saved, _, err := store.Default(); err != nil || saved != "" {
 		t.Fatalf("default not cleared: %q err=%v", saved, err)
 	}
 	if a.defaultTarget != "" || statuses[len(statuses)-1].DefaultTarget != "" {

@@ -1,7 +1,6 @@
 package codex
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -441,14 +440,9 @@ func recordReplies(requests []string) {
 	for _, request := range requests {
 		fmt.Println(request)
 	}
-	var stream []byte
-	chunk := make([]byte, 4096)
-	for bytes.Count(stream, []byte("\n")) < len(requests) {
-		n, err := os.Stdin.Read(chunk)
-		if err != nil {
-			os.Exit(2)
-		}
-		stream = append(stream, chunk[:n]...)
+	stream, err := harnesstest.ReadLines(os.Stdin, len(requests))
+	if err != nil {
+		os.Exit(2)
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"id": "recorded", "result": string(stream)})
 	os.Exit(0)

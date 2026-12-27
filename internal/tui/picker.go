@@ -8,17 +8,13 @@ import (
 )
 
 func (m *model) pick() {
-	m.picking = true
-	m.pickingDefault = false
-	m.pickingSkill = false
+	m.picker = pickerModel
 	m.filter = input{}
 	m.selection = max(0, slices.Index(m.models, m.status.Target))
 }
 
 func (m *model) pickDefault() {
-	m.pickingDefault = true
-	m.picking = false
-	m.pickingSkill = false
+	m.picker = pickerDefault
 	m.filter = input{}
 	m.selection = 0
 	if m.status.DefaultTarget != "" {
@@ -32,9 +28,7 @@ func (m *model) pickDefault() {
 }
 
 func (m *model) pickSkill() {
-	m.pickingSkill = true
-	m.picking = false
-	m.pickingDefault = false
+	m.picker = pickerSkill
 	m.filter = input{}
 	m.selection = 0
 }
@@ -57,8 +51,12 @@ type defaultOption struct {
 	value string
 }
 
+func (m *model) filterQuery() string {
+	return strings.ToLower(strings.TrimSpace(string(m.filter.text)))
+}
+
 func (m *model) defaultMatches() []defaultOption {
-	filter := strings.ToLower(strings.TrimSpace(string(m.filter.text)))
+	filter := m.filterQuery()
 	var list []defaultOption
 	if m.status.DefaultTarget != "" && strings.Contains(strings.ToLower(clearDefaultLabel), filter) {
 		list = append(list, defaultOption{label: clearDefaultLabel, value: "-"})
@@ -75,7 +73,7 @@ func (m *model) selectMatches() []SelectOption {
 	if !m.selecting() {
 		return nil
 	}
-	filter := strings.ToLower(strings.TrimSpace(string(m.filter.text)))
+	filter := m.filterQuery()
 	var list []SelectOption
 	for _, opt := range m.questions[0].prompt.Options {
 		if strings.Contains(strings.ToLower(opt.Label), filter) {
@@ -86,7 +84,7 @@ func (m *model) selectMatches() []SelectOption {
 }
 
 func (m *model) matches() []string {
-	filter := strings.ToLower(strings.TrimSpace(string(m.filter.text)))
+	filter := m.filterQuery()
 	var list []string
 	for _, item := range m.models {
 		if strings.Contains(strings.ToLower(item), filter) {
@@ -97,7 +95,7 @@ func (m *model) matches() []string {
 }
 
 func (m *model) skillMatches() []Skill {
-	filter := strings.ToLower(strings.TrimSpace(string(m.filter.text)))
+	filter := m.filterQuery()
 	var list []Skill
 	for _, item := range m.skills {
 		if filter == "" ||
@@ -144,62 +142,51 @@ func (m *model) selectKey(key tea.KeyPressMsg) {
 	}
 }
 
-func (m *model) modelKey(key tea.KeyPressMsg) {
-	matches := m.matches()
+func (m *model) pickerKey(key tea.KeyPressMsg, count int, choose func()) {
 	switch key.String() {
 	case "enter":
-		if len(matches) > 0 && m.chat() {
-			m.picking = false
-			command := matches[m.selection]
-			if m.config.FormatPick != nil {
-				command = m.config.FormatPick(command)
-			}
-			m.answer(command, RoleUser, command)
+		if count > 0 && m.chat() {
+			m.picker = pickerNone
+			choose()
 		}
 	case "esc":
-		m.picking = false
+		m.picker = pickerNone
 	default:
-		m.navigate(key, len(matches))
+		m.navigate(key, count)
 	}
+}
+
+func (m *model) modelKey(key tea.KeyPressMsg) {
+	matches := m.matches()
+	m.pickerKey(key, len(matches), func() {
+		command := matches[m.selection]
+		if m.config.FormatPick != nil {
+			command = m.config.FormatPick(command)
+		}
+		m.answer(command, RoleUser, command)
+	})
 }
 
 func (m *model) defaultModelKey(key tea.KeyPressMsg) {
 	matches := m.defaultMatches()
-	switch key.String() {
-	case "enter":
-		if len(matches) > 0 && m.chat() {
-			m.pickingDefault = false
-			command := matches[m.selection].value
-			if m.config.FormatDefault != nil {
-				command = m.config.FormatDefault(command)
-			}
-			m.answer(command, RoleUser, command)
+	m.pickerKey(key, len(matches), func() {
+		command := matches[m.selection].value
+		if m.config.FormatDefault != nil {
+			command = m.config.FormatDefault(command)
 		}
-	case "esc":
-		m.pickingDefault = false
-	default:
-		m.navigate(key, len(matches))
-	}
+		m.answer(command, RoleUser, command)
+	})
 }
 
 func (m *model) skillKey(key tea.KeyPressMsg) {
 	matches := m.skillMatches()
-	switch key.String() {
-	case "enter":
-		if len(matches) > 0 && m.chat() {
-			m.pickingSkill = false
-			command := matches[m.selection].Name
-			if m.config.FormatSkill != nil {
-				command = m.config.FormatSkill(command)
-			}
-			runes := []rune(command)
-			m.draft = input{text: runes, pos: len(runes)}
-			m.cmdDismissed = false
-			m.cmdSelection = 0
+	m.pickerKey(key, len(matches), func() {
+		command := matches[m.selection].Name
+		if m.config.FormatSkill != nil {
+			command = m.config.FormatSkill(command)
 		}
-	case "esc":
-		m.pickingSkill = false
-	default:
-		m.navigate(key, len(matches))
-	}
+		runes := []rune(command)
+		m.draft = input{text: runes, pos: len(runes)}
+		m.resetCommands()
+	})
 }

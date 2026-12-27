@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-func Stream(ctx context.Context, spec Spec, grace time.Duration, exchange func(*json.Encoder, *json.Decoder) error, inspections ...func(stderr string) error) error {
-	watch := &stderrWatch{inspections: inspections}
+func Stream(ctx context.Context, spec Spec, grace time.Duration, exchange func(*json.Encoder, *json.Decoder) error, inspect func(stderr string) error) error {
+	watch := &stderrWatch{inspect: inspect}
 	spec.watch = watch
 	proc, err := launch(ctx, spec)
 	if err != nil {

@@ -136,14 +136,13 @@ func (m *model) setModels(msg modelsMsg) {
 		}
 	}
 	m.models = list
-	if len(m.models) == 0 {
-		m.picking = false
-		m.pickingDefault = false
+	if len(m.models) == 0 && m.picker != pickerSkill {
+		m.picker = pickerNone
 	}
-	if m.picking {
+	if m.picker == pickerModel {
 		m.selection = max(0, min(m.selection, len(m.matches())-1))
 	}
-	if m.pickingDefault {
+	if m.picker == pickerDefault {
 		m.selection = max(0, min(m.selection, len(m.defaultMatches())-1))
 	}
 }
@@ -159,10 +158,10 @@ func (m *model) setSkills(msg skillsMsg) {
 		}
 	}
 	m.skills = list
-	if len(m.skills) == 0 {
-		m.pickingSkill = false
+	if len(m.skills) == 0 && m.picker == pickerSkill {
+		m.picker = pickerNone
 	}
-	if m.pickingSkill {
+	if m.picker == pickerSkill {
 		m.selection = max(0, min(m.selection, len(m.skillMatches())-1))
 	}
 }
@@ -203,15 +202,14 @@ func (m *model) paste(content string) {
 	if m.viewingDiff() {
 		return
 	}
-	if m.picking || m.pickingDefault || m.pickingSkill || m.selecting() {
+	if m.picker != pickerNone || m.selecting() {
 		m.filter.insert(strings.ReplaceAll(safeText(content), "\n", " "))
 		m.selection = 0
 	} else if !m.permission() {
 		editor := m.editor()
 		editor.insert(safeInput(content))
 		if editor == &m.draft {
-			m.cmdDismissed = false
-			m.cmdSelection = 0
+			m.resetCommands()
 		}
 	}
 }

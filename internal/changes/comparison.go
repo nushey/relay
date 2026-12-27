@@ -339,9 +339,5 @@ func BranchPatch(ctx context.Context, base BaseInfo) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var previews string
-	if len(c.untracked) > 0 {
-		previews = untracked(c.root, strings.Join(c.untracked, "\x00"))
-	}
-	return strings.Trim(strings.TrimRight(patch, "\r\n")+"\n"+previews, "\n"), nil
+	return strings.Trim(strings.TrimRight(patch, "\r\n")+"\n"+untracked(c.root, c.untracked), "\n"), nil
 }

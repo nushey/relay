@@ -22,15 +22,6 @@ type Channel struct {
 	Secret   string
 }
 
-type delegateRequest struct {
-	Harness string `json:"harness,omitempty"`
-	Model   string `json:"model,omitempty"`
-	Effort  string `json:"effort,omitempty" jsonschema:"reasoning effort level supported by the target model; omit for the model default"`
-	Task    string `json:"task"`
-	Context string `json:"context,omitempty"`
-	Access  string `json:"access,omitempty" jsonschema:"read for work that changes no files, write (default) otherwise"`
-}
-
 type query struct {
 	ID string `json:"id"`
 }
@@ -109,17 +100,10 @@ func Listen(c *session.Coordinator) (Channel, func() error, error) {
 		case "/list_models":
 			response = catalog{Models: c.Models()}
 		case "/delegate":
-			var req delegateRequest
+			var req session.Request
 			if err = decoder.Decode(&req); err == nil {
 				var job session.Job
-				job, err = c.Delegate(session.Request{
-					Harness: req.Harness,
-					Model:   req.Model,
-					Effort:  req.Effort,
-					Task:    req.Task,
-					Context: req.Context,
-					Access:  session.Access(req.Access),
-				})
+				job, err = c.Delegate(req)
 				response = public(job, channel.Secret)
 			}
 		case "/agent_status", "/agent_result":

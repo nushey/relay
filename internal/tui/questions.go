@@ -25,13 +25,9 @@ func (m *model) question() bool { return m.kind() == Question }
 
 func (m *model) selecting() bool { return m.kind() == Select }
 
-func (m *model) permission() bool { return m.kind() == Permission || m.kind() == Confirm }
+func (m *model) permission() bool { return m.kind() == Permission }
 
 func (m *model) decide(choice string) {
-	if m.kind() == Confirm {
-		m.answer(choice, RoleSystem, map[string]string{"y": "Yes", "n": "No"}[choice])
-		return
-	}
 	m.collapsePermission(choice)
 	m.answerQuiet(choice)
 }
@@ -126,14 +122,10 @@ func (m *model) addQuestion(msg questionMsg) {
 	m.questions = append(m.questions, msg)
 	if msg.prompt.Kind != Chat {
 		m.scroll = 0
-		m.selectedJobID = ""
-		m.jobCycleSteps = 0
-		m.jobScroll = 0
+		m.clearJobSelection()
 	}
 	if msg.prompt.Kind == Select {
-		m.picking = false
-		m.pickingDefault = false
-		m.pickingSkill = false
+		m.picker = pickerNone
 		if len(m.questions) == 1 {
 			m.initSelect()
 		}
