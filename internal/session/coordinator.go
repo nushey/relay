@@ -87,11 +87,7 @@ func (c *Coordinator) Snapshot() Snapshot {
 }
 
 func (c *Coordinator) Amend(job Job) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := c.jobs[job.ID]; ok {
-		c.jobs[job.ID] = job
-	}
+	c.amend(job.ID, func(current *Job) { *current = job })
 }
 
 func (c *Coordinator) Restore(h *History) {

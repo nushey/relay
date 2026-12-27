@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -36,8 +35,7 @@ func MergeCommits(ctx context.Context, root, baseCommit, currentCommit, workerCo
 	out, err := git(ctx, root, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", currentCommit, workerCommit)
 	records := splitNUL(out)
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 1 && len(records) > 1 {
+		if exitedOne(err) && len(records) > 1 {
 			return "", records[1:], nil
 		}
 		return "", nil, err
@@ -83,8 +81,7 @@ func caseCollision(from, to []string) error {
 
 func CheckCaseCollision(ctx context.Context, root, fromCommit, toCommit string) error {
 	insensitive, err := git(ctx, root, "config", "--bool", "core.ignorecase")
-	var exit *exec.ExitError
-	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+	if err != nil && !exitedOne(err) {
 		return err
 	}
 	if strings.TrimSpace(insensitive) != "true" {

@@ -185,10 +185,10 @@ func copyIndex(from, to string) error {
 	return os.Chtimes(to, info.ModTime(), info.ModTime())
 }
 
-func untracked(root, files string) string {
+func untracked(root string, names []string) string {
 	var entries []string
 	total := 0
-	for _, name := range splitNUL(files) {
+	for _, name := range names {
 		file, ok := previewUntracked(root, name, &total)
 		switch {
 		case !ok:

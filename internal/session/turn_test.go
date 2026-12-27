@@ -728,10 +728,14 @@ func TestCancelledResumeDropsResolvedNoticeAndActivity(t *testing.T) {
 	}
 }
 
-func reload(c *Coordinator, h History) *Coordinator {
-	s := c.Snapshot()
+func withSnapshot(h History, s Snapshot) History {
 	h.Paused, h.PausedJobs, h.Principal = s.Paused, s.PausedJobs, s.Principal
 	h.Batch, h.Handoff, h.Jobs = s.Batch, s.Handoff, slices.Collect(maps.Values(s.Jobs))
+	return h
+}
+
+func reload(c *Coordinator, h History) *Coordinator {
+	h = withSnapshot(h, c.Snapshot())
 	restored := New(c.Models())
 	restored.Hooks = c.Hooks
 	restored.Restore(&h)

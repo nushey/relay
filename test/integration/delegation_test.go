@@ -190,15 +190,11 @@ func TestInterruptedTurnHandoffAcrossProcesses(t *testing.T) {
 	}
 
 	run([]string{"codex/requested-model"}, interruptedRequest)
-	store, err := session.OpenStore(ctx)
-	if err != nil {
-		t.Fatal(err)
+	listed := onlySession(t)
+	if listed.Principal == nil {
+		t.Fatalf("session = %+v, want it paused", listed)
 	}
-	sessions, _, err := store.List()
-	if err != nil || len(sessions) != 1 || sessions[0].Principal == nil {
-		t.Fatalf("sessions = %+v, err = %v, want one paused session", sessions, err)
-	}
-	pause := sessions[0].Principal
+	pause := listed.Principal
 	wantAttempts := []session.Attempt{{Harness: "codex", Model: "requested-model", Activity: []session.Activity{
 		{Action: "edit", Done: true, Paths: []string{interruptedPath}},
 		{Action: "command"},
@@ -210,7 +206,7 @@ func TestInterruptedTurnHandoffAcrossProcesses(t *testing.T) {
 	if !strings.HasSuffix(pause.Input, "\n\n"+interruptedRequest) {
 		t.Fatalf("saved pending input = %q", pause.Input)
 	}
-	saved := readSavedSession(t, sessions[0].ID)
+	saved := readSavedSession(t, listed.ID)
 
 	run([]string{"resume"}, "/model claude/detected-provider-model")
 	if len(replies) != 1 {
@@ -357,6 +353,15 @@ func (r recovery) run(args []string, quota string, steps ...string) recoveryRun 
 func (r recovery) saved() session.History {
 	t := r.t
 	t.Helper()
+	var saved session.History
+	if err := json.Unmarshal([]byte(readSavedSession(t, onlySession(t).ID)), &saved); err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+func onlySession(t *testing.T) session.History {
+	t.Helper()
 	store, err := session.OpenStore(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -365,11 +370,7 @@ func (r recovery) saved() session.History {
 	if err != nil || len(sessions) != 1 {
 		t.Fatalf("sessions = %+v, err = %v, want one", sessions, err)
 	}
-	var saved session.History
-	if err := json.Unmarshal([]byte(readSavedSession(t, sessions[0].ID)), &saved); err != nil {
-		t.Fatal(err)
-	}
-	return saved
+	return sessions[0]
 }
 
 func (r recovery) pausedPrincipal() session.Pause {

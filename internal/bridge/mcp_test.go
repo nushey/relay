@@ -152,11 +152,11 @@ func TestIsolatedHandoff(t *testing.T) {
 	}
 	var job session.Job
 	calls := 0
-	request := delegateRequest{Model: "candidate", Task: "do this", Context: "in this project"}
+	request := session.Request{Model: "candidate", Task: "do this", Context: "in this project"}
 	turn := func(ctx context.Context, input string) (string, error) {
 		calls++
 		if calls == 1 {
-			invalid := delegateRequest{Model: "unknown", Task: "do this"}
+			invalid := session.Request{Model: "unknown", Task: "do this"}
 			if call(ctx, "delegate", invalid, &job) == nil {
 				t.Fatal("unavailable model accepted")
 			}
@@ -253,7 +253,7 @@ func TestChainedDelegationsOverMCP(t *testing.T) {
 			return "all done", nil
 		}
 		var job session.Job
-		request := delegateRequest{Model: "candidate", Task: "step " + strconv.Itoa(turns)}
+		request := session.Request{Model: "candidate", Task: "step " + strconv.Itoa(turns)}
 		if err := call(ctx, "delegate", request, &job); err != nil || job.State != session.StateQueued {
 			t.Fatal(job, err)
 		}
@@ -310,8 +310,8 @@ func TestParallelBatchOverMCP(t *testing.T) {
 	call := connect(t, ch)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	request := func(access string) delegateRequest {
-		return delegateRequest{Model: "candidate", Task: "review", Access: access}
+	request := func(access string) session.Request {
+		return session.Request{Model: "candidate", Task: "review", Access: session.Access(access)}
 	}
 	var ids []string
 	turn := func(ctx context.Context, input string) (string, error) {
@@ -401,11 +401,11 @@ func TestDelegateEffortOverMCP(t *testing.T) {
 	call := connect(t, ch)
 	turn := func(ctx context.Context, _ string) (string, error) {
 		var out map[string]any
-		err := call(ctx, "delegate", delegateRequest{Model: "candidate", Task: "t", Effort: "max"}, &out)
+		err := call(ctx, "delegate", session.Request{Model: "candidate", Task: "t", Effort: "max"}, &out)
 		if err == nil {
 			t.Fatal("unsupported effort accepted", out)
 		}
-		if err := call(ctx, "delegate", delegateRequest{Model: "candidate", Task: "t", Effort: "high"}, &out); err != nil || out["effort"] != "high" {
+		if err := call(ctx, "delegate", session.Request{Model: "candidate", Task: "t", Effort: "high"}, &out); err != nil || out["effort"] != "high" {
 			t.Fatal(out, err)
 		}
 		id, _ := out["id"].(string)

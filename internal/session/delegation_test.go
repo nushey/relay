@@ -79,12 +79,8 @@ func TestDelegateKeepsTheTaskBoundaryAcrossReloadAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot := c.Snapshot()
-	h := &History{PausedJobs: snapshot.PausedJobs, Batch: snapshot.Batch}
-	for _, job := range snapshot.Jobs {
-		h.Jobs = append(h.Jobs, job)
-	}
-	if err := store.Save(h); err != nil {
+	h := withSnapshot(History{}, c.Snapshot())
+	if err := store.Save(&h); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := store.Load(h.ID)

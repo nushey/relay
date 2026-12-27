@@ -20,10 +20,10 @@ const (
 type Request struct {
 	Harness string `json:"harness,omitempty"`
 	Model   string `json:"model,omitempty"`
-	Effort  string `json:"effort,omitempty"`
+	Effort  string `json:"effort,omitempty" jsonschema:"reasoning effort level supported by the target model; omit for the model default"`
 	Task    string `json:"task"`
 	Context string `json:"context,omitempty"`
-	Access  Access `json:"access,omitempty"`
+	Access  Access `json:"access,omitempty" jsonschema:"read for work that changes no files, write (default) otherwise"`
 }
 
 type JobState string
