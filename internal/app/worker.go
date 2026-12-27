@@ -43,6 +43,7 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 		})
 		if err != nil {
 			if harness.Quota(err) {
+				a.limits.invalidate(job.Harness)
 				return "", "", session.ErrQuota
 			}
 			return "", "", err
@@ -68,6 +69,7 @@ func (a *app) worker(ctx context.Context, job session.Job, task string, tree *wr
 	text, err := worker.Turn(turn, task)
 	observed := worker.Model()
 	if harness.Quota(err) {
+		a.limits.invalidate(job.Harness)
 		err = &session.AttemptError{Attempt: session.Attempt{Activity: log.list()}, Err: fmt.Errorf("%w: %w", session.ErrQuota, err)}
 	}
 	return text, observed, err

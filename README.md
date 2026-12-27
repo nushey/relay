@@ -22,6 +22,7 @@ Relay is a terminal chat for **Codex**, **Claude Code**, and **Antigravity**. Sw
 - **Local CLIs, no API keys:** Uses your installed `codex`, `claude`, and `agy` subscriptions directly without copying configs or credentials.
 - **One conversation across models:** Switch anytime with `F2` or `/model`. Relay sends a capped handoff of messages, replies, and recent delegations—keep secrets out of chat. The active model also gets a read-only `session_history` MCP tool to search the full chat and earlier `/renew` chains (`/new` and `/clear` start fresh; delegated agents do not get it).
 - **Parallel delegation:** Ask the active model to delegate one or more tasks. Read-only tasks run in your project directory. Parallel editing tasks each run in a temporary Git worktree (starting from your current files, including uncommitted changes) and merge back as unstaged changes. Conflicts stay preserved for inspection (`F3`) and cleanup (`/clean`).
+- **Delegation routing:** Use `/route` to pick a model and effort for `implementation`, `code-review`, `acceptance-review`, and `research` delegations, saved across all projects. A model named in your prompt overrides the route. Delegations to an unavailable target, or to a provider known to have 0% general quota left, are blocked with the reset time (when known) and available alternatives. The active model sees effort levels, cached quota, its own model, and your configured routes through `list_models`.
 - **Built-in `/diff` viewer:** Review committed, staged, unstaged, and untracked changes side by side with syntax highlighting.
 - **Local storage:** Conversations, settings, patches, and temporary worktrees live in `%APPDATA%\relay` (Windows) or `$XDG_CONFIG_HOME/relay` / `~/.config/relay` (Linux).
 
@@ -68,6 +69,7 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 | `/model [CLI/model]` | Pick or switch the active model (and effort, if supported). |
 | `/effort` | Pick the active model’s reasoning effort (no arguments). |
 | `/default [CLI/model\|-]` | Show, set, or clear the global startup model and effort. |
+| `/route [role [CLI/model [effort]\|-]]` | Show, set, or clear delegation routes by role. |
 | `/mode [ask\|auto\|yolo]` | Show or change the permission mode. |
 | `/skill [filter]` | Search and insert a skill from the active CLI. |
 | `/jobs` | View delegated task status and results. |
@@ -124,7 +126,7 @@ Select a file with the arrow keys and `Enter` to open it side by side (old left,
 
 ## Reasoning effort
 
-Models that support reasoning effort prompt for a level after `/model`, `F2`, and `/default` (`Esc` cancels), or anytime via `/effort`. The active effort appears beside the model in the header. For delegated tasks, mention the desired effort in your prompt.
+Models that support reasoning effort prompt for a level after `/model`, `F2`, and `/default` (`Esc` cancels), or anytime via `/effort`. The active effort appears beside the model in the header. For delegated tasks, mention the desired effort in your prompt or set it per role with `/route`.
 
 ## Context, quota & recovery
 

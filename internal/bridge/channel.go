@@ -26,10 +26,6 @@ type query struct {
 	ID string `json:"id"`
 }
 
-type catalog struct {
-	Models map[string][]string `json:"models"`
-}
-
 type delegation struct {
 	ID            string   `json:"id"`
 	Harness       string   `json:"harness"`
@@ -98,7 +94,7 @@ func Listen(c *session.Coordinator) (Channel, func() error, error) {
 		var err error
 		switch r.URL.Path {
 		case "/list_models":
-			response = catalog{Models: c.Models()}
+			response = c.Catalog()
 		case "/delegate":
 			var req session.Request
 			if err = decoder.Decode(&req); err == nil {

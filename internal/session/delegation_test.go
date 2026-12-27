@@ -3,8 +3,10 @@ package session
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDelegateValidation(t *testing.T) {
@@ -114,5 +116,96 @@ func TestVerifiedTask(t *testing.T) {
 		if got := test.job.verifiedTask(); got != test.want {
 			t.Fatal(name, got)
 		}
+	}
+}
+
+func TestDelegateRoutes(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}, "b": {"two"}})
+	c.SetModelSpecs(map[string][]ModelSpec{
+		"a": {{ID: "one", Effort: EffortSpec{Levels: []string{"low", "high"}}}},
+		"b": {{ID: "two", Effort: EffortSpec{Levels: []string{"low"}}}},
+	})
+	c.SetRoutes(map[RouteRole]Route{
+		RouteImplementation: {Model: "a/one", Effort: "high"},
+		RouteCodeReview:     {Model: "b/two", Effort: "removed"},
+		RouteResearch:       {Model: "gone/model"},
+	})
+	c.accepting, c.WorktreesSupported = true, true
+	for _, test := range []struct {
+		in           Request
+		target, fail string
+	}{
+		{in: Request{Role: RouteImplementation}, target: "a/one/high"},
+		{in: Request{Role: RouteImplementation, Effort: "low"}, target: "a/one/low"},
+		{in: Request{Role: RouteCodeReview}, target: "b/two/"},
+		{in: Request{Role: RouteImplementation, Model: "two"}, target: "b/two/"},
+		{in: Request{Role: RouteImplementation, Effort: "max"}, fail: "unsupported effort"},
+		{in: Request{Role: RouteImplementation, Harness: "b"}, fail: "no target specified"},
+		{in: Request{Role: "planning"}, fail: "unknown role"},
+		{in: Request{Role: RouteAcceptanceReview}, fail: "no route configured"},
+		{in: Request{Role: RouteResearch}, fail: "target unavailable: gone/model; other available alternatives (quota unverified): a/one, b/two"},
+	} {
+		queued := len(c.queue)
+		test.in.Task = "t"
+		job, err := c.Delegate(test.in)
+		if test.fail != "" {
+			if err == nil || !strings.Contains(err.Error(), test.fail) || len(c.queue) != queued || len(c.Batch) != queued || len(c.jobs) != queued {
+				t.Fatal(test, job, err)
+			}
+		} else if err != nil || job.Harness+"/"+job.Model+"/"+job.Effort != test.target {
+			t.Fatal(test, job, err)
+		}
+	}
+}
+
+func TestDelegateRejectsExhaustedProviders(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}, "b": {"two"}, "c": {"three"}})
+	c.SetRoutes(map[RouteRole]Route{RouteResearch: {Model: "a/one"}})
+	quota := map[string]Quota{"a": {Exhausted: true, ResetsAt: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}, "b": {Remaining: map[string]int{"5h": 1}}, "c": {Remaining: map[string]int{"5h": 80}, Groups: map[string]map[string]int{"Spark": {"5h": 0}}}}
+	c.Runtime = func() RuntimeState {
+		c.Snapshot()
+		return RuntimeState{Quota: quota}
+	}
+	c.accepting = true
+	for _, r := range []Request{{Task: "t", Role: RouteResearch}, {Task: "t", Model: "one"}} {
+		_, err := c.Delegate(r)
+		if err == nil || !strings.Contains(err.Error(), "quota exhausted for a/one (provider a), resets 2027-01-01T00:00:00Z; confirmed healthy alternatives: b/two; other available alternatives (quota unverified): c/three. Do not silently") {
+			t.Fatal(err)
+		}
+		if len(c.queue) != 0 || len(c.Batch) != 0 || len(c.jobs) != 0 {
+			t.Fatal(c.queue, c.Batch, c.jobs)
+		}
+	}
+	quota["b"], quota["c"] = Quota{Exhausted: true}, Quota{Exhausted: true}
+	if _, err := c.Delegate(Request{Task: "t", Model: "two"}); err == nil || !strings.Contains(err.Error(), "(provider b), reset unknown (run /usage to refresh); available alternatives: none") {
+		t.Fatal(err)
+	}
+	quota = nil
+	if _, err := c.Delegate(Request{Task: "t", Model: "one"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDelegateDisclosesDroppedRouteEffort(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	c.SetRoutes(map[RouteRole]Route{RouteResearch: {Model: "a/one", Effort: "removed"}})
+	c.accepting = true
+	job, err := c.Delegate(Request{Task: "t", Role: RouteResearch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `Warning: effort "removed" is not supported by a/one; delegation ` + job.ID + ` uses the default effort.`
+	if !slices.Contains(c.warnings, want) {
+		t.Fatal(c.warnings)
+	}
+	if notice, ok := c.TakeEffortNotice(job.ID); !ok || notice != want {
+		t.Fatal(notice, ok)
+	}
+	if notice, ok := c.TakeEffortNotice(job.ID); ok {
+		t.Fatal(notice)
+	}
+	status := c.Catalog().Routes[RouteResearch]
+	if status.Effort != "" || status.UnsupportedEffort != "removed" {
+		t.Fatalf("status = %+v", status)
 	}
 }
