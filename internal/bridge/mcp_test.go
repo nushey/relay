@@ -77,7 +77,7 @@ func connect(t *testing.T, ch Channel) func(context.Context, string, any, any) e
 				gotProps = append(gotProps, k)
 			}
 			slices.Sort(gotProps)
-			wantProps, wantRequired := []string{"access", "context", "effort", "harness", "model", "task"}, []string{"task"}
+			wantProps, wantRequired := []string{"access", "context", "effort", "harness", "model", "role", "task"}, []string{"task"}
 			if tool.Name == "session_history" {
 				wantProps, wantRequired = []string{"cursor", "query"}, nil
 			}
@@ -146,7 +146,7 @@ func TestIsolatedHandoff(t *testing.T) {
 	call := connect(t, ch)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	var list catalog
+	var list session.Catalog
 	if err := call(ctx, "list_models", struct{}{}, &list); err != nil || !slices.Equal(list.Models["claude"], []string{"candidate"}) {
 		t.Fatal(list, err)
 	}
@@ -413,6 +413,128 @@ func TestDelegateEffortOverMCP(t *testing.T) {
 			clear(out)
 			if err := call(ctx, tool, query{ID: id}, &out); err != nil || out["effort"] != "high" {
 				t.Fatal(tool, out, err)
+			}
+		}
+		return "", errors.New("stop")
+	}
+	if _, err := c.Chat(t.Context(), "start", turn, func(session.Job) {}); err == nil {
+		t.Fatal("turn error lost")
+	}
+}
+
+func TestListModelsCatalogOverMCP(t *testing.T) {
+	c := session.New(map[string][]string{"claude": {"candidate", "plain"}, "codex": {"spent"}})
+	c.SetModelSpecs(map[string][]session.ModelSpec{"claude": {
+		{ID: "candidate", Effort: session.EffortSpec{Levels: []string{"low", "high"}, Default: "low"}},
+		{ID: "plain"},
+	}})
+	c.SetRoutes(map[session.RouteRole]session.Route{
+		session.RouteImplementation: {Model: "claude/candidate", Effort: "high"},
+		session.RouteCodeReview:     {Model: "codex/spent"},
+		session.RouteResearch:       {Model: "claude/gone"},
+	})
+	reset := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	c.Runtime = func() session.RuntimeState {
+		return session.RuntimeState{
+			Active: session.ActiveTarget{Harness: "claude", Model: "candidate", Effort: "low"},
+			Quota: map[string]session.Quota{
+				"claude": {Remaining: map[string]int{"5h": 40}},
+				"codex":  {Remaining: map[string]int{"5h": 0}, Exhausted: true, ResetsAt: reset},
+			},
+		}
+	}
+	c.Restore(&session.History{Jobs: []session.Job{{ID: "job", State: session.StateCompleted, Native: "native-secret-7"}}})
+	ch, stop, err := Listen(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stop() })
+	call := connect(t, ch)
+	var got map[string]any
+	if err := call(t.Context(), "list_models", struct{}{}, &got); err != nil {
+		t.Fatal(err)
+	}
+	var want map[string]any
+	if err := json.Unmarshal([]byte(`{
+		"models": {"claude": ["candidate", "plain"], "codex": ["spent"]},
+		"efforts": {"claude": {"candidate": {"levels": ["low", "high"], "default": "low"}}},
+		"active": {"harness": "claude", "model": "candidate", "effort": "low"},
+		"quota": {
+			"claude": {"remaining": {"5h": 40}, "exhausted": false},
+			"codex": {"remaining": {"5h": 0}, "exhausted": true, "resets_at": "2030-01-02T03:04:05Z"}
+		},
+		"routes": {
+			"implementation": {"model": "claude/candidate", "effort": "high", "available": true, "exhausted": false},
+			"code-review": {"model": "codex/spent", "available": true, "exhausted": true},
+			"research": {"model": "claude/gone", "available": false, "exhausted": false}
+		}
+	}`), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("list_models = %v, want %v", got, want)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil || strings.Contains(string(raw), "native-secret-7") || strings.Contains(string(raw), ch.Secret) {
+		t.Fatal(string(raw), err)
+	}
+}
+
+func TestDelegateRoleOverMCP(t *testing.T) {
+	c := session.New(map[string][]string{"claude": {"candidate", "other"}, "codex": {"spent"}})
+	levels := session.EffortSpec{Levels: []string{"low", "high"}}
+	c.SetModelSpecs(map[string][]session.ModelSpec{"claude": {{ID: "candidate", Effort: levels}, {ID: "other", Effort: levels}}})
+	c.SetRoutes(map[session.RouteRole]session.Route{
+		session.RouteImplementation: {Model: "claude/candidate", Effort: "high"},
+		session.RouteCodeReview:     {Model: "codex/spent"},
+		session.RouteResearch:       {Model: "claude/gone"},
+	})
+	c.Runtime = func() session.RuntimeState {
+		return session.RuntimeState{Quota: map[string]session.Quota{"codex": {Exhausted: true, ResetsAt: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)}}}
+	}
+	ch, stop, err := Listen(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stop() })
+	call := connect(t, ch)
+	turn := func(ctx context.Context, _ string) (string, error) {
+		rejected := func(request session.Request, wants ...string) {
+			t.Helper()
+			err := ch.call(ctx, "delegate", request, &delegation{})
+			if err == nil {
+				t.Fatal("accepted", request)
+			}
+			for _, want := range wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error = %v, want %q", err, want)
+				}
+			}
+			if call(ctx, "delegate", request, &delegation{}) == nil {
+				t.Fatal("accepted over MCP", request)
+			}
+		}
+		alternatives := "healthy alternatives: claude/candidate, claude/other"
+		exhausted := []string{"quota exhausted for codex/spent (provider codex), resets 2030-01-02T03:04:05Z", alternatives}
+		rejected(session.Request{Role: session.RouteCodeReview, Task: "t"}, exhausted...)
+		rejected(session.Request{Model: "spent", Task: "t"}, exhausted...)
+		rejected(session.Request{Role: session.RouteResearch, Task: "t"}, "target unavailable: claude/gone", alternatives)
+		rejected(session.Request{Model: "gone", Task: "t"}, "target unavailable: gone", alternatives)
+		rejected(session.Request{Role: session.RouteAcceptanceReview, Task: "t"}, "no route configured")
+		rejected(session.Request{Role: "nope", Task: "t"}, "unknown role")
+
+		for _, tc := range []struct {
+			request       session.Request
+			model, effort string
+		}{
+			{session.Request{Role: session.RouteImplementation, Task: "t"}, "candidate", "high"},
+			{session.Request{Role: session.RouteImplementation, Task: "u", Effort: "low"}, "candidate", "low"},
+			{session.Request{Role: session.RouteImplementation, Model: "other", Task: "v"}, "other", ""},
+		} {
+			var job delegation
+			tc.request.Access = session.AccessRead
+			if err := call(ctx, "delegate", tc.request, &job); err != nil || job.Harness != "claude" || job.Model != tc.model || job.Effort != tc.effort {
+				t.Fatal(tc.request, job, err)
 			}
 		}
 		return "", errors.New("stop")
