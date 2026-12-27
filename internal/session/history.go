@@ -338,7 +338,7 @@ func (r redactor) delegation(j Job, earlier bool) *HistoryDelegation {
 		ID:          r.text(j.ID),
 		Target:      r.text(j.Harness + "/" + cmp.Or(j.Model, j.Observed)),
 		State:       j.State,
-		Task:        snippet(r.text(task), 120),
+		Task:        Snippet(r.text(task), 120),
 		EarlierChat: earlier,
 	}
 }

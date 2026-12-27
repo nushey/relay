@@ -160,7 +160,7 @@ func markdownStyle() ansistyle.StyleConfig {
 	style.Document.Margin = &margin
 	style.Document.BlockPrefix = ""
 	style.Document.BlockSuffix = ""
-	style.Document.Color = color("#E6ECF0")
+	style.Document.Color = hexColor(colorPrimary)
 	for _, heading := range []*ansistyle.StyleBlock{&style.Heading, &style.H1, &style.H2, &style.H3, &style.H4, &style.H5, &style.H6} {
 		heading.Color = hexColor(colorBright)
 		heading.Bold = &bold
@@ -174,9 +174,9 @@ func markdownStyle() ansistyle.StyleConfig {
 	style.H5.Prefix = ""
 	style.H6.Prefix = ""
 	style.CodeBlock.Chroma = markdownChroma(*style.CodeBlock.Chroma)
-	style.Code.Color = color("#FBBF24")
+	style.Code.Color = hexColor(colorAmber)
 	style.Code.BackgroundColor = color("#1E252D")
-	style.Link.Color = color("#7DD3FC")
-	style.LinkText.Color = color("#7DD3FC")
+	style.Link.Color = hexColor(colorIce)
+	style.LinkText.Color = hexColor(colorIce)
 	return style
 }

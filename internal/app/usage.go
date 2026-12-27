@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nushey/relay/internal/harness"
-	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/tui"
 )
 
@@ -216,6 +215,12 @@ func (a *app) checkQuota(providers ...string) {
 	}
 }
 
+func (a *app) checkActiveQuota() {
+	if name, _ := a.conversation.active(); len(a.coord.Models()[name]) > 0 {
+		a.checkQuota(name)
+	}
+}
+
 func expired(w harness.UsageWindow, now time.Time) bool {
 	return !w.ResetsAt.IsZero() && !w.ResetsAt.After(now)
 }
@@ -274,15 +279,11 @@ func (a *app) usageCommand(ctx context.Context) error {
 		a.system("No authenticated providers available.")
 		return nil
 	}
-	usageFn := a.usage
-	if usageFn == nil {
-		usageFn = registry.UsageAll
-	}
 	queryCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.activity.setWork(tui.Work{Agent: "Usage", Tool: "Checking provider limits…", Cancel: cancel})
 	defer a.activity.setWork(tui.Work{})
-	results := usageFn(queryCtx, names)
+	results := a.usage(queryCtx, names)
 	if queryCtx.Err() != nil && ctx.Err() == nil {
 		a.system("Usage check cancelled.")
 		return nil

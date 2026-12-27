@@ -140,9 +140,10 @@ func TestSaveBetweenQuotaPauseAndItsRecordCanBeRetriedAfterRestart(t *testing.T)
 	a := delegatingApp(t, store)
 	run := &turnRun{app: a, ctx: t.Context(), turnCtx: t.Context()}
 	var saved session.History
-	_, err := a.coord.Chat(t.Context(), "go", run.orchestrate, func(context.Context, session.Job, string) (string, string, error) {
+	a.coord.Hooks = runHooks(func(context.Context, session.Job, string) (string, string, error) {
 		return "", "", &session.AttemptError{Attempt: session.Attempt{Activity: []session.Activity{{Action: "read"}}}, Err: session.ErrQuota}
-	}, func(j session.Job) {
+	})
+	_, err := a.coord.Chat(t.Context(), "go", run.orchestrate, func(j session.Job) {
 		if j.State == session.StatePaused {
 			if err := a.save(); err != nil {
 				t.Fatal(err)
@@ -175,10 +176,10 @@ func TestSaveBetweenRetryAndItsFirstRecordIsInterruptedAfterRestart(t *testing.T
 	}
 	run := &turnRun{app: a, ctx: t.Context(), turnCtx: t.Context()}
 	var saved session.History
-	a.coord.Hooks = nil
-	_, err := a.coord.RetryJob(t.Context(), "", "fake/n", session.History{}, run.orchestrate, func(context.Context, session.Job, string) (string, string, error) {
+	a.coord.Hooks = runHooks(func(context.Context, session.Job, string) (string, string, error) {
 		return "", "", session.ErrQuota
-	}, func(j session.Job) {
+	})
+	_, err := a.coord.RetryJob(t.Context(), "", "fake/n", session.History{}, run.orchestrate, func(j session.Job) {
 		if j.State == session.StateRunning {
 			if err := a.save(); err != nil {
 				t.Fatal(err)
@@ -205,9 +206,10 @@ func TestSaveBetweenJobCompletionAndItsRecordKeepsTheResult(t *testing.T) {
 	a := fakeApp(t, store, session.History{}, delegateOnce(nil), nil)
 	run := &turnRun{app: a, ctx: t.Context(), turnCtx: t.Context()}
 	var saved session.History
-	_, err := a.coord.Chat(t.Context(), "go", run.orchestrate, func(context.Context, session.Job, string) (string, string, error) {
+	a.coord.Hooks = runHooks(func(context.Context, session.Job, string) (string, string, error) {
 		return "done", "observed", nil
-	}, func(j session.Job) {
+	})
+	_, err := a.coord.Chat(t.Context(), "go", run.orchestrate, func(j session.Job) {
 		if j.State == session.StateCompleted && saved.ID == "" {
 			if err := a.save(); err != nil {
 				t.Error(err)

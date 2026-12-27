@@ -9,10 +9,6 @@ import (
 	"github.com/nushey/relay/internal/harness/registry"
 )
 
-func (a *app) open(ctx context.Context, name, model, resume string) error {
-	return a.openOrchestrator(ctx, name, model, resume, a.conversation.effort(), true)
-}
-
 func (a *app) openOrchestrator(ctx context.Context, name, model, resume, effort string, announce bool) error {
 	if a.coord == nil {
 		return errors.New("session not initialized")

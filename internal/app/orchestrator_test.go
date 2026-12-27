@@ -14,6 +14,10 @@ import (
 	"github.com/nushey/relay/internal/session"
 )
 
+func (a *app) open(ctx context.Context, name, model, resume string) error {
+	return a.openOrchestrator(ctx, name, model, resume, a.conversation.effort(), true)
+}
+
 func countEntry(entries []session.Entry, role session.Role, text string) int {
 	n := 0
 	for _, entry := range entries {

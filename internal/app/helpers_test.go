@@ -147,17 +147,25 @@ func parallelApp(t *testing.T, repository bool, access session.Access, tasks []s
 		}
 		return "queued", nil
 	}, nil)
+	r.wire(t, work)
+	ui := r.ui
+	ui.Status = func(s tui.Status) {
+		r.mu.Lock()
+		r.status = s
+		r.mu.Unlock()
+	}
+	r.setUI(ui)
+	return r
+}
+
+func (r *parallelRun) wire(t *testing.T, work workerFunc) {
+	t.Helper()
 	capture := captureUI(&r.output)
 	r.setUI(tui.UI{
 		Emit: func(e tui.Entry) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			capture.Emit(e)
-		},
-		Status: func(s tui.Status) {
-			r.mu.Lock()
-			r.status = s
-			r.mu.Unlock()
 		},
 		Work: func(w tui.Work) {
 			r.mu.Lock()
@@ -172,7 +180,6 @@ func parallelApp(t *testing.T, repository bool, access session.Access, tasks []s
 			return work(ctx, options, task)
 		}}, nil
 	}
-	return r
 }
 
 func (r *parallelRun) run(t *testing.T, input string) {
@@ -232,31 +239,41 @@ func writerApp(t *testing.T, work func(ctx context.Context, options harness.Opti
 		}
 		return "queued", nil
 	}, nil)
-	capture := captureUI(&r.output)
-	r.setUI(tui.UI{
-		Emit: func(e tui.Entry) {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			capture.Emit(e)
-		},
-		Work: func(w tui.Work) {
-			r.mu.Lock()
-			if w.Cancel != nil {
-				r.cancel = w.Cancel
-			}
-			r.mu.Unlock()
-		},
-	})
-	r.subagent = func(_ context.Context, options harness.Options, _, model, _ string) (harness.Agent, error) {
-		return &harnesstest.Agent{NativeID: "w", ModelName: model, OnTurn: func(ctx context.Context, task string) (string, error) {
-			return work(ctx, options, task)
-		}}, nil
-	}
+	r.wire(t, work)
 	r.prepareWorktrees(t.Context())
 	if !r.coord.WorktreesSupported {
 		t.Skip("Git 2.38 or newer required")
 	}
 	return r
+}
+
+func (r *parallelRun) trackWorkers() (take func() []string) {
+	var mu sync.Mutex
+	var ran []string
+	open := r.subagent
+	r.subagent = func(ctx context.Context, options harness.Options, name, model, resume string) (harness.Agent, error) {
+		agent, err := open(ctx, options, name, model, resume)
+		if err != nil {
+			return nil, err
+		}
+		worker := agent.(*harnesstest.Agent)
+		turn := worker.OnTurn
+		worker.OnTurn = func(ctx context.Context, task string) (string, error) {
+			mu.Lock()
+			ran = append(ran, taskName(task)+" "+name+"/"+model)
+			mu.Unlock()
+			return turn(ctx, task)
+		}
+		return worker, nil
+	}
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		got := ran
+		ran = nil
+		slices.Sort(got)
+		return got
+	}
 }
 
 func taskName(task string) string { return task[strings.LastIndex(task, "\n")+1:] }
@@ -315,4 +332,18 @@ func overtake(mu *sync.Mutex, compete func()) <-chan struct{} {
 		go run()
 	}
 	return done
+}
+
+type runHooks func(context.Context, session.Job, string) (string, string, error)
+
+func (runHooks) Prepare(context.Context, []session.Job) (session.BatchPlan, error) {
+	return session.BatchPlan{}, nil
+}
+
+func (h runHooks) Run(ctx context.Context, _ session.BatchPlan, job session.Job, task string) (string, string, error) {
+	return h(ctx, job, task)
+}
+
+func (runHooks) Integrate(context.Context, session.BatchPlan, []session.Job) (session.BatchOutcome, error) {
+	return session.BatchOutcome{}, nil
 }

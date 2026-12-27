@@ -16,8 +16,8 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 	if !c.accepting {
 		return Job{}, errors.New("end the current turn and wait for Relay before delegating again")
 	}
-	if len(c.queue) >= batchLimit {
-		return Job{}, fmt.Errorf("batch is full: at most %d delegations per turn; end your turn", batchLimit)
+	if len(c.queue) >= BatchLimit {
+		return Job{}, fmt.Errorf("batch is full: at most %d delegations per turn; end your turn", BatchLimit)
 	}
 	if strings.TrimSpace(r.Task) == "" {
 		return Job{}, errors.New("empty task")
@@ -58,33 +58,19 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 }
 
 func (c *Coordinator) Attach(id, native string) (Job, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	job, ok := c.jobs[id]
+	job, ok := c.amend(id, func(job *Job) { job.Native = native })
 	if !ok {
 		return Job{}, errors.New("unknown delegation in this session")
 	}
-	job.Native = native
-	c.jobs[id] = job
 	return job, nil
 }
 
 func (c *Coordinator) SetWorktree(id, path string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if job, ok := c.jobs[id]; ok {
-		job.WorktreePath = path
-		c.jobs[id] = job
-	}
+	c.amend(id, func(job *Job) { job.WorktreePath = path })
 }
 
 func (c *Coordinator) Deny(id, action string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if job, ok := c.jobs[id]; ok {
-		job.Denied = append(slices.Clip(job.Denied), action)
-		c.jobs[id] = job
-	}
+	c.amend(id, func(job *Job) { job.Denied = append(slices.Clip(job.Denied), action) })
 }
 
 func (c *Coordinator) Lookup(id string) (Job, error) {
@@ -114,4 +100,16 @@ func (c *Coordinator) update(id string, change func(*Job)) Job {
 	change(&job)
 	c.jobs[id] = job
 	return job
+}
+
+func (c *Coordinator) amend(id string, change func(*Job)) (Job, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	job, ok := c.jobs[id]
+	if !ok {
+		return Job{}, false
+	}
+	change(&job)
+	c.jobs[id] = job
+	return job, true
 }

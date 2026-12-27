@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -47,11 +45,7 @@ func (c startedContext) AfterFunc(f func()) func() bool {
 func openGated(t *testing.T, mode string) (agy *agent, reached, proceed chan struct{}) {
 	t.Helper()
 	reached, proceed = make(chan struct{}), make(chan struct{})
-	command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-		cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
-		return cmd
-	}
+	command := fakeCLI(mode)
 	var once sync.Once
 	agy, err := open(t.Context(), command, harness.Options{Host: harnesstest.Host{OnProgress: func(string) {
 		once.Do(func() {
@@ -134,11 +128,7 @@ func TestAgyGraceReleasesBlockedCancellation(t *testing.T) {
 
 func TestAgyCancel(t *testing.T) {
 	start := func(t *testing.T, mode string) *agent {
-		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
-			return cmd
-		}
+		command := fakeCLI(mode)
 		agy, err := open(t.Context(), command, harness.Options{}, "chosen", "")
 		if err != nil {
 			t.Fatal(err)

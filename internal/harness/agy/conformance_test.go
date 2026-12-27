@@ -1,9 +1,6 @@
 package agy
 
 import (
-	"context"
-	"os"
-	"os/exec"
 	"testing"
 
 	"github.com/nushey/relay/internal/harness"
@@ -11,13 +8,7 @@ import (
 )
 
 func TestAgentConformance(t *testing.T) {
-	command := func(mode string) func(context.Context, string, ...string) *exec.Cmd {
-		return func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
-			return cmd
-		}
-	}
+	command := fakeCLI
 	openEffort := func(t *testing.T, options harness.Options) (harness.Agent, error) {
 		agent, err := open(t.Context(), command("effort"), options, "chosen", "")
 		if err != nil {

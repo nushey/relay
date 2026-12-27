@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -108,8 +107,7 @@ func linkShared(ctx context.Context, root, dir string, shared []string) ([]strin
 			return warnings, fmt.Errorf("shared directory %q is not a directory", name)
 		}
 		if _, err := git(ctx, root, "check-ignore", "-q", "--", name); err != nil {
-			var exit *exec.ExitError
-			if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			if exitedOne(err) {
 				return warnings, fmt.Errorf("shared directory %q is not gitignored", name)
 			}
 			return warnings, err

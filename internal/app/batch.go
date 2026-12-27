@@ -132,9 +132,6 @@ func (h batchHooks) Integrate(ctx context.Context, plan session.BatchPlan, jobs 
 		if r.job.State == session.StateIntegrating {
 			r.job.State = session.StateCompleted
 		}
-		if !r.keep {
-			r.job.WorktreePath = r.tree.previous
-		}
 		if r.keep {
 			r.job.WorktreePath = r.tree.wt.Dir
 			if err := changes.KeepWorktree(r.tree.wt.Dir); err != nil {
@@ -145,8 +142,11 @@ func (h batchHooks) Integrate(ctx context.Context, plan session.BatchPlan, jobs 
 				reason = " (" + reason + ")"
 			}
 			warnings = append(warnings, fmt.Sprintf("Job %s was not integrated%s; its worktree is preserved at %s (remove it with /clean).", r.job.ID, reason, r.tree.wt.Dir))
-		} else if err := changes.RemoveWorktree(ctx, data.root, r.tree.wt.Dir); err != nil {
-			warnings = append(warnings, "Warning: could not remove worktree: "+err.Error())
+		} else {
+			r.job.WorktreePath = r.tree.previous
+			if err := changes.RemoveWorktree(ctx, data.root, r.tree.wt.Dir); err != nil {
+				warnings = append(warnings, "Warning: could not remove worktree: "+err.Error())
+			}
 		}
 		if r.job.State == r.before.State {
 			h.a.conversation.amend(h.a.coord, r.job)

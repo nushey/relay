@@ -54,15 +54,6 @@ func TestTypedPrompts(t *testing.T) {
 		t.Fatalf("cancelled answer = %q", got)
 	}
 
-	m.Update(questionMsg{Prompt{Kind: Confirm, Text: "Reviewed? [y/N] "}, reply})
-	if !strings.Contains(m.View().Content, "Confirmation") {
-		t.Fatal("confirmation not labelled")
-	}
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if got := <-reply; got != "n" {
-		t.Fatalf("confirmation default = %q", got)
-	}
-
 	chat := make(chan string, 1)
 	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, chat})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})

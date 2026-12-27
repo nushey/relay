@@ -52,7 +52,7 @@ func (a *app) orchestratorSummary(state session.Snapshot, now time.Time) string 
 	}
 	request := "Not recorded"
 	if n := len(h.Goals); n > 0 {
-		request = shorten(h.Goals[n-1], recoveryRequest)
+		request = session.Snippet(h.Goals[n-1], recoveryRequest)
 	}
 	undelivered := pause.Undelivered()
 	lines := []string{
@@ -63,15 +63,13 @@ func (a *app) orchestratorSummary(state session.Snapshot, now time.Time) string 
 	if undelivered {
 		lines = []string{"Orchestrator paused · Batch report not delivered", ""}
 	}
-	if len(pause.Batch) == 0 {
-		lines = append(lines, recoveryLine("Request", request))
-	} else {
+	if len(pause.Batch) > 0 {
 		lines = append(lines, recoveryLine("Pending", "Review the completed batch"))
 		for _, id := range pause.Batch {
 			lines = append(lines, jobLine(id, state.Jobs[id]))
 		}
-		lines = append(lines, recoveryLine("Request", request))
 	}
+	lines = append(lines, recoveryLine("Request", request))
 	if !undelivered {
 		lines = append(lines, recoveryActivity(pause.Attempts)...)
 	}
@@ -134,7 +132,7 @@ func jobLine(id string, job session.Job) string {
 	if state != "" {
 		state = strings.ToUpper(state[:1]) + state[1:]
 	}
-	return recoveryLine(cmp.Or(state, "Unknown"), id+"  "+shorten(job.Task, recoveryTask))
+	return recoveryLine(cmp.Or(state, "Unknown"), id+"  "+session.Snippet(job.Task, recoveryTask))
 }
 
 func recoveryActivity(attempts []session.Attempt) []string {
@@ -143,10 +141,8 @@ func recoveryActivity(attempts []session.Attempt) []string {
 		line    string
 	}
 	var entries []entry
-	total := 0
 	for i, attempt := range attempts {
 		for _, action := range attempt.Activity {
-			total++
 			label, outcome := "Finished", ""
 			if !action.Done {
 				label, outcome = "Started", " · Outcome unknown"
@@ -166,7 +162,6 @@ func recoveryActivity(attempts []session.Attempt) []string {
 	}
 	first := max(0, len(entries)-recoveryActions)
 	var lines []string
-	shown := 0
 	for i := first; i < len(entries); i++ {
 		e := entries[i]
 		if len(attempts) > 1 && (i == first || e.attempt != entries[i-1].attempt) {
@@ -175,22 +170,11 @@ func recoveryActivity(attempts []session.Attempt) []string {
 			lines = append(lines, fmt.Sprintf("Attempt %d of %d · %s", e.attempt+1, len(attempts), target))
 		}
 		lines = append(lines, e.line)
-		if e.attempt < len(attempts) && len(attempts[e.attempt].Activity) > 0 {
-			shown++
-		}
 	}
-	if omitted := total - shown; omitted > 0 {
-		lines = append([]string{fmt.Sprintf("Earlier actions omitted: %d", omitted)}, lines...)
+	if first > 0 {
+		lines = append([]string{fmt.Sprintf("Earlier actions omitted: %d", first)}, lines...)
 	}
 	return lines
-}
-
-func shorten(text string, limit int) string {
-	text = strings.Join(strings.Fields(text), " ")
-	if runes := []rune(text); len(runes) > limit {
-		return string(runes[:limit]) + "…"
-	}
-	return text
 }
 
 func (a *app) recoveryChoices() []tui.SelectOption {
@@ -238,7 +222,7 @@ func (a *app) pausedJobChoices() []tui.SelectOption {
 	var options []tui.SelectOption
 	for _, pause := range state.PausedJobs {
 		job := state.Jobs[pause.Job]
-		label := pause.Job + " · " + formatTarget(job.Harness, job.Model, "") + " · " + shorten(job.Task, recoveryTask)
+		label := pause.Job + " · " + formatTarget(job.Harness, job.Model, "") + " · " + session.Snippet(job.Task, recoveryTask)
 		options = append(options, tui.SelectOption{Label: label, Value: pause.Job})
 	}
 	return options

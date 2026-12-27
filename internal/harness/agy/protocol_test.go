@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"os/exec"
 	"reflect"
 	"testing"
@@ -30,8 +29,8 @@ func TestAgyReplyBeforeShutdown(t *testing.T) {
 			for attempt := range 20 {
 				bounded, stop := context.WithTimeout(t.Context(), 15*time.Second)
 				p, err := process.Start[acpFrame](bounded, process.Spec{Name: "Antigravity", Command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-					cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-					cmd.Env = append(os.Environ(), "RELAY_TEST_AGY=reply-and-exit", "GORACE=atexit_sleep_ms=0")
+					cmd := fakeCLI("reply-and-exit")(ctx, "")
+					cmd.Env = append(cmd.Env, "GORACE=atexit_sleep_ms=0")
 					return cmd
 				}})
 				if err != nil {

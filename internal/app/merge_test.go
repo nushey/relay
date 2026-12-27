@@ -12,7 +12,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nushey/relay/internal/changes"
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/testkit"
@@ -36,10 +35,7 @@ func TestWorktreeParallelWritersMerge(t *testing.T) {
 		return "done", errors.Join(put(root, "new.txt", "new\n"), put(root, "bin.dat", "\x00\x01"))
 	}, []string{"a", "b"})
 	commitFiles(t, map[string]string{"gone.txt": "gone\n", "sub/keep.txt": "keep\n"})
-	head, err := changes.Head(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	head := strings.TrimSpace(testkit.Git(t, "rev-parse", "HEAD"))
 	root, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -66,8 +62,8 @@ func TestWorktreeParallelWritersMerge(t *testing.T) {
 		t.Fatalf("patch is not isolated: %q %v", data, err)
 	}
 	r.expectPatch(t, b, "new.txt")
-	if after, err := changes.Head(t.Context()); err != nil || after != head {
-		t.Fatal("HEAD moved", after, err)
+	if after := strings.TrimSpace(testkit.Git(t, "rev-parse", "HEAD")); after != head {
+		t.Fatal("HEAD moved", after)
 	}
 	if len(r.returns) != 1 || strings.Contains(r.returns[0], "Delegation is disabled") {
 		t.Fatalf("returns = %q", r.returns)

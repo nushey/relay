@@ -16,11 +16,15 @@ func (m *model) addEntry(e Entry) {
 	if e.Title == "" && e.Action == "" && e.Text == "" {
 		return
 	}
+	m.preserveScroll(func() { m.entries = append(m.entries, e) })
+}
+
+func (m *model) preserveScroll(change func()) {
 	before := 0
 	if m.scroll > 0 {
 		before = len(m.rows())
 	}
-	m.entries = append(m.entries, e)
+	change()
 	if m.scroll > 0 {
 		m.scroll += max(0, len(m.rows())-before)
 	}
@@ -32,17 +36,12 @@ func (m *model) updateActivity(id, label string, done bool) {
 	if id != "" {
 		for i := len(m.entries) - 1; i >= 0; i-- {
 			if m.entries[i].Role == RoleActivity && !m.entries[i].Done && m.entries[i].ID == id {
-				before := 0
-				if m.scroll > 0 {
-					before = len(m.rows())
-				}
-				m.entries[i].Done = done
-				if label != "" {
-					m.entries[i].Title = label
-				}
-				if m.scroll > 0 {
-					m.scroll += max(0, len(m.rows())-before)
-				}
+				m.preserveScroll(func() {
+					m.entries[i].Done = done
+					if label != "" {
+						m.entries[i].Title = label
+					}
+				})
 				return
 			}
 		}
@@ -178,7 +177,7 @@ func renderActivityLines(label string, done bool, width int) []string {
 
 func formatDetailText(text string) string {
 	trimmed := strings.TrimSpace(text)
-	if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(trimmed)) {
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		var buf bytes.Buffer
 		if err := json.Indent(&buf, []byte(trimmed), "", "  "); err == nil {
 			return buf.String()

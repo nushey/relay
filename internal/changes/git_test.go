@@ -13,9 +13,10 @@ import (
 )
 
 func TestHeadBeforeFirstCommit(t *testing.T) {
-	t.Chdir(testkit.InitRepo(t))
-	if head, err := Head(t.Context()); err != nil || head != "" {
-		t.Fatalf("unborn Head() = %q, %v", head, err)
+	root := testkit.InitRepo(t)
+	t.Chdir(root)
+	if head, err := headAt(t.Context(), root); err != nil || head != "" {
+		t.Fatalf("unborn headAt() = %q, %v", head, err)
 	}
 }
 
@@ -56,9 +57,6 @@ func TestOutsideRepository(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if _, err := Root(t.Context()); !errors.Is(err, ErrOutsideRepository) {
 		t.Fatalf("Root err = %v", err)
-	}
-	if _, err := Head(t.Context()); !errors.Is(err, ErrOutsideRepository) {
-		t.Fatalf("Head err = %v", err)
 	}
 }
 
@@ -137,9 +135,9 @@ func TestBranch(t *testing.T) {
 			t.Fatalf("Branch() = %q, want feat/header-branch", got)
 		}
 
-		head, err := Head(t.Context())
+		head, err := headAt(t.Context(), ".")
 		if err != nil || head == "" {
-			t.Fatalf("Head() = %q, %v", head, err)
+			t.Fatalf("headAt() = %q, %v", head, err)
 		}
 		testkit.Git(t, "checkout", "--detach", "HEAD")
 		got := Branch(t.Context())

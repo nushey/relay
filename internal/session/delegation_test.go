@@ -57,7 +57,7 @@ func TestDelegateKeepsTheTaskBoundaryAcrossReloadAndRetry(t *testing.T) {
 	const task, private = "say\n\nContext:\nliterally", "private notes"
 	c := New(map[string][]string{"a": {"one"}})
 	var inputs []string
-	work := func(err error) Worker {
+	work := func(err error) func(context.Context, Job, string) (string, string, error) {
 		return func(_ context.Context, _ Job, input string) (string, string, error) {
 			inputs = append(inputs, input)
 			return "", "", err
@@ -71,19 +71,16 @@ func TestDelegateKeepsTheTaskBoundaryAcrossReloadAndRetry(t *testing.T) {
 		}
 		return "", nil
 	}
-	if _, err := c.Chat(context.Background(), "go", turn, work(ErrQuota), func(Job) {}); !errors.Is(err, ErrQuota) {
+	c.Hooks = fakeHooks{run: work(ErrQuota)}
+	if _, err := c.Chat(context.Background(), "go", turn, func(Job) {}); !errors.Is(err, ErrQuota) {
 		t.Fatal(err)
 	}
 	store, err := openStore(t.TempDir(), "one", "one")
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot := c.Snapshot()
-	h := &History{PausedJobs: snapshot.PausedJobs, Batch: snapshot.Batch}
-	for _, job := range snapshot.Jobs {
-		h.Jobs = append(h.Jobs, job)
-	}
-	if err := store.Save(h); err != nil {
+	h := withSnapshot(History{}, c.Snapshot())
+	if err := store.Save(&h); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := store.Load(h.ID)
@@ -91,7 +88,8 @@ func TestDelegateKeepsTheTaskBoundaryAcrossReloadAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	c = reload(c, loaded)
-	if _, err := c.RetryJob(context.Background(), "", "", loaded, turn, work(nil), func(Job) {}); err != nil {
+	c.Hooks = fakeHooks{run: work(nil)}
+	if _, err := c.RetryJob(context.Background(), "", "", loaded, turn, func(Job) {}); err != nil {
 		t.Fatal(err)
 	}
 	combined := task + "\n\nContext:\n" + private

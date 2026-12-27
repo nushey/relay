@@ -20,57 +20,33 @@ func usage(ctx context.Context, command launcher) harness.ProviderUsage {
 		if _, err := initialize(in, out, harness.Options{}.Redact, nil); err != nil {
 			return err
 		}
-		if err := in.Encode(map[string]any{
-			"type": "control_request", "request_id": "relay-usage",
-			"request": map[string]string{"subtype": "get_usage"},
-		}); err != nil {
+		response, err := control(in, out, "relay-usage", "get_usage", nil)
+		if err != nil {
 			return err
 		}
-		for {
-			var event frame
-			if err := out.Decode(&event); err != nil {
-				return err
-			}
-			if event.Type == "control_request" {
-				if err := answerRequest(in, event, harness.Options{}, ""); err != nil {
-					return err
-				}
-				continue
-			}
-			if event.Type != "control_response" {
-				continue
-			}
-			var response controlResponse
-			if err := json.Unmarshal(event.Response, &response); err != nil {
-				return err
-			}
-			if response.RequestID != "relay-usage" {
-				continue
-			}
-			if response.Subtype != "success" {
-				u.Note = cmp.Or(response.Error, "usage unavailable from Claude Code CLI")
-				return nil
-			}
-			var payload struct {
-				SubscriptionType    string                     `json:"subscription_type"`
-				RateLimitsAvailable *bool                      `json:"rate_limits_available"`
-				RateLimits          map[string]json.RawMessage `json:"rate_limits"`
-			}
-			if err := json.Unmarshal(response.Response, &payload); err != nil {
-				return err
-			}
-			u.Plan = payload.SubscriptionType
-			if payload.RateLimitsAvailable != nil && !*payload.RateLimitsAvailable {
-				u.Note = "rate limits unavailable for this Claude Code account"
-				return nil
-			}
-			u.Groups = parseRateLimits(payload.RateLimits)
-			if len(u.Groups) == 0 {
-				u.Note = "no usage limits reported"
-			}
+		if response.Subtype != "success" {
+			u.Note = cmp.Or(response.Error, "usage unavailable from Claude Code CLI")
 			return nil
 		}
-	})
+		var payload struct {
+			SubscriptionType    string                     `json:"subscription_type"`
+			RateLimitsAvailable *bool                      `json:"rate_limits_available"`
+			RateLimits          map[string]json.RawMessage `json:"rate_limits"`
+		}
+		if err := json.Unmarshal(response.Response, &payload); err != nil {
+			return err
+		}
+		u.Plan = payload.SubscriptionType
+		if payload.RateLimitsAvailable != nil && !*payload.RateLimitsAvailable {
+			u.Note = "rate limits unavailable for this Claude Code account"
+			return nil
+		}
+		u.Groups = parseRateLimits(payload.RateLimits)
+		if len(u.Groups) == 0 {
+			u.Note = "no usage limits reported"
+		}
+		return nil
+	}, nil)
 	if err != nil {
 		u.Err = err.Error()
 	}

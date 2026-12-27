@@ -11,7 +11,6 @@ func TestReset(t *testing.T) {
 	c := New(map[string][]string{"a": {"one"}})
 	c.Aliases = map[string][]string{"a": {"alias-one"}}
 	c.jobs["j1"] = Job{ID: "j1", Harness: "a", Model: "one", State: StateCompleted}
-	c.Paused = &Pause{Input: "paused", Job: "j1"}
 	c.Principal = &Pause{Input: "principal", Job: "j1"}
 	c.Handoff = "handoff"
 	c.PausedJobs = []Pause{{Input: "paused", Job: "j1"}}
@@ -23,7 +22,7 @@ func TestReset(t *testing.T) {
 	if err := c.Reset(); err == nil {
 		t.Fatal("reset succeeded while busy")
 	}
-	if _, err := c.Lookup("j1"); err != nil || c.Paused == nil || c.Principal == nil || c.Handoff != "handoff" || len(c.queue) != 1 || len(c.PausedJobs) != 1 || !c.accepting {
+	if _, err := c.Lookup("j1"); err != nil || c.Snapshot().Paused == nil || c.Principal == nil || c.Handoff != "handoff" || len(c.queue) != 1 || len(c.PausedJobs) != 1 || !c.accepting {
 		t.Fatal("failed reset mutated coordinator state")
 	}
 	c.busy = false
@@ -31,8 +30,8 @@ func TestReset(t *testing.T) {
 	if err := c.Reset(); err != nil {
 		t.Fatal(err)
 	}
-	if len(c.jobs) != 0 || c.Paused != nil || c.Principal != nil || c.Handoff != "" || c.queue != nil || c.PausedJobs != nil || c.Batch != nil || c.accepting {
-		t.Fatalf("reset left state: jobs=%v paused=%v principal=%v handoff=%q queue=%v accepting=%v", c.jobs, c.Paused, c.Principal, c.Handoff, c.queue, c.accepting)
+	if len(c.jobs) != 0 || c.Snapshot().Paused != nil || c.Principal != nil || c.Handoff != "" || c.queue != nil || c.PausedJobs != nil || c.Batch != nil || c.accepting {
+		t.Fatalf("reset left state: jobs=%v paused=%v principal=%v handoff=%q queue=%v accepting=%v", c.jobs, c.Snapshot().Paused, c.Principal, c.Handoff, c.queue, c.accepting)
 	}
 	if _, err := c.Lookup("j1"); err == nil {
 		t.Fatal("reset kept old job")
@@ -52,12 +51,12 @@ func TestRestorePausedJobsAndDirs(t *testing.T) {
 	}
 	c := New(nil)
 	c.Restore(&h)
-	if len(c.PausedJobs) != 1 || c.Paused == nil || c.Paused.Job != "j1" || !slices.Equal(c.Batch, []string{"j1"}) {
-		t.Fatal(c.PausedJobs, c.Paused, c.Batch)
+	if len(c.PausedJobs) != 1 || c.Snapshot().Paused == nil || c.Snapshot().Paused.Job != "j1" || !slices.Equal(c.Batch, []string{"j1"}) {
+		t.Fatal(c.PausedJobs, c.Snapshot().Paused, c.Batch)
 	}
 	c.Restore(&History{PausedJobs: []Pause{{Job: "j2"}, {Job: "j3"}}, Batch: []string{"j1", "j2", "j3"}})
-	if len(c.PausedJobs) != 2 || c.Paused.Job != "j2" || len(c.Batch) != 3 {
-		t.Fatal(c.PausedJobs, c.Paused, c.Batch)
+	if len(c.PausedJobs) != 2 || c.Snapshot().Paused.Job != "j2" || len(c.Batch) != 3 {
+		t.Fatal(c.PausedJobs, c.Snapshot().Paused, c.Batch)
 	}
 	s := &Store{project: "p"}
 	if s.WorktreesDir() != filepath.Join("p", "wt") || s.PatchesDir() != filepath.Join("p", "patches") {

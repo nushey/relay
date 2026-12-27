@@ -103,9 +103,7 @@ func open(ctx context.Context, command func(context.Context, string, ...string) 
 
 func (a *agent) Close() {
 	a.Process.Close()
-	if a.done != nil {
-		<-a.done
-	}
+	<-a.done
 	a.handlers.Wait()
 }
 

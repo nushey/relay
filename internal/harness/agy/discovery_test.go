@@ -1,9 +1,6 @@
 package agy
 
 import (
-	"context"
-	"os"
-	"os/exec"
 	"reflect"
 	"testing"
 	"time"
@@ -12,13 +9,7 @@ import (
 )
 
 func TestAgySkillsDiscovery(t *testing.T) {
-	command := func(mode string) func(context.Context, string, ...string) *exec.Cmd {
-		return func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
-			return cmd
-		}
-	}
+	command := fakeCLI
 
 	wantItems := []harness.ModelSpec{{ID: "default"}, {ID: "chosen"}}
 

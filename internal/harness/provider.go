@@ -1,7 +1,9 @@
 package harness
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"strings"
 )
 
@@ -44,6 +46,21 @@ type Agent interface {
 	ID() string
 	Alive() bool
 	Close()
+}
+
+func NormalizeSkills(skills []Skill) []Skill {
+	seen := make(map[string]bool)
+	var normalized []Skill
+	for _, skill := range skills {
+		skill.Name = CleanSkillText(skill.Name)
+		if skill.Name == "" || seen[skill.Name] {
+			continue
+		}
+		seen[skill.Name] = true
+		normalized = append(normalized, skill)
+	}
+	slices.SortFunc(normalized, func(a, b Skill) int { return cmp.Compare(a.Name, b.Name) })
+	return normalized
 }
 
 func CleanSkillText(s string) string {

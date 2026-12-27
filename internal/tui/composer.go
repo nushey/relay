@@ -19,14 +19,13 @@ func (m *model) editorKey(key tea.KeyPressMsg) tea.Cmd {
 	case "f2":
 		m.openModels()
 	case "up":
-		m.arrowUp(editor, cmdMatches)
+		m.arrow(editor, cmdMatches, -1)
 	case "down":
-		m.arrowDown(editor, cmdMatches)
+		m.arrow(editor, cmdMatches, 1)
 	case "shift+enter", "ctrl+j":
 		if !m.question() {
 			editor.insert("\n")
-			m.cmdDismissed = false
-			m.cmdSelection = 0
+			m.resetCommands()
 		}
 	case "enter":
 		m.enter(editor, cmdMatches)
@@ -53,9 +52,7 @@ func (m *model) escape(cmdMatches []CommandHint) {
 		return
 	}
 	if m.selectedJobIdx() >= 0 {
-		m.selectedJobID = ""
-		m.jobCycleSteps = 0
-		m.jobScroll = 0
+		m.clearJobSelection()
 		return
 	}
 	if m.cancellable() {
@@ -74,30 +71,20 @@ func (m *model) openModels() {
 	}
 }
 
-func (m *model) arrowUp(editor *input, cmdMatches []CommandHint) {
+func (m *model) arrow(editor *input, cmdMatches []CommandHint, delta int) {
 	if len(cmdMatches) > 0 {
-		m.cmdSelection = max(0, m.cmdSelection-1)
-		return
-	}
-	if m.question() && m.questions[0].prompt.Secret || !moveVertical(editor, m.editorBodyWidth(), -1) {
-		if editor == &m.draft && m.selectedJobIdx() < 0 {
-			m.recall(1)
-		} else {
-			m.scrollBy(1)
+		next := m.cmdSelection + delta
+		if delta > 0 {
+			next = min(len(cmdMatches)-1, next)
 		}
-	}
-}
-
-func (m *model) arrowDown(editor *input, cmdMatches []CommandHint) {
-	if len(cmdMatches) > 0 {
-		m.cmdSelection = max(0, min(len(cmdMatches)-1, m.cmdSelection+1))
+		m.cmdSelection = max(0, next)
 		return
 	}
-	if m.question() && m.questions[0].prompt.Secret || !moveVertical(editor, m.editorBodyWidth(), 1) {
+	if m.question() && m.questions[0].prompt.Secret || !moveVertical(editor, m.editorBodyWidth(), delta) {
 		if editor == &m.draft && m.selectedJobIdx() < 0 {
-			m.recall(-1)
+			m.recall(-delta)
 		} else {
-			m.scrollBy(-1)
+			m.scrollBy(-delta)
 		}
 	}
 }
@@ -132,35 +119,31 @@ func (m *model) completeCommand(editor *input, cmdMatches []CommandHint) bool {
 }
 
 func (m *model) openPicker(editor *input, value string) bool {
-	if m.chat() && m.config.PickTrigger != "" && strings.TrimSpace(value) == m.config.PickTrigger && len(m.models) != 0 {
-		*editor = input{}
-		m.cmdDismissed = false
-		m.cmdSelection = 0
-		m.pick()
-		return true
+	if !m.chat() {
+		return false
 	}
-	if m.chat() && m.config.DefaultTrigger != "" && strings.TrimSpace(value) == m.config.DefaultTrigger && len(m.models) != 0 {
-		*editor = input{}
-		m.cmdDismissed = false
-		m.cmdSelection = 0
-		m.pickDefault()
-		return true
+	trigger := strings.TrimSpace(value)
+	var open func()
+	switch {
+	case m.config.PickTrigger != "" && trigger == m.config.PickTrigger && len(m.models) != 0:
+		open = m.pick
+	case m.config.DefaultTrigger != "" && trigger == m.config.DefaultTrigger && len(m.models) != 0:
+		open = m.pickDefault
+	case m.config.SkillTrigger != "" && trigger == m.config.SkillTrigger && len(m.skills) != 0:
+		open = m.pickSkill
+	default:
+		return false
 	}
-	if m.chat() && m.config.SkillTrigger != "" && strings.TrimSpace(value) == m.config.SkillTrigger && len(m.skills) != 0 {
-		*editor = input{}
-		m.cmdDismissed = false
-		m.cmdSelection = 0
-		m.pickSkill()
-		return true
-	}
-	return false
+	*editor = input{}
+	m.resetCommands()
+	open()
+	return true
 }
 
 func (m *model) submit(editor *input, value string) {
 	if !m.chat() || strings.TrimSpace(value) != "" {
 		*editor = input{}
-		m.cmdDismissed = false
-		m.cmdSelection = 0
+		m.resetCommands()
 		role, label := RoleUser, value
 		if !m.chat() {
 			role = RoleSystem
@@ -179,8 +162,7 @@ func (m *model) edit(editor *input, key tea.KeyPressMsg) {
 	}
 	editor.key(key)
 	if editor == &m.draft && string(editor.text) != before {
-		m.cmdDismissed = false
-		m.cmdSelection = 0
+		m.resetCommands()
 	}
 }
 

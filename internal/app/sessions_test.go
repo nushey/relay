@@ -103,8 +103,8 @@ func TestNewAndClearResetSession(t *testing.T) {
 			if a.prompter.grants != nil || a.prompter.edits || a.activity.jobActivity != nil || a.modes.workers != nil {
 				t.Fatalf("session state not cleared: grants=%v edits=%v activity=%v workers=%v", a.prompter.grants, a.prompter.edits, a.activity.jobActivity, a.modes.workers)
 			}
-			if a.coord.Principal != nil || a.coord.Paused != nil || a.coord.Handoff != "" {
-				t.Fatalf("coordinator not reset: principal=%v paused=%v handoff=%q", a.coord.Principal, a.coord.Paused, a.coord.Handoff)
+			if a.coord.Principal != nil || len(a.coord.PausedJobs) > 0 || a.coord.Handoff != "" {
+				t.Fatalf("coordinator not reset: principal=%v paused=%v handoff=%q", a.coord.Principal, a.coord.PausedJobs, a.coord.Handoff)
 			}
 			if a.modes.current != harness.ModeAuto || a.defaultTarget != "alt/x" || status.Mode != "auto" || status.DefaultTarget != "alt/x" {
 				t.Fatalf("persistent state altered: mode=%s default=%s status=%+v", a.modes.current, a.defaultTarget, status)
@@ -418,7 +418,7 @@ func TestResetOfBusySessionKeepsWorktrees(t *testing.T) {
 	r.expectWorktrees(t, 1)
 	principal := r.conversation.agent.(*harnesstest.Agent)
 	principal.OnTurn = func(ctx context.Context, _ string) (string, error) {
-		resetErr = r.resetSession(ctx)
+		resetErr = r.startSession(ctx, false)
 		return "answer", nil
 	}
 	r.run(t, "next")

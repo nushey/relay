@@ -20,8 +20,7 @@ func TestAgyACP(t *testing.T) {
 				if name != "agy" || !reflect.DeepEqual(args, []string{"acp"}) {
 					t.Fatalf("unexpected command %s %v", name, args)
 				}
-				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-				cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
+				cmd := fakeCLI(mode)(ctx, "")
 				cmd.Stderr = os.Stderr
 				return cmd
 			}
@@ -124,11 +123,7 @@ func openEffortAgent(t *testing.T, model, effort string) (*agent, error) {
 }
 
 func openEffort(ctx context.Context, mode, model string, options harness.Options) (*agent, error) {
-	command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-		cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
-		return cmd
-	}
+	command := fakeCLI(mode)
 	return open(ctx, command, options, model, "")
 }
 

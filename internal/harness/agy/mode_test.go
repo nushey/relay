@@ -3,7 +3,6 @@ package agy
 import (
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"reflect"
 	"slices"
@@ -21,9 +20,7 @@ func TestAgyModes(t *testing.T) {
 	start := func(scenario string, mode harness.Mode) (*agent, error) {
 		command := func(ctx context.Context, _ string, given ...string) *exec.Cmd {
 			args = given
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
-			return cmd
+			return fakeCLI(scenario)(ctx, "")
 		}
 		return open(t.Context(), command, harness.Options{Mode: mode}, "chosen", "")
 	}
@@ -50,11 +47,7 @@ func TestAgyModes(t *testing.T) {
 
 func TestAgyLiveModeSwitching(t *testing.T) {
 	start := func(scenario string, opts harness.Options) (*agent, error) {
-		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
-			return cmd
-		}
+		command := fakeCLI(scenario)
 		return open(t.Context(), command, opts, "chosen", "")
 	}
 
@@ -168,11 +161,7 @@ func TestAgyLiveModeSwitching(t *testing.T) {
 
 func TestAgyModeChangeCancellation(t *testing.T) {
 	start := func(t *testing.T, scenario string, opts harness.Options) *agent {
-		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
-			return cmd
-		}
+		command := fakeCLI(scenario)
 		agy, err := open(t.Context(), command, opts, "chosen", "")
 		if err != nil {
 			t.Fatal(err)
@@ -257,11 +246,7 @@ func (c slowContext) Err() error {
 
 func TestAgyGraceEndsWithTheReply(t *testing.T) {
 	start := func(t *testing.T, scenario string) (*agent, chan struct{}) {
-		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
-			return cmd
-		}
+		command := fakeCLI(scenario)
 		read := make(chan struct{}, 2)
 		agy, err := open(t.Context(), command, harness.Options{
 			Mode: harness.ModeAsk,
