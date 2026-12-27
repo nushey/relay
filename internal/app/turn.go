@@ -12,7 +12,7 @@ import (
 	"github.com/nushey/relay/internal/tui"
 )
 
-var instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. Choose harness and model from list_models, or honor a user-specified target exactly. Never launch background work. To run work in parallel, queue up to " + strconv.Itoa(session.BatchLimit) + " delegations in one turn. Set access to \"read\" for tasks that must not modify files (reviews, research, investigation) and \"write\" otherwise: read delegations run in parallel in the shared tree. Several write delegations, alone or mixed with reads, also run in parallel, each in an isolated Git worktree that Relay merges back after the batch; give them independent tasks. A conflicting or unmergeable job keeps its worktree, reported by agent_result as worktree_path and conflict_files. Outside Git or on Git older than 2.38, a write delegation must be queued alone. After queueing, end the turn immediately without editing, polling, or executing further tools. Relay runs the batch and returns every ID and state in this thread; read agent_result for each and report the outcomes or ask the user when a decision or approval is needed.\n\n"
+var instructions = "For delegation, use only the Relay MCP server's list_models and delegate tools, including when a skill requests native delegation. list_models returns models, supported efforts, the active orchestrator, cached quota, and configured routes. When the user did not name a model and a configured route matches the task, pass role (implementation, code-review, acceptance-review, research) without harness or model; otherwise choose harness and model from list_models. Always honor a user-specified model exactly; it overrides configured routes. If delegate rejects a target as unavailable or quota-exhausted, never silently replace a model the user requested: ask the user. Never launch background work. To run work in parallel, queue up to " + strconv.Itoa(session.BatchLimit) + " delegations in one turn. Set access to \"read\" for tasks that must not modify files (reviews, research, investigation) and \"write\" otherwise: read delegations run in parallel in the shared tree. Several write delegations, alone or mixed with reads, also run in parallel, each in an isolated Git worktree that Relay merges back after the batch; give them independent tasks. A conflicting or unmergeable job keeps its worktree, reported by agent_result as worktree_path and conflict_files. Outside Git or on Git older than 2.38, a write delegation must be queued alone. After queueing, end the turn immediately without editing, polling, or executing further tools. Relay runs the batch and returns every ID and state in this thread; read agent_result for each and report the outcomes or ask the user when a decision or approval is needed.\n\n"
 
 const principalPaused = "Orchestrator paused on quota. Use /recover to choose an action, /retry to resend the pending input on the same thread, or /model CLI/model to continue on a new thread."
 const reportPending = "Batch report pending: no orchestrator is active. Use /model CLI/model or /recover to continue."
@@ -194,6 +194,8 @@ func (t *turnRun) quotaPause(err error, actions []session.Activity) error {
 		return err
 	}
 	t.recoveryPending = true
+	name, _ := t.conversation.active()
+	t.limits.invalidate(name)
 	return &session.AttemptError{Attempt: t.conversation.attempt(actions), Err: fmt.Errorf("%w: %w", session.ErrPrincipal, err)}
 }
 

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -586,4 +587,118 @@ func TestExhaustedReset(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestQuotaSnapshot(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.Local)
+	soon, later := now.Add(time.Hour), now.Add(4*time.Hour)
+	used := func(label string, percent float64, resets time.Time) harness.UsageWindow {
+		return harness.UsageWindow{Label: label, UsedPercent: percent, ResetsAt: resets}
+	}
+	group := func(windows ...harness.UsageWindow) []harness.UsageGroup {
+		return []harness.UsageGroup{{Windows: windows}}
+	}
+	for _, c := range []struct {
+		name      string
+		provider  string
+		groups    []harness.UsageGroup
+		remaining map[string]int
+		exhausted bool
+		resets    time.Time
+	}{
+		{"single exhausted window", "p", group(used("5h", 100, soon), used("weekly", 40, later)), map[string]int{"5h": 0, "weekly": 60}, true, soon},
+		{"latest reset wins", "p", group(used("weekly", 104, later), used("5h", 100, soon)), map[string]int{"5h": 0, "weekly": 0}, true, later},
+		{"exhausted without reset", "p", group(used("5h", 100, soon), used("weekly", 100, time.Time{})), map[string]int{"5h": 0, "weekly": 0}, true, time.Time{}},
+		{"expired", "p", group(used("5h", 100, now)), nil, false, time.Time{}},
+		{"rounds to zero left", "p", group(used("5h", 99.6, soon)), map[string]int{"5h": 0}, false, time.Time{}},
+		{"multiple groups", "agy", []harness.UsageGroup{
+			{Name: "Gemini", Windows: []harness.UsageWindow{used("5h", 100, soon)}},
+			{Name: "Claude", Windows: []harness.UsageWindow{used("5h", 20, soon)}},
+		}, map[string]int{"5h": 0}, false, time.Time{}},
+		{"single model group", "agy", []harness.UsageGroup{{Name: "Gemini", Windows: []harness.UsageWindow{used("5h", 100, soon)}}}, map[string]int{"5h": 0}, false, time.Time{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var l limits
+			l.record(c.provider, c.groups, now)
+			got := l.quotaSnapshot(now)[c.provider]
+			if !maps.Equal(got.Remaining, c.remaining) || got.Exhausted != c.exhausted || !got.ResetsAt.Equal(c.resets) {
+				t.Fatalf("quotaSnapshot = %+v", got)
+			}
+		})
+	}
+}
+
+func TestWarmQuota(t *testing.T) {
+	var out strings.Builder
+	a, _ := contextApp(t, tempStore(t, false), &out)
+	a.coord = session.New(map[string][]string{"fake": {"m"}, "alt": {"x"}, "empty": {}})
+	fake := &quotaFake{results: map[string]harness.ProviderUsage{
+		"fake": window(95, time.Now().Add(time.Hour)),
+		"alt":  window(100, time.Now().Add(time.Hour)),
+	}}
+	release := make(chan struct{})
+	a.usage = func(ctx context.Context, names []string) []harness.ProviderUsage {
+		<-release
+		return fake.query(ctx, names)
+	}
+	defer a.limits.start(t.Context())()
+	a.warmQuota()
+	close(release)
+	a.limits.checks.Wait()
+	slices.Sort(fake.calls)
+	if !slices.Equal(fake.calls, []string{"alt", "fake"}) {
+		t.Fatalf("warmed = %q", fake.calls)
+	}
+	if !strings.Contains(out.String(), "Warning: fake 5h quota") || strings.Count(out.String(), "Use /model") != 1 {
+		t.Fatalf("output %q", out.String())
+	}
+	if snapshot := a.limits.quotaSnapshot(time.Now()); !snapshot["alt"].Exhausted || snapshot["fake"].Remaining["5h"] != 5 {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	out.Reset()
+	a.checkQuota("fake", "alt")
+	a.limits.checks.Wait()
+	if len(fake.calls) != 3 || !strings.Contains(out.String(), "Warning: alt 5h quota") {
+		t.Fatalf("calls = %q, output %q", fake.calls, out.String())
+	}
+}
+
+func TestQuotaErrorRefreshesWithinTheInterval(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		provider string
+		opening  bool
+	}{
+		{"orchestrator", "fake", false},
+		{"worker turn", "alt", false},
+		{"worker opening", "alt", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := fakeApp(t, tempStore(t, false), session.History{}, func(a *app, _ string) (string, error) {
+				if c.provider == "fake" {
+					return "", harness.ErrQuota
+				}
+				_, err := a.coord.Delegate(session.Request{Harness: "alt", Model: "x", Task: "look", Access: session.AccessRead})
+				return "queued", err
+			}, func(string, string) (string, error) { return "", harness.ErrQuota })
+			if c.opening {
+				a.subagent = func(context.Context, harness.Options, string, string, string) (harness.Agent, error) {
+					return nil, harness.ErrQuota
+				}
+			}
+			fake := &quotaFake{}
+			a.usage = fake.query
+			defer a.limits.start(t.Context())()
+			a.checkQuota(c.provider)
+			a.limits.checks.Wait()
+			fake.calls = nil
+			if err := a.chat(t.Context(), "go"); err != nil {
+				t.Fatal(err)
+			}
+			a.limits.checks.Wait()
+			if !slices.Contains(fake.calls, c.provider) {
+				t.Fatalf("checks after the quota error = %q", fake.calls)
+			}
+		})
+	}
 }
