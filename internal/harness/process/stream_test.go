@@ -48,7 +48,7 @@ func TestStreamKeepsEarlyStderrWarning(t *testing.T) {
 
 func TestStderrWatchJoinsSplitLines(t *testing.T) {
 	rejected := errors.New("rejected")
-	watch := &stderrWatch{inspections: []func(string) error{inspectFor("warning: rejected", rejected)}}
+	watch := &stderrWatch{inspect: inspectFor("warning: rejected", rejected)}
 	tail := &StderrTail{watch: watch}
 	for _, chunk := range []string{"first\nwarn", "ing: rej", "ected\n", strings.Repeat("noise\n", stderrKept)} {
 		if _, err := tail.Write([]byte(chunk)); err != nil {

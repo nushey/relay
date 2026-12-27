@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -48,11 +47,7 @@ func TestAgyRequestIsReadable(t *testing.T) {
 func TestAgyMalformedPermissionAndCloseWaits(t *testing.T) {
 	start := func(scenario string, opts harness.Options) *agent {
 		t.Helper()
-		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
-			return cmd
-		}
+		command := fakeCLI(scenario)
 		agy, err := open(t.Context(), command, opts, "chosen", "")
 		if err != nil {
 			t.Fatal(err)
@@ -114,11 +109,7 @@ func TestAgyMalformedPermissionAndCloseWaits(t *testing.T) {
 func TestAgyPermissionStaysInItsTurn(t *testing.T) {
 	start := func(t *testing.T, mode string, host harnesstest.Host) *agent {
 		t.Helper()
-		command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
-			return cmd
-		}
+		command := fakeCLI(mode)
 		agy, err := open(t.Context(), command, harness.Options{Host: host}, "chosen", "")
 		if err != nil {
 			t.Fatal(err)
@@ -195,11 +186,7 @@ func TestAgyDeadProcessDoesNotWaitForPermission(t *testing.T) {
 		{name: "grace ends a stuck CLI", scenario: "permission-stuck", cancel: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			command := func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-				cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+test.scenario)
-				return cmd
-			}
+			command := fakeCLI(test.scenario)
 			entered, release := make(chan struct{}), make(chan struct{})
 			agy, err := open(t.Context(), command, harness.Options{Host: harnesstest.Host{OnApprove: func(harness.Permission) bool {
 				close(entered)
@@ -245,9 +232,7 @@ func TestAgyReadOnly(t *testing.T) {
 	var scenario string
 	command := func(ctx context.Context, _ string, given ...string) *exec.Cmd {
 		args = given
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-		cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
-		return cmd
+		return fakeCLI(scenario)(ctx, "")
 	}
 	t.Setenv("RELAY_TEST_GUARD", "1")
 	for _, mode := range []harness.Mode{harness.ModeAsk, harness.ModeAuto, harness.ModeYolo} {

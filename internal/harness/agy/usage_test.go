@@ -2,7 +2,6 @@ package agy
 
 import (
 	"context"
-	"os"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -18,9 +17,7 @@ func TestAgyUsage(t *testing.T) {
 			if name != "agy" || !reflect.DeepEqual(args, []string{"usage", "--json"}) {
 				t.Fatalf("unexpected command %s %v", name, args)
 			}
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
-			cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+mode)
-			return cmd
+			return fakeCLI(mode)(ctx, "")
 		}
 	}
 

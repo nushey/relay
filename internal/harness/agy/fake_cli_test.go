@@ -1,7 +1,6 @@
 package agy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,13 +19,21 @@ import (
 
 func TestSurvivingChild(t *testing.T) { testkit.SurvivingChild() }
 
+func fakeCLI(scenario string) func(context.Context, string, ...string) *exec.Cmd {
+	return func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$")
+		cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
+		return cmd
+	}
+}
+
 func sent(t *testing.T, a *agent, request string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	p, err := process.Start[acpFrame](ctx, process.Spec{Name: "Antigravity", Command: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAgyProcess$", "--", request)
-		cmd.Env = append(os.Environ(), "RELAY_TEST_AGY=record")
+	p, err := process.Start[acpFrame](ctx, process.Spec{Name: "Antigravity", Command: func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		cmd := fakeCLI("record")(ctx, name, args...)
+		cmd.Args = append(cmd.Args, "--", request)
 		return cmd
 	}})
 	if err != nil {
@@ -45,14 +52,9 @@ func sent(t *testing.T, a *agent, request string) string {
 
 func recordReply(request string) {
 	fmt.Println(request)
-	var stream []byte
-	chunk := make([]byte, 4096)
-	for !bytes.Contains(stream, []byte("\n")) {
-		n, err := os.Stdin.Read(chunk)
-		if err != nil {
-			os.Exit(2)
-		}
-		stream = append(stream, chunk[:n]...)
+	stream, err := harnesstest.ReadLines(os.Stdin, 1)
+	if err != nil {
+		os.Exit(2)
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"id": "recorded", "result": string(stream)})
 	os.Exit(0)

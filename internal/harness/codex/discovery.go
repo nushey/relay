@@ -77,24 +77,19 @@ func discover(ctx context.Context, command func(context.Context, string, ...stri
 			} `json:"data"`
 		}
 		if err := c.call(ctx, "skills/list", map[string]any{"cwds": []string{cwd}}, &res); err == nil {
-			seenSkill := make(map[string]bool)
+			var skills []harness.Skill
 			for _, group := range res.Data {
 				for _, s := range group.Skills {
 					if s.Enabled != nil && !*s.Enabled {
 						continue
 					}
-					name := harness.CleanSkillText(s.Name)
-					if name == "" || seenSkill[name] {
-						continue
-					}
-					seenSkill[name] = true
-					models.Skills = append(models.Skills, harness.Skill{
-						Name:        name,
+					skills = append(skills, harness.Skill{
+						Name:        s.Name,
 						Description: cmp.Or(harness.CleanSkillText(s.ShortDescription), harness.CleanSkillText(s.Description)),
 					})
 				}
 			}
-			slices.SortFunc(models.Skills, func(a, b harness.Skill) int { return cmp.Compare(a.Name, b.Name) })
+			models.Skills = harness.NormalizeSkills(skills)
 		}
 	}
 	return models, nil
