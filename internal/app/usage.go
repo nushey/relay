@@ -24,17 +24,19 @@ const (
 )
 
 type limits struct {
-	mu       sync.Mutex
-	ctx      context.Context
-	checks   sync.WaitGroup
-	busy     map[string]bool
-	checked  map[string]time.Time
-	refresh  map[string]bool
-	groups   map[string][]harness.UsageGroup
-	recorded map[string]time.Time
-	warned   map[string]time.Time
-	full     map[string]bool
-	used     map[string]bool
+	mu          sync.Mutex
+	ctx         context.Context
+	checks      sync.WaitGroup
+	busy        map[string]bool
+	checked     map[string]time.Time
+	stale       map[string]bool
+	refresh     map[string]bool
+	warnPending map[string]bool
+	groups      map[string][]harness.UsageGroup
+	recorded    map[string]time.Time
+	warned      map[string]time.Time
+	full        map[string]bool
+	used        map[string]bool
 }
 
 func (l *limits) start(ctx context.Context) (stop func()) {
@@ -51,36 +53,63 @@ func (l *limits) start(ctx context.Context) (stop func()) {
 	}
 }
 
-func (l *limits) check(provider string, query, refresh func(context.Context)) {
+func (l *limits) check(provider string, query, refresh func(context.Context), warn func([]string)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	ctx := l.ctx
-	if ctx == nil || l.busy[provider] || time.Since(l.checked[provider]) < quotaInterval {
+	if ctx == nil {
 		return
 	}
+	if l.busy[provider] {
+		if l.stale[provider] {
+			delete(l.stale, provider)
+			setFlag(&l.refresh, provider)
+		} else {
+			setFlag(&l.warnPending, provider)
+		}
+		return
+	}
+	if !l.stale[provider] && time.Since(l.checked[provider]) < quotaInterval {
+		return
+	}
+	delete(l.stale, provider)
 	if l.busy == nil {
 		l.busy = map[string]bool{}
 	}
 	l.busy[provider] = true
 	l.markLocked(provider)
 	l.checks.Go(func() {
-		for next := query; next != nil; next = l.finish(provider, refresh) {
+		for next := query; next != nil; {
 			next(ctx)
+			var warnings []string
+			next, warnings = l.finish(provider, refresh)
+			warn(warnings)
 		}
 	})
 }
 
-func (l *limits) finish(provider string, refresh func(context.Context)) func(context.Context) {
+func setFlag(flags *map[string]bool, provider string) {
+	if *flags == nil {
+		*flags = map[string]bool{}
+	}
+	(*flags)[provider] = true
+}
+
+func (l *limits) finish(provider string, refresh func(context.Context)) (next func(context.Context), warnings []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	pending := l.refresh[provider] && l.ctx != nil
 	delete(l.refresh, provider)
 	if !pending {
 		l.busy[provider] = false
-		return nil
+		if l.warnPending[provider] && l.ctx != nil {
+			warnings = l.warnLocked(provider, time.Now())
+		}
+		delete(l.warnPending, provider)
+		return nil, warnings
 	}
 	l.markLocked(provider)
-	return refresh
+	return refresh, nil
 }
 
 func (l *limits) mark(provider string) {
@@ -100,12 +129,7 @@ func (l *limits) invalidate(provider string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.checked, provider)
-	if l.busy[provider] {
-		if l.refresh == nil {
-			l.refresh = map[string]bool{}
-		}
-		l.refresh[provider] = true
-	}
+	setFlag(&l.stale, provider)
 }
 
 func (l *limits) keep(provider string, groups []harness.UsageGroup) {
@@ -351,7 +375,7 @@ func (a *app) queryQuota(name string, apply func([]harness.ProviderUsage)) {
 			a.updateStatus()
 		}
 	}
-	a.limits.check(name, run(apply), run(a.warnResults(name)))
+	a.limits.check(name, run(apply), run(a.warnResults(name)), a.warnAll)
 }
 
 func (a *app) warnAll(warnings []string) {

@@ -159,9 +159,9 @@ func TestDelegateRoutes(t *testing.T) {
 }
 
 func TestDelegateRejectsExhaustedProviders(t *testing.T) {
-	c := New(map[string][]string{"a": {"one"}, "b": {"two"}})
+	c := New(map[string][]string{"a": {"one"}, "b": {"two"}, "c": {"three"}})
 	c.SetRoutes(map[RouteRole]Route{RouteResearch: {Model: "a/one"}})
-	quota := map[string]Quota{"a": {Exhausted: true, ResetsAt: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}, "b": {Remaining: map[string]int{"5h": 1}}}
+	quota := map[string]Quota{"a": {Exhausted: true, ResetsAt: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}, "b": {Remaining: map[string]int{"5h": 1}}, "c": {Remaining: map[string]int{"5h": 80}, Groups: map[string]map[string]int{"Spark": {"5h": 0}}}}
 	c.Runtime = func() RuntimeState {
 		c.Snapshot()
 		return RuntimeState{Quota: quota}
@@ -169,14 +169,14 @@ func TestDelegateRejectsExhaustedProviders(t *testing.T) {
 	c.accepting = true
 	for _, r := range []Request{{Task: "t", Role: RouteResearch}, {Task: "t", Model: "one"}} {
 		_, err := c.Delegate(r)
-		if err == nil || !strings.Contains(err.Error(), "quota exhausted for a/one (provider a), resets 2027-01-01T00:00:00Z; confirmed healthy alternatives: b/two. Do not silently") {
+		if err == nil || !strings.Contains(err.Error(), "quota exhausted for a/one (provider a), resets 2027-01-01T00:00:00Z; confirmed healthy alternatives: b/two; other available alternatives (quota unverified): c/three. Do not silently") {
 			t.Fatal(err)
 		}
 		if len(c.queue) != 0 || len(c.Batch) != 0 || len(c.jobs) != 0 {
 			t.Fatal(c.queue, c.Batch, c.jobs)
 		}
 	}
-	quota["b"] = Quota{Exhausted: true}
+	quota["b"], quota["c"] = Quota{Exhausted: true}, Quota{Exhausted: true}
 	if _, err := c.Delegate(Request{Task: "t", Model: "two"}); err == nil || !strings.Contains(err.Error(), "(provider b), reset unknown (run /usage to refresh); available alternatives: none") {
 		t.Fatal(err)
 	}

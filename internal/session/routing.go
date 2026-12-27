@@ -265,7 +265,7 @@ func (q Quota) confirmed() bool {
 			return false
 		}
 	}
-	return !q.Exhausted && len(q.Remaining) > 0
+	return !q.Exhausted && len(q.Remaining) > 0 && len(q.Groups) == 0
 }
 
 func exhausted(name, model string, quota Quota) error {

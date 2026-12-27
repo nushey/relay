@@ -200,12 +200,19 @@ func TestStartupLoadsRoutesAndWiresRuntime(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		corrupt bool
-	}{{"saved", false}, {"corrupt", true}} {
+		command string
+		after   map[session.RouteRole]session.Route
+	}{
+		{name: "saved"},
+		{"corrupt then set", true, "research fake/m high", map[session.RouteRole]session.Route{session.RouteResearch: {Model: "fake/m", Effort: "high"}}},
+		{"corrupt then clear", true, "research -", nil},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			store := tempStore(t, false)
 			if _, err := store.UpdateRoute(session.RouteCodeReview, routes[session.RouteCodeReview]); err != nil {
 				t.Fatal(err)
 			}
+			var path string
 			if c.corrupt {
 				config, err := os.UserConfigDir()
 				if err != nil {
@@ -215,7 +222,8 @@ func TestStartupLoadsRoutesAndWiresRuntime(t *testing.T) {
 				if err != nil || len(matches) != 1 {
 					t.Fatal(matches, err)
 				}
-				if err := os.WriteFile(matches[0], []byte("{"), 0600); err != nil {
+				path = matches[0]
+				if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -242,6 +250,21 @@ func TestStartupLoadsRoutesAndWiresRuntime(t *testing.T) {
 			catalog := a.coord.Catalog()
 			if catalog.Active != (session.ActiveTarget{Harness: "fake", Model: "m", Effort: "low"}) || !catalog.Quota["fake"].Exhausted {
 				t.Fatalf("catalog = %+v", catalog)
+			}
+			if !c.corrupt {
+				return
+			}
+			if untouched, err := os.ReadFile(path); err != nil || string(untouched) != "{" {
+				t.Fatal(string(untouched), err)
+			}
+			if err := a.routeCommand(c.command); err != nil {
+				t.Fatal(err)
+			}
+			if got := savedRoutes(t, store); !maps.Equal(got, c.after) || !maps.Equal(a.coord.Routes(), c.after) {
+				t.Fatalf("saved = %+v, live = %+v", got, a.coord.Routes())
+			}
+			if backup, err := os.ReadFile(path + ".corrupt"); err != nil || string(backup) != "{" {
+				t.Fatal(string(backup), err)
 			}
 		})
 	}
@@ -274,6 +297,22 @@ func TestRouteEditsFromTwoInstancesBothSurvive(t *testing.T) {
 	first.exec(t, "/route")
 	if got := first.prompts[0].Options[3].Label; got != "research · fake/n" {
 		t.Fatal(got)
+	}
+}
+
+func TestCancelledRoutePickerAppliesSavedRoutes(t *testing.T) {
+	first := effortApp(t, session.History{})
+	second := effortApp(t, session.History{})
+	first.store = second.store
+	first.app.store = second.store
+
+	second.exec(t, "/route research fake/n")
+	first.exec(t, "/route")
+
+	want := session.Route{Model: "fake/n"}
+	first.expectRoutes(t, map[session.RouteRole]session.Route{session.RouteResearch: want})
+	if got := first.coord.Catalog().Routes[session.RouteResearch]; got.Route != want || !got.Available {
+		t.Fatalf("catalog route = %+v", got)
 	}
 }
 

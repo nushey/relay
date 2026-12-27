@@ -22,6 +22,8 @@ func (a *app) routeCommand(args string) error {
 	routes, err := a.store.Routes()
 	if err != nil {
 		routes = a.coord.Routes()
+	} else {
+		a.coord.SetRoutes(routes)
 	}
 	var role session.RouteRole
 	if len(fields) > 0 {

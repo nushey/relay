@@ -726,7 +726,7 @@ func TestQuotaErrorDuringAProbeRefreshesWhenItFinishes(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
 	calls := 0
-	a.usage = func(context.Context, []string) []harness.ProviderUsage {
+	a.usage = func(ctx context.Context, _ []string) []harness.ProviderUsage {
 		mu.Lock()
 		calls++
 		first := calls == 1
@@ -734,7 +734,11 @@ func TestQuotaErrorDuringAProbeRefreshesWhenItFinishes(t *testing.T) {
 		used := 100.0
 		if first {
 			close(started)
-			<-release
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil
+			}
 			used = 10
 		}
 		result := window(used, time.Now().Add(time.Hour))
@@ -743,7 +747,7 @@ func TestQuotaErrorDuringAProbeRefreshesWhenItFinishes(t *testing.T) {
 	}
 	defer a.limits.start(t.Context())()
 	a.checkQuota("fake")
-	<-started
+	awaitProbe(t, started)
 	err := a.chat(t.Context(), "go")
 	close(release)
 	if err != nil {
@@ -752,6 +756,101 @@ func TestQuotaErrorDuringAProbeRefreshesWhenItFinishes(t *testing.T) {
 	a.limits.checks.Wait()
 	if calls != 2 || !a.limits.quotaSnapshot(time.Now())["fake"].Exhausted {
 		t.Fatalf("calls = %d, snapshot %+v", calls, a.limits.quotaSnapshot(time.Now()))
+	}
+}
+
+func awaitProbe(t *testing.T, started <-chan struct{}) {
+	t.Helper()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	select {
+	case <-started:
+	case <-deadline.C:
+		t.Fatal("quota probe did not start")
+	}
+}
+
+func TestForcedRefreshWaitsForThePostTurnCheck(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		stillBusy bool
+	}{{"probe finishes mid-turn", false}, {"probe outlives the turn", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			var out strings.Builder
+			a, _ := contextApp(t, tempStore(t, false), &out)
+			release := make(chan struct{})
+			var mu sync.Mutex
+			calls := 0
+			a.usage = func(ctx context.Context, _ []string) []harness.ProviderUsage {
+				mu.Lock()
+				calls++
+				mu.Unlock()
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+				return nil
+			}
+			defer a.limits.start(t.Context())()
+			a.checkQuota("fake")
+			a.limits.invalidate("fake")
+			if c.stillBusy {
+				a.checkQuota("fake")
+				close(release)
+			} else {
+				close(release)
+				a.limits.checks.Wait()
+				if calls != 1 {
+					t.Fatalf("calls before the turn ends = %d", calls)
+				}
+				a.checkQuota("fake")
+			}
+			a.limits.checks.Wait()
+			if calls != 2 {
+				t.Fatalf("calls = %d", calls)
+			}
+		})
+	}
+}
+
+func TestFirstUseDuringWarmingStillWarns(t *testing.T) {
+	var out strings.Builder
+	queued := false
+	a := fakeApp(t, tempStore(t, false), session.History{}, func(a *app, _ string) (string, error) {
+		if queued {
+			return "reported", nil
+		}
+		queued = true
+		_, err := a.coord.Delegate(session.Request{Harness: "alt", Model: "x", Task: "look", Access: session.AccessRead})
+		return "queued", err
+	}, func(string, string) (string, error) { return "seen", nil })
+	a.setUI(captureUI(&out))
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var calls []string
+	a.usage = func(ctx context.Context, names []string) []harness.ProviderUsage {
+		mu.Lock()
+		calls = append(calls, names...)
+		mu.Unlock()
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil
+		}
+		result := window(92, time.Now().Add(time.Hour))
+		result.Provider = names[0]
+		return []harness.ProviderUsage{result}
+	}
+	defer a.limits.start(t.Context())()
+	a.warmQuota()
+	if err := a.chat(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	a.limits.checks.Wait()
+	slices.Sort(calls)
+	if !slices.Equal(calls, []string{"alt", "fake"}) || strings.Count(out.String(), "Warning: alt 5h quota has 8% left") != 1 {
+		t.Fatalf("calls = %q, output %q", calls, out.String())
 	}
 }
 

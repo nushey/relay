@@ -426,8 +426,38 @@ func TestRoutesSharedAcrossProjects(t *testing.T) {
 	if routes, err := first.Routes(); err == nil {
 		t.Fatal(routes)
 	}
+	for _, c := range []struct {
+		content string
+		route   Route
+		want    map[RouteRole]Route
+	}{
+		{"{", Route{Model: "a/one"}, map[RouteRole]Route{RouteResearch: {Model: "a/one"}}},
+		{`{"research":1}`, Route{}, nil},
+	} {
+		if err := os.WriteFile(first.routesFile(), []byte(c.content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if routes, err := first.UpdateRoute(RouteResearch, c.route); err != nil || !maps.Equal(routes, c.want) {
+			t.Fatal(routes, err)
+		}
+		if routes, err := second.Routes(); err != nil || !maps.Equal(routes, c.want) {
+			t.Fatal(routes, err)
+		}
+		if backup, err := os.ReadFile(first.routesFile() + ".corrupt"); err != nil || string(backup) != c.content {
+			t.Fatal(string(backup), err)
+		}
+	}
+	if err := os.Remove(first.routesFile()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(first.routesFile(), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if routes, err := first.UpdateRoute(RouteResearch, Route{Model: "a/one"}); err == nil {
 		t.Fatal(routes)
+	}
+	if info, err := os.Stat(first.routesFile()); err != nil || !info.IsDir() {
+		t.Fatal(info, err)
 	}
 }
 

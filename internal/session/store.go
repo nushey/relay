@@ -213,7 +213,13 @@ func (s *Store) UpdateRoute(role RouteRole, route Route) (map[RouteRole]Route, e
 		return nil, fmt.Errorf("lock saved routes: %w", err)
 	}
 	routes, err := s.Routes()
-	if err != nil {
+	var syntax *json.SyntaxError
+	var mismatch *json.UnmarshalTypeError
+	if errors.As(err, &syntax) || errors.As(err, &mismatch) {
+		if err := os.Rename(s.routesFile(), s.routesFile()+".corrupt"); err != nil {
+			return nil, fmt.Errorf("back up %s: %w", s.routesFile(), err)
+		}
+	} else if err != nil {
 		return nil, fmt.Errorf("read %s: %w", s.routesFile(), err)
 	}
 	if routes == nil {
