@@ -6,13 +6,65 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 var ErrQuota = errors.New("quota exhausted; choose a target to continue")
 
+var errUnavailable = errors.New("target unavailable")
+
+type RouteRole string
+
+const (
+	RouteImplementation   RouteRole = "implementation"
+	RouteCodeReview       RouteRole = "code-review"
+	RouteAcceptanceReview RouteRole = "acceptance-review"
+	RouteResearch         RouteRole = "research"
+)
+
+func RouteRoles() []RouteRole {
+	return []RouteRole{RouteImplementation, RouteCodeReview, RouteAcceptanceReview, RouteResearch}
+}
+
+type Route struct {
+	Model  string `json:"model"`
+	Effort string `json:"effort,omitempty"`
+}
+
+type RouteStatus struct {
+	Route
+	Available bool `json:"available"`
+	Exhausted bool `json:"exhausted"`
+}
+
+type ActiveTarget struct {
+	Harness string `json:"harness,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+}
+
+type Quota struct {
+	Remaining map[string]int `json:"remaining,omitempty"`
+	Exhausted bool           `json:"exhausted"`
+	ResetsAt  time.Time      `json:"resets_at,omitzero"`
+}
+
+type RuntimeState struct {
+	Active ActiveTarget
+	Quota  map[string]Quota
+}
+
+type Catalog struct {
+	Models  map[string][]string              `json:"models"`
+	Efforts map[string]map[string]EffortSpec `json:"efforts"`
+	Active  ActiveTarget                     `json:"active"`
+	Quota   map[string]Quota                 `json:"quota"`
+	Routes  map[RouteRole]RouteStatus        `json:"routes"`
+}
+
 type EffortSpec struct {
-	Levels  []string
-	Default string
+	Levels  []string `json:"levels"`
+	Default string   `json:"default,omitempty"`
 }
 
 type ModelSpec struct {
@@ -57,17 +109,73 @@ func (c *Coordinator) ValidateEffort(name, model, effort string) error {
 	return nil
 }
 
+func (c *Coordinator) SetRoutes(routes map[RouteRole]Route) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.routes = maps.Clone(routes)
+}
+
+func (c *Coordinator) Routes() map[RouteRole]Route {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.routes)
+}
+
+func (c *Coordinator) runtimeState() RuntimeState {
+	if c.Runtime == nil {
+		return RuntimeState{}
+	}
+	return c.Runtime()
+}
+
+func (c *Coordinator) Catalog() Catalog {
+	state := c.runtimeState()
+	catalog := Catalog{
+		Models:  c.Models(),
+		Efforts: map[string]map[string]EffortSpec{},
+		Active:  state.Active,
+		Quota:   map[string]Quota{},
+		Routes:  map[RouteRole]RouteStatus{},
+	}
+	maps.Copy(catalog.Quota, state.Quota)
+	for name, models := range c.models {
+		for _, model := range models {
+			spec := c.Efforts(name, model)
+			if len(spec.Levels) == 0 {
+				continue
+			}
+			if catalog.Efforts[name] == nil {
+				catalog.Efforts[name] = map[string]EffortSpec{}
+			}
+			catalog.Efforts[name][model] = spec
+		}
+	}
+	routes := c.Routes()
+	for _, role := range RouteRoles() {
+		route, ok := routes[role]
+		if !ok {
+			continue
+		}
+		status := RouteStatus{Route: route}
+		if name, _, err := c.Target(route.Model); err == nil {
+			status.Available, status.Exhausted = true, state.Quota[name].Exhausted
+		}
+		catalog.Routes[role] = status
+	}
+	return catalog
+}
+
 func (c *Coordinator) Available(name, model string) bool {
 	return slices.Contains(c.models[name], model) || slices.Contains(c.Aliases[name], model)
 }
 
 func (c *Coordinator) Target(value string) (string, string, error) {
 	if value == "" {
-		return "", "", errors.New("target unavailable: empty")
+		return "", "", fmt.Errorf("%w: empty", errUnavailable)
 	}
 	if name, model, ok := strings.Cut(value, "/"); ok {
 		if model == "" || !c.Available(name, model) {
-			return "", "", fmt.Errorf("target unavailable: %s", value)
+			return "", "", fmt.Errorf("%w: %s", errUnavailable, value)
 		}
 		return name, model, nil
 	}
@@ -81,17 +189,65 @@ func (c *Coordinator) Target(value string) (string, string, error) {
 		}
 	}
 	if found == "" {
-		return "", "", fmt.Errorf("target unavailable: %s", value)
+		return "", "", fmt.Errorf("%w: %s", errUnavailable, value)
 	}
 	return found, value, nil
 }
 
-func (c *Coordinator) resolve(r Request) (string, string, error) {
-	if r.Model == "" {
-		return "", "", errors.New("no target specified")
+func (c *Coordinator) resolve(r Request) (name, model, effort string, err error) {
+	if r.Harness != "" || r.Model != "" || r.Role == "" {
+		if r.Model == "" {
+			return "", "", "", errors.New("no target specified")
+		}
+		value := r.Model
+		if r.Harness != "" {
+			value = r.Harness + "/" + r.Model
+		}
+		name, model, err = c.Target(value)
+		return name, model, r.Effort, err
 	}
-	if r.Harness == "" {
-		return c.Target(r.Model)
+	if !slices.Contains(RouteRoles(), r.Role) {
+		var roles []string
+		for _, role := range RouteRoles() {
+			roles = append(roles, string(role))
+		}
+		return "", "", "", fmt.Errorf("unknown role %q; use one of: %s", r.Role, strings.Join(roles, ", "))
 	}
-	return c.Target(r.Harness + "/" + r.Model)
+	route, ok := c.routes[r.Role]
+	if !ok {
+		return "", "", "", fmt.Errorf("no route configured for role %q; specify a model or configure it with /route", r.Role)
+	}
+	if name, model, err = c.Target(route.Model); err != nil {
+		return "", "", "", err
+	}
+	effort = r.Effort
+	if effort == "" && c.ValidateEffort(name, model, route.Effort) == nil {
+		effort = route.Effort
+	}
+	return name, model, effort, nil
+}
+
+func (c *Coordinator) rejection(cause error, quota map[string]Quota) error {
+	var healthy []string
+	for _, name := range slices.Sorted(maps.Keys(c.models)) {
+		if quota[name].Exhausted {
+			continue
+		}
+		for _, model := range c.models[name] {
+			healthy = append(healthy, name+"/"+model)
+		}
+	}
+	alternatives := "none"
+	if len(healthy) > 0 {
+		alternatives = strings.Join(healthy, ", ")
+	}
+	return fmt.Errorf("%w; healthy alternatives: %s. Do not silently replace a model the user requested; ask the user", cause, alternatives)
+}
+
+func exhausted(name, model string, quota Quota) error {
+	reset := ""
+	if !quota.ResetsAt.IsZero() {
+		reset = ", resets " + quota.ResetsAt.Format(time.RFC3339)
+	}
+	return fmt.Errorf("quota exhausted for %s/%s (provider %s)%s", name, model, name, reset)
 }

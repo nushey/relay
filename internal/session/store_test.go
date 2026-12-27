@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -385,5 +386,39 @@ func TestLoadSession(t *testing.T) {
 		if _, err := store.Load(id); err == nil {
 			t.Fatal("loaded", id)
 		}
+	}
+}
+
+func TestRoutesSharedAcrossProjects(t *testing.T) {
+	root := t.TempDir()
+	first, err := openStore(root, "one", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := openStore(root, "two", "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes, err := first.Routes(); err != nil || len(routes) != 0 {
+		t.Fatal(routes, err)
+	}
+	want := map[RouteRole]Route{RouteImplementation: {Model: "a/one", Effort: "low"}, RouteResearch: {Model: "b/two"}}
+	if err := first.SaveRoutes(want); err != nil {
+		t.Fatal(err)
+	}
+	if routes, err := second.Routes(); err != nil || !maps.Equal(routes, want) {
+		t.Fatal(routes, err)
+	}
+	if err := second.SaveRoutes(nil); err != nil {
+		t.Fatal(err)
+	}
+	if routes, err := first.Routes(); err != nil || len(routes) != 0 {
+		t.Fatal(routes, err)
+	}
+	if err := os.WriteFile(first.routesFile(), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if routes, err := first.Routes(); err == nil {
+		t.Fatal(routes)
 	}
 }

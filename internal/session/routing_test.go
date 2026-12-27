@@ -1,8 +1,11 @@
 package session
 
 import (
+	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveAndTargets(t *testing.T) {
@@ -17,7 +20,7 @@ func TestResolveAndTargets(t *testing.T) {
 		{Request{Model: "missing"}, ""},
 		{Request{Model: "one"}, ""},
 	} {
-		name, model, err := c.resolve(test.in)
+		name, model, _, err := c.resolve(test.in)
 		if (test.want == "") != (err != nil) || err == nil && name+"/"+model != test.want {
 			t.Fatal(test, err, name, model)
 		}
@@ -38,10 +41,10 @@ func TestAliasesStayValidWithoutBeingListed(t *testing.T) {
 			t.Fatal(value, name, model, err)
 		}
 	}
-	if name, model, err := c.resolve(Request{Model: "one"}); err != nil || name != "a" || model != "one" {
+	if name, model, _, err := c.resolve(Request{Model: "one"}); err != nil || name != "a" || model != "one" {
 		t.Fatal(name, model, err)
 	}
-	if name, model, err := c.resolve(Request{Harness: "a", Model: "one"}); err != nil || name != "a" || model != "one" {
+	if name, model, _, err := c.resolve(Request{Harness: "a", Model: "one"}); err != nil || name != "a" || model != "one" {
 		t.Fatal(name, model, err)
 	}
 	if len(c.Models()["a"]) != 1 || c.Available("b", "one") {
@@ -79,5 +82,46 @@ func TestEffortCatalog(t *testing.T) {
 		if (test.want == "") != (err == nil) || err != nil && err.Error() != test.want {
 			t.Fatal(test, err)
 		}
+	}
+}
+
+func TestCatalog(t *testing.T) {
+	c := New(map[string][]string{"a": {"one", "plain"}, "b": {"two"}})
+	c.SetModelSpecs(map[string][]ModelSpec{
+		"a": {{ID: "one", Aliases: []string{"o"}, Effort: EffortSpec{Levels: []string{"low"}, Default: "low"}}, {ID: "plain"}},
+		"b": {{ID: "two"}},
+	})
+	c.Runtime = func() RuntimeState {
+		c.Snapshot()
+		return RuntimeState{
+			Active: ActiveTarget{Harness: "a", Model: "one", Effort: "low"},
+			Quota: map[string]Quota{
+				"a": {Remaining: map[string]int{"5h": 40}},
+				"b": {Exhausted: true, ResetsAt: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
+			},
+		}
+	}
+	c.SetRoutes(map[RouteRole]Route{
+		RouteImplementation: {Model: "a/one", Effort: "low"},
+		RouteCodeReview:     {Model: "b/two"},
+		RouteResearch:       {Model: "gone/model"},
+	})
+	raw, err := json.Marshal(c.Catalog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"models":{"a":["one","plain"],"b":["two"]},` +
+		`"efforts":{"a":{"one":{"levels":["low"],"default":"low"}}},` +
+		`"active":{"harness":"a","model":"one","effort":"low"},` +
+		`"quota":{"a":{"remaining":{"5h":40},"exhausted":false},"b":{"exhausted":true,"resets_at":"2027-01-01T00:00:00Z"}},` +
+		`"routes":{"code-review":{"model":"b/two","available":true,"exhausted":true},` +
+		`"implementation":{"model":"a/one","effort":"low","available":true,"exhausted":false},` +
+		`"research":{"model":"gone/model","available":false,"exhausted":false}}}`
+	if string(raw) != want {
+		t.Fatal(string(raw))
+	}
+	empty, err := json.Marshal(New(nil).Catalog())
+	if err != nil || strings.Contains(string(empty), `"quota":null`) || strings.Contains(string(empty), `"routes":null`) {
+		t.Fatal(string(empty), err)
 	}
 }

@@ -193,6 +193,20 @@ func (s *Store) SaveMode(mode string) error {
 	return writeJSON(filepath.Join(s.root, "mode.json"), map[string]string{"mode": mode})
 }
 
+func (s *Store) routesFile() string { return filepath.Join(s.root, "routes.json") }
+
+func (s *Store) Routes() (map[RouteRole]Route, error) {
+	var saved map[RouteRole]Route
+	if err := readJSON(s.routesFile(), &saved); err != nil {
+		return nil, err
+	}
+	return saved, nil
+}
+
+func (s *Store) SaveRoutes(routes map[RouteRole]Route) error {
+	return writeJSON(s.routesFile(), routes)
+}
+
 func (s *Store) baseFile() string { return filepath.Join(s.project, "settings", "base.json") }
 
 func (s *Store) BaseBranch() (string, error) {

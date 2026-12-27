@@ -25,11 +25,13 @@ type Coordinator struct {
 	Aliases            map[string][]string
 	Hooks              BatchHooks
 	Source             HistorySource
+	Runtime            func() RuntimeState
 	NewID              func() string
 	cursorKey          []byte
 	WorktreesSupported bool
 	models             map[string][]string
 	efforts            map[string]map[string]EffortSpec
+	routes             map[RouteRole]Route
 	mu                 sync.Mutex
 	jobs               map[string]Job
 	busy               bool
