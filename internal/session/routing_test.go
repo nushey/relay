@@ -125,3 +125,17 @@ func TestCatalog(t *testing.T) {
 		t.Fatal(string(empty), err)
 	}
 }
+
+func TestRejectionSeparatesUnverifiedAlternatives(t *testing.T) {
+	c := New(map[string][]string{"full": {"m"}, "healthy": {"m"}, "scoped": {"m"}, "unknown": {"m"}, "zero": {"m"}})
+	err := c.rejection(errUnavailable, map[string]Quota{
+		"full":    {Exhausted: true},
+		"healthy": {Remaining: map[string]int{"5h": 1}},
+		"scoped":  {Groups: map[string]map[string]int{"Gemini": {"5h": 80}}},
+		"zero":    {Remaining: map[string]int{"5h": 0}},
+	})
+	want := "confirmed healthy alternatives: healthy/m; other available alternatives (quota unverified): scoped/m, unknown/m, zero/m."
+	if !strings.Contains(err.Error(), want) {
+		t.Fatal(err)
+	}
+}

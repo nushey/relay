@@ -514,7 +514,7 @@ func TestDelegateRoleOverMCP(t *testing.T) {
 				t.Fatal("accepted over MCP", request)
 			}
 		}
-		alternatives := "healthy alternatives: claude/candidate, claude/other"
+		alternatives := "other available alternatives (quota unverified): claude/candidate, claude/other"
 		exhausted := []string{"quota exhausted for codex/spent (provider codex), resets 2030-01-02T03:04:05Z", alternatives}
 		rejected(session.Request{Role: session.RouteCodeReview, Task: "t"}, exhausted...)
 		rejected(session.Request{Model: "spent", Task: "t"}, exhausted...)

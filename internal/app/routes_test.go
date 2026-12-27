@@ -115,7 +115,9 @@ func TestRoutePickerSetsAndClearsRoutes(t *testing.T) {
 
 func TestRoutePickerShowsUnavailableTarget(t *testing.T) {
 	r := effortApp(t, session.History{})
-	r.coord.SetRoutes(map[session.RouteRole]session.Route{session.RouteResearch: {Model: "claude/sonnet"}})
+	if _, err := r.store.UpdateRoute(session.RouteResearch, session.Route{Model: "claude/sonnet"}); err != nil {
+		t.Fatal(err)
+	}
 	r.exec(t, "/route")
 	if got := r.prompts[0].Options[3].Label; got != "research · claude/sonnet (unavailable)" {
 		t.Fatal(got)
@@ -201,7 +203,7 @@ func TestStartupLoadsRoutesAndWiresRuntime(t *testing.T) {
 	}{{"saved", false}, {"corrupt", true}} {
 		t.Run(c.name, func(t *testing.T) {
 			store := tempStore(t, false)
-			if err := store.SaveRoutes(routes); err != nil {
+			if _, err := store.UpdateRoute(session.RouteCodeReview, routes[session.RouteCodeReview]); err != nil {
 				t.Fatal(err)
 			}
 			if c.corrupt {
@@ -235,7 +237,7 @@ func TestStartupLoadsRoutesAndWiresRuntime(t *testing.T) {
 			if warned := strings.Contains(out.String(), "Warning: could not read saved routes: "); warned != c.corrupt {
 				t.Fatal(out.String())
 			}
-			a.conversation.load(session.History{Harness: "fake", Observed: "m", Effort: "low"})
+			a.conversation.load(session.History{Harness: "fake", Model: "requested", Observed: "m", Effort: "low"})
 			a.limits.keep("fake", window(100, time.Time{}).Groups)
 			catalog := a.coord.Catalog()
 			if catalog.Active != (session.ActiveTarget{Harness: "fake", Model: "m", Effort: "low"}) || !catalog.Quota["fake"].Exhausted {
@@ -253,5 +255,56 @@ func TestInstructionsExplainRouting(t *testing.T) {
 		if !strings.Contains(instructions, want) {
 			t.Fatalf("instructions missing %q", want)
 		}
+	}
+}
+
+func TestRouteEditsFromTwoInstancesBothSurvive(t *testing.T) {
+	first := effortApp(t, session.History{})
+	second := effortApp(t, session.History{})
+	first.store = second.store
+	first.app.store = second.store
+
+	first.exec(t, "/route implementation fake/n")
+	second.exec(t, "/route research fake/n")
+
+	second.expectRoutes(t, map[session.RouteRole]session.Route{
+		session.RouteImplementation: {Model: "fake/n"},
+		session.RouteResearch:       {Model: "fake/n"},
+	})
+	first.exec(t, "/route")
+	if got := first.prompts[0].Options[3].Label; got != "research · fake/n" {
+		t.Fatal(got)
+	}
+}
+
+func TestRoutePickerShowsUnsupportedEffort(t *testing.T) {
+	r := effortApp(t, session.History{})
+	if _, err := r.store.UpdateRoute(session.RouteResearch, session.Route{Model: "fake/m", Effort: "removed"}); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, "/route")
+	if got := r.prompts[0].Options[3].Label; got != "research · fake/m (removed) (effort unsupported, using default)" {
+		t.Fatal(got)
+	}
+}
+
+func TestDroppedRouteEffortWarnsWhenTheJobRuns(t *testing.T) {
+	queued := false
+	a := fakeApp(t, tempStore(t, false), session.History{}, func(a *app, _ string) (string, error) {
+		if queued {
+			return "reported", nil
+		}
+		queued = true
+		_, err := a.coord.Delegate(session.Request{Role: session.RouteResearch, Task: "look", Access: session.AccessRead})
+		return "queued", err
+	}, func(string, string) (string, error) { return "seen", nil })
+	a.coord.SetRoutes(map[session.RouteRole]session.Route{session.RouteResearch: {Model: "alt/x", Effort: "removed"}})
+	var out strings.Builder
+	a.setUI(captureUI(&out))
+	if err := a.chat(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(out.String(), `Warning: effort "removed" is not supported by alt/x`); got != 1 {
+		t.Fatalf("warnings = %d\n%s", got, out.String())
 	}
 }

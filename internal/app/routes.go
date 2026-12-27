@@ -19,9 +19,9 @@ func (a *app) routeCommand(args string) error {
 	if len(fields) > 3 {
 		return errors.New("usage: /route [role [CLI/model [effort]|-]]")
 	}
-	routes := a.coord.Routes()
-	if routes == nil {
-		routes = map[session.RouteRole]session.Route{}
+	routes, err := a.store.Routes()
+	if err != nil {
+		routes = a.coord.Routes()
 	}
 	var role session.RouteRole
 	if len(fields) > 0 {
@@ -43,8 +43,7 @@ func (a *app) routeCommand(args string) error {
 		return nil
 	}
 	if choice == clearRoute && len(fields) < 3 {
-		delete(routes, role)
-		if err := a.saveRoutes(routes); err != nil {
+		if err := a.saveRoute(role, session.Route{}); err != nil {
 			return err
 		}
 		a.system("Route · " + string(role) + " cleared.")
@@ -67,8 +66,7 @@ func (a *app) routeCommand(args string) error {
 		}
 	}
 	route := session.Route{Model: name + "/" + model, Effort: effort}
-	routes[role] = route
-	if err := a.saveRoutes(routes); err != nil {
+	if err := a.saveRoute(role, route); err != nil {
 		return err
 	}
 	a.system("Route · " + string(role) + " · " + formatRoute(route))
@@ -81,8 +79,10 @@ func (a *app) askRouteRole(routes map[session.RouteRole]session.Route) session.R
 		status := "not set"
 		if route, ok := routes[role]; ok {
 			status = formatRoute(route)
-			if _, _, err := a.coord.Target(route.Model); err != nil {
+			if name, model, err := a.coord.Target(route.Model); err != nil {
 				status += " (unavailable)"
+			} else if a.coord.ValidateEffort(name, model, route.Effort) != nil {
+				status += " (effort unsupported, using default)"
 			}
 		}
 		options = append(options, tui.SelectOption{Label: string(role) + " · " + status, Value: string(role)})
@@ -108,8 +108,9 @@ func formatRoute(route session.Route) string {
 	return route.Model + " (" + route.Effort + ")"
 }
 
-func (a *app) saveRoutes(routes map[session.RouteRole]session.Route) error {
-	if err := a.store.SaveRoutes(routes); err != nil {
+func (a *app) saveRoute(role session.RouteRole, route session.Route) error {
+	routes, err := a.store.UpdateRoute(role, route)
+	if err != nil {
 		return err
 	}
 	a.coord.SetRoutes(routes)
@@ -128,7 +129,7 @@ func (a *app) loadRoutes() map[session.RouteRole]session.Route {
 func (a *app) routingState() session.RuntimeState {
 	h := a.conversation.snapshot()
 	return session.RuntimeState{
-		Active: session.ActiveTarget{Harness: h.Harness, Model: cmp.Or(h.Model, h.Observed), Effort: a.conversation.effectiveEffort()},
+		Active: session.ActiveTarget{Harness: h.Harness, Model: cmp.Or(h.Observed, h.Model), Effort: a.conversation.effectiveEffort()},
 		Quota:  a.limits.quotaSnapshot(time.Now()),
 	}
 }

@@ -61,7 +61,29 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 	}
 	c.queue = append(c.queue, job.ID)
 	c.Batch = append(c.Batch, job.ID)
+	c.noteDroppedEffort(r, job)
 	return job, nil
+}
+
+func (c *Coordinator) noteDroppedEffort(r Request, job Job) {
+	saved := c.routes[r.Role].Effort
+	if r.Harness != "" || r.Model != "" || r.Effort != "" || job.Effort != "" || saved == "" {
+		return
+	}
+	notice := fmt.Sprintf("Warning: effort %q is not supported by %s/%s; delegation %s uses the default effort.", saved, job.Harness, job.Model, job.ID)
+	if c.effortNotices == nil {
+		c.effortNotices = map[string]string{}
+	}
+	c.effortNotices[job.ID] = notice
+	c.warnings = append(c.warnings, notice)
+}
+
+func (c *Coordinator) TakeEffortNotice(id string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	notice, ok := c.effortNotices[id]
+	delete(c.effortNotices, id)
+	return notice, ok
 }
 
 func (c *Coordinator) Attach(id, native string) (Job, error) {

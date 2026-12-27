@@ -33,8 +33,9 @@ type Route struct {
 
 type RouteStatus struct {
 	Route
-	Available bool `json:"available"`
-	Exhausted bool `json:"exhausted"`
+	Available         bool   `json:"available"`
+	Exhausted         bool   `json:"exhausted"`
+	UnsupportedEffort string `json:"unsupported_effort,omitempty"`
 }
 
 type ActiveTarget struct {
@@ -44,9 +45,10 @@ type ActiveTarget struct {
 }
 
 type Quota struct {
-	Remaining map[string]int `json:"remaining,omitempty"`
-	Exhausted bool           `json:"exhausted"`
-	ResetsAt  time.Time      `json:"resets_at,omitzero"`
+	Remaining map[string]int            `json:"remaining,omitempty"`
+	Groups    map[string]map[string]int `json:"groups,omitempty"`
+	Exhausted bool                      `json:"exhausted"`
+	ResetsAt  time.Time                 `json:"resets_at,omitzero"`
 }
 
 type RuntimeState struct {
@@ -157,8 +159,11 @@ func (c *Coordinator) Catalog() Catalog {
 			continue
 		}
 		status := RouteStatus{Route: route}
-		if name, _, err := c.Target(route.Model); err == nil {
+		if name, model, err := c.Target(route.Model); err == nil {
 			status.Available, status.Exhausted = true, state.Quota[name].Exhausted
+			if c.ValidateEffort(name, model, route.Effort) != nil {
+				status.Effort, status.UnsupportedEffort = "", route.Effort
+			}
 		}
 		catalog.Routes[role] = status
 	}
@@ -228,24 +233,43 @@ func (c *Coordinator) resolve(r Request) (name, model, effort string, err error)
 }
 
 func (c *Coordinator) rejection(cause error, quota map[string]Quota) error {
-	var healthy []string
+	var healthy, unverified []string
 	for _, name := range slices.Sorted(maps.Keys(c.models)) {
 		if quota[name].Exhausted {
 			continue
 		}
 		for _, model := range c.models[name] {
-			healthy = append(healthy, name+"/"+model)
+			if quota[name].confirmed() {
+				healthy = append(healthy, name+"/"+model)
+			} else {
+				unverified = append(unverified, name+"/"+model)
+			}
 		}
 	}
-	alternatives := "none"
+	var alternatives []string
 	if len(healthy) > 0 {
-		alternatives = strings.Join(healthy, ", ")
+		alternatives = append(alternatives, "confirmed healthy alternatives: "+strings.Join(healthy, ", "))
 	}
-	return fmt.Errorf("%w; healthy alternatives: %s. Do not silently replace a model the user requested; ask the user", cause, alternatives)
+	if len(unverified) > 0 {
+		alternatives = append(alternatives, "other available alternatives (quota unverified): "+strings.Join(unverified, ", "))
+	}
+	if len(alternatives) == 0 {
+		alternatives = []string{"available alternatives: none"}
+	}
+	return fmt.Errorf("%w; %s. Do not silently replace a model the user requested; ask the user", cause, strings.Join(alternatives, "; "))
+}
+
+func (q Quota) confirmed() bool {
+	for _, left := range q.Remaining {
+		if left <= 0 {
+			return false
+		}
+	}
+	return !q.Exhausted && len(q.Remaining) > 0
 }
 
 func exhausted(name, model string, quota Quota) error {
-	reset := ""
+	reset := ", reset unknown (run /usage to refresh)"
 	if !quota.ResetsAt.IsZero() {
 		reset = ", resets " + quota.ResetsAt.Format(time.RFC3339)
 	}

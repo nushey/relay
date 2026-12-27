@@ -195,6 +195,7 @@ func (t *turnRun) quotaPause(err error, actions []session.Activity) error {
 	}
 	t.recoveryPending = true
 	name, _ := t.conversation.active()
+	t.limits.use(name)
 	t.limits.invalidate(name)
 	return &session.AttemptError{Attempt: t.conversation.attempt(actions), Err: fmt.Errorf("%w: %w", session.ErrPrincipal, err)}
 }
@@ -212,6 +213,11 @@ func (t *turnRun) show(j session.Job) {
 	if notice, ok := t.dropped[j.ID]; ok && j.Effort == "" {
 		delete(t.dropped, j.ID)
 		t.systemMessage(notice)
+	}
+	if j.State == session.StateRunning {
+		if notice, ok := t.coord.TakeEffortNotice(j.ID); ok {
+			t.systemMessage(notice)
+		}
 	}
 	t.conversation.record(j)
 	t.refreshHandoff()

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/nushey/relay/internal/testkit"
@@ -403,14 +404,18 @@ func TestRoutesSharedAcrossProjects(t *testing.T) {
 		t.Fatal(routes, err)
 	}
 	want := map[RouteRole]Route{RouteImplementation: {Model: "a/one", Effort: "low"}, RouteResearch: {Model: "b/two"}}
-	if err := first.SaveRoutes(want); err != nil {
-		t.Fatal(err)
+	for role, route := range want {
+		if _, err := first.UpdateRoute(role, route); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if routes, err := second.Routes(); err != nil || !maps.Equal(routes, want) {
 		t.Fatal(routes, err)
 	}
-	if err := second.SaveRoutes(nil); err != nil {
-		t.Fatal(err)
+	for role := range want {
+		if _, err := second.UpdateRoute(role, Route{}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if routes, err := first.Routes(); err != nil || len(routes) != 0 {
 		t.Fatal(routes, err)
@@ -420,5 +425,32 @@ func TestRoutesSharedAcrossProjects(t *testing.T) {
 	}
 	if routes, err := first.Routes(); err == nil {
 		t.Fatal(routes)
+	}
+	if routes, err := first.UpdateRoute(RouteResearch, Route{Model: "a/one"}); err == nil {
+		t.Fatal(routes)
+	}
+}
+
+func TestUpdateRouteMergesConcurrentProjects(t *testing.T) {
+	root := t.TempDir()
+	var wg sync.WaitGroup
+	for _, role := range RouteRoles() {
+		store, err := openStore(root, string(role), string(role))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Go(func() {
+			if _, err := store.UpdateRoute(role, Route{Model: "a/one"}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	store, err := openStore(root, "reader", "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes, err := store.Routes(); err != nil || len(routes) != len(RouteRoles()) {
+		t.Fatal(routes, err)
 	}
 }

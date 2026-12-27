@@ -24,16 +24,17 @@ const (
 )
 
 type limits struct {
-	mu      sync.Mutex
-	ctx     context.Context
-	checks  sync.WaitGroup
-	busy    map[string]bool
-	checked map[string]time.Time
-	windows map[string][]harness.UsageWindow
-	general map[string]bool
-	warned  map[string]time.Time
-	full    map[string]bool
-	used    map[string]bool
+	mu       sync.Mutex
+	ctx      context.Context
+	checks   sync.WaitGroup
+	busy     map[string]bool
+	checked  map[string]time.Time
+	refresh  map[string]bool
+	groups   map[string][]harness.UsageGroup
+	recorded map[string]time.Time
+	warned   map[string]time.Time
+	full     map[string]bool
+	used     map[string]bool
 }
 
 func (l *limits) start(ctx context.Context) (stop func()) {
@@ -50,7 +51,7 @@ func (l *limits) start(ctx context.Context) (stop func()) {
 	}
 }
 
-func (l *limits) check(provider string, query func(context.Context)) {
+func (l *limits) check(provider string, query, refresh func(context.Context)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	ctx := l.ctx
@@ -63,13 +64,23 @@ func (l *limits) check(provider string, query func(context.Context)) {
 	l.busy[provider] = true
 	l.markLocked(provider)
 	l.checks.Go(func() {
-		defer func() {
-			l.mu.Lock()
-			l.busy[provider] = false
-			l.mu.Unlock()
-		}()
-		query(ctx)
+		for next := query; next != nil; next = l.finish(provider, refresh) {
+			next(ctx)
+		}
 	})
+}
+
+func (l *limits) finish(provider string, refresh func(context.Context)) func(context.Context) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	pending := l.refresh[provider] && l.ctx != nil
+	delete(l.refresh, provider)
+	if !pending {
+		l.busy[provider] = false
+		return nil
+	}
+	l.markLocked(provider)
+	return refresh
 }
 
 func (l *limits) mark(provider string) {
@@ -89,33 +100,48 @@ func (l *limits) invalidate(provider string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.checked, provider)
+	if l.busy[provider] {
+		if l.refresh == nil {
+			l.refresh = map[string]bool{}
+		}
+		l.refresh[provider] = true
+	}
 }
 
 func (l *limits) keep(provider string, groups []harness.UsageGroup) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.keepLocked(provider, groups)
+	l.keepLocked(provider, groups, time.Now())
 }
 
-func (l *limits) keepLocked(provider string, groups []harness.UsageGroup) {
-	if l.windows == nil {
-		l.windows, l.general = map[string][]harness.UsageWindow{}, map[string]bool{}
+func (l *limits) keepLocked(provider string, groups []harness.UsageGroup, now time.Time) {
+	if l.groups == nil {
+		l.groups, l.recorded = map[string][]harness.UsageGroup{}, map[string]time.Time{}
 	}
-	var windows []harness.UsageWindow
-	for _, g := range groups {
-		windows = append(windows, g.Windows...)
-	}
-	l.windows[provider] = windows
-	l.general[provider] = len(groups) == 1 && (groups[0].Name == "" || strings.EqualFold(groups[0].Name, provider))
+	l.groups[provider], l.recorded[provider] = groups, now
 }
 
-func (l *limits) record(provider string, groups []harness.UsageGroup, now time.Time) (warnings []string) {
+func (l *limits) record(provider string, groups []harness.UsageGroup, now time.Time) []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.keepLocked(provider, groups, now)
+	return l.warnLocked(provider, now)
+}
+
+func (l *limits) warnCached(provider string, now time.Time) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.busy[provider] {
+		return nil
+	}
+	return l.warnLocked(provider, now)
+}
+
+func (l *limits) warnLocked(provider string, now time.Time) (warnings []string) {
 	if l.warned == nil {
 		l.warned = map[string]time.Time{}
 	}
-	for _, g := range groups {
+	for _, g := range l.groups[provider] {
 		for _, w := range g.Windows {
 			key := provider + "/" + g.Name + "/" + w.Label
 			if expired(w, now) {
@@ -140,7 +166,6 @@ func (l *limits) record(provider string, groups []harness.UsageGroup, now time.T
 			warnings = append(warnings, warning+". Use /model to switch.")
 		}
 	}
-	l.keepLocked(provider, groups)
 	return warnings
 }
 
@@ -152,26 +177,36 @@ func (l *limits) lowest(provider string, now time.Time) map[string]int {
 
 func (l *limits) lowestLocked(provider string, now time.Time) map[string]int {
 	lowest := map[string]int{}
-	for _, w := range l.windows[provider] {
-		if expired(w, now) {
-			continue
-		}
-		label := cmp.Or(w.Label, "quota")
-		if left, known := lowest[label]; !known || percentLeft(w) < left {
-			lowest[label] = percentLeft(w)
+	for _, g := range l.groups[provider] {
+		for _, w := range g.Windows {
+			if !expired(w, now) {
+				keepLowest(lowest, w)
+			}
 		}
 	}
 	return lowest
 }
 
+func keepLowest(lowest map[string]int, w harness.UsageWindow) {
+	label := cmp.Or(w.Label, "quota")
+	if left, known := lowest[label]; !known || percentLeft(w) < left {
+		lowest[label] = percentLeft(w)
+	}
+}
+
+func generalGroup(provider string, g harness.UsageGroup) bool {
+	return g.Name == "" || strings.EqualFold(g.Name, provider)
+}
+
 func (l *limits) exhaustedReset(provider string, now time.Time) (time.Time, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.general[provider] {
+	groups := l.groups[provider]
+	if len(groups) != 1 || !generalGroup(provider, groups[0]) {
 		return time.Time{}, false
 	}
 	var resets []time.Time
-	for _, w := range l.windows[provider] {
+	for _, w := range groups[0].Windows {
 		if w.UsedPercent >= 100 && !expired(w, now) {
 			resets = append(resets, w.ResetsAt)
 		}
@@ -186,11 +221,35 @@ func (l *limits) quotaSnapshot(now time.Time) map[string]session.Quota {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	snapshot := map[string]session.Quota{}
-	for provider, windows := range l.windows {
-		quota := session.Quota{Remaining: l.lowestLocked(provider, now)}
-		unknownReset := false
-		for _, w := range windows {
-			if !l.general[provider] || w.UsedPercent < 100 || expired(w, now) {
+	for provider := range l.groups {
+		snapshot[provider] = l.quotaLocked(provider, now)
+	}
+	return snapshot
+}
+
+func (l *limits) quotaLocked(provider string, now time.Time) session.Quota {
+	quota := session.Quota{Remaining: map[string]int{}}
+	stale := now.Sub(l.recorded[provider]) >= quotaInterval
+	unknownReset := false
+	for _, g := range l.groups[provider] {
+		general := generalGroup(provider, g)
+		for _, w := range g.Windows {
+			full := general && w.UsedPercent >= 100
+			if expired(w, now) || full && w.ResetsAt.IsZero() && stale {
+				continue
+			}
+			if !general {
+				if quota.Groups == nil {
+					quota.Groups = map[string]map[string]int{}
+				}
+				if quota.Groups[g.Name] == nil {
+					quota.Groups[g.Name] = map[string]int{}
+				}
+				keepLowest(quota.Groups[g.Name], w)
+				continue
+			}
+			keepLowest(quota.Remaining, w)
+			if !full {
 				continue
 			}
 			quota.Exhausted = true
@@ -199,12 +258,11 @@ func (l *limits) quotaSnapshot(now time.Time) map[string]session.Quota {
 				quota.ResetsAt = w.ResetsAt
 			}
 		}
-		if unknownReset {
-			quota.ResetsAt = time.Time{}
-		}
-		snapshot[provider] = quota
 	}
-	return snapshot
+	if unknownReset {
+		quota.ResetsAt = time.Time{}
+	}
+	return quota
 }
 
 func (l *limits) crossed(thread string, full bool) bool {
@@ -243,13 +301,18 @@ func (l *limits) takeUsed() []string {
 
 func (a *app) checkQuota(providers ...string) {
 	for _, name := range providers {
-		a.queryQuota(name, func(results []harness.ProviderUsage) {
-			for _, u := range results {
-				if u.Err == "" {
-					a.recordAndWarn(name, u.Groups)
-				}
+		a.queryQuota(name, a.warnResults(name))
+		a.warnAll(a.limits.warnCached(name, time.Now()))
+	}
+}
+
+func (a *app) warnResults(name string) func([]harness.ProviderUsage) {
+	return func(results []harness.ProviderUsage) {
+		for _, u := range results {
+			if u.Err == "" {
+				a.warnAll(a.limits.record(name, u.Groups, time.Now()))
 			}
-		})
+		}
 	}
 }
 
@@ -264,13 +327,10 @@ func (a *app) warmQuota() {
 				switch {
 				case u.Err != "":
 				case name == active:
-					a.recordAndWarn(name, u.Groups)
+					a.warnAll(a.limits.record(name, u.Groups, time.Now()))
 				default:
 					a.limits.keep(name, u.Groups)
 				}
-			}
-			if name != active {
-				a.limits.invalidate(name)
 			}
 		})
 	}
@@ -281,18 +341,21 @@ func (a *app) queryQuota(name string, apply func([]harness.ProviderUsage)) {
 	if usageFn == nil {
 		return
 	}
-	a.limits.check(name, func(ctx context.Context) {
-		results := usageFn(ctx, []string{name})
-		if ctx.Err() != nil {
-			return
+	run := func(apply func([]harness.ProviderUsage)) func(context.Context) {
+		return func(ctx context.Context) {
+			results := usageFn(ctx, []string{name})
+			if ctx.Err() != nil {
+				return
+			}
+			apply(results)
+			a.updateStatus()
 		}
-		apply(results)
-		a.updateStatus()
-	})
+	}
+	a.limits.check(name, run(apply), run(a.warnResults(name)))
 }
 
-func (a *app) recordAndWarn(provider string, groups []harness.UsageGroup) {
-	for _, warning := range a.limits.record(provider, groups, time.Now()) {
+func (a *app) warnAll(warnings []string) {
+	for _, warning := range warnings {
 		a.system(warning)
 	}
 }

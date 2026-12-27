@@ -203,8 +203,31 @@ func (s *Store) Routes() (map[RouteRole]Route, error) {
 	return saved, nil
 }
 
-func (s *Store) SaveRoutes(routes map[RouteRole]Route) error {
-	return writeJSON(s.routesFile(), routes)
+func (s *Store) UpdateRoute(role RouteRole, route Route) (map[RouteRole]Route, error) {
+	f, err := os.OpenFile(filepath.Join(s.root, "routes.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if err := lockWait(f); err != nil {
+		return nil, fmt.Errorf("lock saved routes: %w", err)
+	}
+	routes, err := s.Routes()
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", s.routesFile(), err)
+	}
+	if routes == nil {
+		routes = map[RouteRole]Route{}
+	}
+	if route.Model == "" {
+		delete(routes, role)
+	} else {
+		routes[role] = route
+	}
+	if err := writeJSON(s.routesFile(), routes); err != nil {
+		return nil, err
+	}
+	return routes, nil
 }
 
 func (s *Store) baseFile() string { return filepath.Join(s.project, "settings", "base.json") }

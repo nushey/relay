@@ -289,7 +289,10 @@ func TestDelegationRoutingAcrossProcesses(t *testing.T) {
 		sent = true
 		select {
 		case <-warmed:
-		case <-t.Context().Done():
+		case <-time.After(15 * time.Second):
+			mu.Lock()
+			defer mu.Unlock()
+			t.Fatalf("no codex quota warning from startup warming\n%s", output.String())
 		}
 		return routingProbe
 	}
@@ -339,7 +342,7 @@ func TestDelegationRoutingAcrossProcesses(t *testing.T) {
 		}
 	}
 	for label, call := range map[string]routingCall{"exhausted route": report.ExhaustedRoute, "exhausted explicit": report.ExhaustedExplicit} {
-		for _, want := range []string{"quota exhausted for " + codexTarget, "resets " + reset.Format(time.RFC3339), "healthy alternatives: " + claudeTarget} {
+		for _, want := range []string{"quota exhausted for " + codexTarget, "resets " + reset.Format(time.RFC3339), "other available alternatives (quota unverified): " + claudeTarget} {
 			if !call.Failed || !strings.Contains(call.Text, want) {
 				t.Errorf("%s = %+v, want rejection containing %q", label, call, want)
 			}

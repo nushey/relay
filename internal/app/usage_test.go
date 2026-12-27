@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -603,25 +604,34 @@ func TestQuotaSnapshot(t *testing.T) {
 		provider  string
 		groups    []harness.UsageGroup
 		remaining map[string]int
+		scoped    map[string]map[string]int
 		exhausted bool
 		resets    time.Time
 	}{
-		{"single exhausted window", "p", group(used("5h", 100, soon), used("weekly", 40, later)), map[string]int{"5h": 0, "weekly": 60}, true, soon},
-		{"latest reset wins", "p", group(used("weekly", 104, later), used("5h", 100, soon)), map[string]int{"5h": 0, "weekly": 0}, true, later},
-		{"exhausted without reset", "p", group(used("5h", 100, soon), used("weekly", 100, time.Time{})), map[string]int{"5h": 0, "weekly": 0}, true, time.Time{}},
-		{"expired", "p", group(used("5h", 100, now)), nil, false, time.Time{}},
-		{"rounds to zero left", "p", group(used("5h", 99.6, soon)), map[string]int{"5h": 0}, false, time.Time{}},
-		{"multiple groups", "agy", []harness.UsageGroup{
-			{Name: "Gemini", Windows: []harness.UsageWindow{used("5h", 100, soon)}},
-			{Name: "Claude", Windows: []harness.UsageWindow{used("5h", 20, soon)}},
-		}, map[string]int{"5h": 0}, false, time.Time{}},
-		{"single model group", "agy", []harness.UsageGroup{{Name: "Gemini", Windows: []harness.UsageWindow{used("5h", 100, soon)}}}, map[string]int{"5h": 0}, false, time.Time{}},
+		{"single exhausted window", "p", group(used("5h", 100, soon), used("weekly", 40, later)), map[string]int{"5h": 0, "weekly": 60}, nil, true, soon},
+		{"latest reset wins", "p", group(used("weekly", 104, later), used("5h", 100, soon)), map[string]int{"5h": 0, "weekly": 0}, nil, true, later},
+		{"exhausted without reset", "p", group(used("5h", 100, soon), used("weekly", 100, time.Time{})), map[string]int{"5h": 0, "weekly": 0}, nil, true, time.Time{}},
+		{"expired", "p", group(used("5h", 100, now)), nil, nil, false, time.Time{}},
+		{"rounds to zero left", "p", group(used("5h", 99.6, soon)), map[string]int{"5h": 0}, nil, false, time.Time{}},
+		{"exhausted general with healthy scoped", "claude", []harness.UsageGroup{
+			{Windows: []harness.UsageWindow{used("5h", 100, soon)}},
+			{Name: "opus", Windows: []harness.UsageWindow{used("5h", 20, soon)}},
+		}, map[string]int{"5h": 0}, map[string]map[string]int{"opus": {"5h": 80}}, true, soon},
+		{"healthy general with exhausted scoped", "codex", []harness.UsageGroup{
+			{Name: "Codex", Windows: []harness.UsageWindow{used("5h", 20, soon)}},
+			{Name: "Codex Spark", Windows: []harness.UsageWindow{used("5h", 100, soon)}},
+		}, map[string]int{"5h": 80}, map[string]map[string]int{"Codex Spark": {"5h": 0}}, false, time.Time{}},
+		{"multiple model groups", "agy", []harness.UsageGroup{
+			{Name: "Gemini Models", Windows: []harness.UsageWindow{used("5h", 100, soon)}},
+			{Name: "Claude and GPT models", Windows: []harness.UsageWindow{used("5h", 20, soon)}},
+		}, nil, map[string]map[string]int{"Gemini Models": {"5h": 0}, "Claude and GPT models": {"5h": 80}}, false, time.Time{}},
+		{"single model group", "agy", []harness.UsageGroup{{Name: "Gemini", Windows: []harness.UsageWindow{used("5h", 100, soon)}}}, nil, map[string]map[string]int{"Gemini": {"5h": 0}}, false, time.Time{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var l limits
 			l.record(c.provider, c.groups, now)
 			got := l.quotaSnapshot(now)[c.provider]
-			if !maps.Equal(got.Remaining, c.remaining) || got.Exhausted != c.exhausted || !got.ResetsAt.Equal(c.resets) {
+			if !maps.Equal(got.Remaining, c.remaining) || !reflect.DeepEqual(got.Groups, c.scoped) || got.Exhausted != c.exhausted || !got.ResetsAt.Equal(c.resets) {
 				t.Fatalf("quotaSnapshot = %+v", got)
 			}
 		})
@@ -658,8 +668,14 @@ func TestWarmQuota(t *testing.T) {
 	out.Reset()
 	a.checkQuota("fake", "alt")
 	a.limits.checks.Wait()
-	if len(fake.calls) != 3 || !strings.Contains(out.String(), "Warning: alt 5h quota") {
+	if len(fake.calls) != 2 || strings.Count(out.String(), "Use /model") != 1 || !strings.Contains(out.String(), "Warning: alt 5h quota") {
 		t.Fatalf("calls = %q, output %q", fake.calls, out.String())
+	}
+	a.limits.invalidate("alt")
+	a.checkQuota("alt")
+	a.limits.checks.Wait()
+	if len(fake.calls) != 3 {
+		t.Fatalf("calls after a quota error = %q", fake.calls)
 	}
 }
 
@@ -700,5 +716,60 @@ func TestQuotaErrorRefreshesWithinTheInterval(t *testing.T) {
 				t.Fatalf("checks after the quota error = %q", fake.calls)
 			}
 		})
+	}
+}
+
+func TestQuotaErrorDuringAProbeRefreshesWhenItFinishes(t *testing.T) {
+	var out strings.Builder
+	a := fakeApp(t, tempStore(t, false), session.History{}, func(*app, string) (string, error) { return "", harness.ErrQuota }, nil)
+	a.setUI(captureUI(&out))
+	started, release := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	a.usage = func(context.Context, []string) []harness.ProviderUsage {
+		mu.Lock()
+		calls++
+		first := calls == 1
+		mu.Unlock()
+		used := 100.0
+		if first {
+			close(started)
+			<-release
+			used = 10
+		}
+		result := window(used, time.Now().Add(time.Hour))
+		result.Provider = "fake"
+		return []harness.ProviderUsage{result}
+	}
+	defer a.limits.start(t.Context())()
+	a.checkQuota("fake")
+	<-started
+	err := a.chat(t.Context(), "go")
+	close(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.limits.checks.Wait()
+	if calls != 2 || !a.limits.quotaSnapshot(time.Now())["fake"].Exhausted {
+		t.Fatalf("calls = %d, snapshot %+v", calls, a.limits.quotaSnapshot(time.Now()))
+	}
+}
+
+func TestReopenQuotaErrorRefreshes(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	a.conversation.agent.(*harnesstest.Agent).Closed = true
+	a.principal = func(context.Context, string, string, string) (harness.Agent, error) { return nil, harness.ErrQuota }
+	fake := &quotaFake{}
+	a.usage = fake.query
+	defer a.limits.start(t.Context())()
+	a.checkQuota("fake")
+	a.limits.checks.Wait()
+	fake.calls = nil
+	if err := a.chat(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	a.limits.checks.Wait()
+	if !slices.Equal(fake.calls, []string{"fake"}) {
+		t.Fatalf("checks after the reopen quota error = %q", fake.calls)
 	}
 }
