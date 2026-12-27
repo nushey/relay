@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
@@ -49,10 +50,6 @@ func (a *app) resetSessionState() {
 	a.recoveryPending = false
 }
 
-func (a *app) resetSession(ctx context.Context) error {
-	return a.startSession(ctx, false)
-}
-
 func (a *app) startSession(ctx context.Context, renew bool) error {
 	defer a.modes.hold()()
 	if err := a.coord.Idle(); err != nil {
@@ -82,12 +79,8 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 		handoff = session.Handoff(&h)
 	}
 	a.setLoading("Starting session…")
-	cleared := false
-	defer func() {
-		if !cleared {
-			a.setLoading("")
-		}
-	}()
+	clearLoading := sync.OnceFunc(func() { a.setLoading("") })
+	defer clearLoading()
 	dirs := a.sessionWorktrees()
 	if renew || len(dirs) > 0 {
 		save := a.saveStarted
@@ -105,17 +98,13 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 	cleaned, warnings := a.removeWorktrees(ctx, dirs)
 	if cleaned > 0 {
 		if err := a.saveStarted(); err != nil {
-			for _, w := range warnings {
-				a.fail(w)
-			}
+			a.failAll(warnings)
 			return err
 		}
 	}
 	h := a.conversation.snapshot()
 	if err := a.coord.Reset(); err != nil {
-		for _, w := range warnings {
-			a.fail(w)
-		}
+		a.failAll(warnings)
 		return err
 	}
 	if renew {
@@ -134,14 +123,11 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 		a.fail(openErr.Error() + " · Use /model to start another thread.")
 	}
 	a.refreshBranch(ctx)
-	for _, w := range warnings {
-		a.fail(w)
-	}
+	a.failAll(warnings)
 	if cleaned > 0 && !a.interactive() {
 		a.system(fmt.Sprintf("Removed %d preserved worktree(s).", cleaned))
 	}
-	cleared = true
-	a.setLoading("")
+	clearLoading()
 	a.publishSkills()
 	switch {
 	case renew:
@@ -223,9 +209,7 @@ func (a *app) resumeSession(ctx context.Context) error {
 	a.prepareWorktrees(ctx)
 	a.activity.publish()
 	a.openSession(ctx)
-	if name, _ := a.conversation.active(); len(a.coord.Models()[name]) > 0 {
-		a.checkQuota(name)
-	}
+	a.checkActiveQuota()
 	a.refreshBranch(ctx)
 	a.setLoading("")
 	a.publishSkills()
@@ -245,8 +229,7 @@ func (a *app) announcePause() {
 func markInterrupted(h *session.History) int {
 	count := 0
 	for i := range h.Jobs {
-		switch h.Jobs[i].State {
-		case session.StateRunning, session.StateQueued, session.StateIntegrating:
+		if isActiveJob(h.Jobs[i].State) {
 			h.Jobs[i].State = session.StateInterrupted
 			count++
 		}

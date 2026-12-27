@@ -63,15 +63,13 @@ func (a *app) orchestratorSummary(state session.Snapshot, now time.Time) string 
 	if undelivered {
 		lines = []string{"Orchestrator paused · Batch report not delivered", ""}
 	}
-	if len(pause.Batch) == 0 {
-		lines = append(lines, recoveryLine("Request", request))
-	} else {
+	if len(pause.Batch) > 0 {
 		lines = append(lines, recoveryLine("Pending", "Review the completed batch"))
 		for _, id := range pause.Batch {
 			lines = append(lines, jobLine(id, state.Jobs[id]))
 		}
-		lines = append(lines, recoveryLine("Request", request))
 	}
+	lines = append(lines, recoveryLine("Request", request))
 	if !undelivered {
 		lines = append(lines, recoveryActivity(pause.Attempts)...)
 	}
@@ -143,10 +141,8 @@ func recoveryActivity(attempts []session.Attempt) []string {
 		line    string
 	}
 	var entries []entry
-	total := 0
 	for i, attempt := range attempts {
 		for _, action := range attempt.Activity {
-			total++
 			label, outcome := "Finished", ""
 			if !action.Done {
 				label, outcome = "Started", " · Outcome unknown"
@@ -166,7 +162,6 @@ func recoveryActivity(attempts []session.Attempt) []string {
 	}
 	first := max(0, len(entries)-recoveryActions)
 	var lines []string
-	shown := 0
 	for i := first; i < len(entries); i++ {
 		e := entries[i]
 		if len(attempts) > 1 && (i == first || e.attempt != entries[i-1].attempt) {
@@ -175,12 +170,9 @@ func recoveryActivity(attempts []session.Attempt) []string {
 			lines = append(lines, fmt.Sprintf("Attempt %d of %d · %s", e.attempt+1, len(attempts), target))
 		}
 		lines = append(lines, e.line)
-		if e.attempt < len(attempts) && len(attempts[e.attempt].Activity) > 0 {
-			shown++
-		}
 	}
-	if omitted := total - shown; omitted > 0 {
-		lines = append([]string{fmt.Sprintf("Earlier actions omitted: %d", omitted)}, lines...)
+	if first > 0 {
+		lines = append([]string{fmt.Sprintf("Earlier actions omitted: %d", first)}, lines...)
 	}
 	return lines
 }

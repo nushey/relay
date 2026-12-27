@@ -418,7 +418,7 @@ func TestResetOfBusySessionKeepsWorktrees(t *testing.T) {
 	r.expectWorktrees(t, 1)
 	principal := r.conversation.agent.(*harnesstest.Agent)
 	principal.OnTurn = func(ctx context.Context, _ string) (string, error) {
-		resetErr = r.resetSession(ctx)
+		resetErr = r.startSession(ctx, false)
 		return "answer", nil
 	}
 	r.run(t, "next")

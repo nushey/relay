@@ -152,21 +152,16 @@ func (v *activity) report(jobID string, ev harness.ActivityEvent) {
 		v.jobActivity = map[string][]tui.JobActivity{}
 	}
 	list := v.jobActivity[jobID]
-	updated := false
+	i := -1
 	if ev.ID != "" {
-		for i := range list {
-			if !list[i].Done && list[i].ID == ev.ID {
-				list[i].Done = ev.Done
-				if ev.Label != "" {
-					list[i].Label = ev.Label
-				}
-				v.jobActivity[jobID] = list
-				updated = true
-				break
-			}
-		}
+		i = slices.IndexFunc(list, func(entry tui.JobActivity) bool { return !entry.Done && entry.ID == ev.ID })
 	}
-	if !updated && ev.Label != "" {
+	if i >= 0 {
+		list[i].Done = ev.Done
+		if ev.Label != "" {
+			list[i].Label = ev.Label
+		}
+	} else if ev.Label != "" {
 		v.jobActivity[jobID] = append(list, tui.JobActivity{ID: ev.ID, Label: ev.Label, Done: ev.Done})
 	}
 	v.jobMu.Unlock()

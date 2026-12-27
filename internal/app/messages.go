@@ -13,6 +13,12 @@ func (a *app) fail(text string) {
 	a.ui.Entry(tui.RoleError, "", text)
 }
 
+func (a *app) failAll(texts []string) {
+	for _, text := range texts {
+		a.fail(text)
+	}
+}
+
 func (a *app) diff(title, text string) {
 	a.ui.Entry(tui.RoleDiff, title, text)
 }

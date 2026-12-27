@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -9,19 +10,6 @@ import (
 )
 
 const noRepositoryBase = "Not a Git repository: base branch unavailable."
-
-func describe(diff string, err error) string {
-	if errors.Is(err, changes.ErrOutsideRepository) {
-		return "Not a Git repository: diff unavailable."
-	}
-	if err != nil {
-		return "Diff unavailable: " + err.Error()
-	}
-	if diff == "" {
-		return "No changes."
-	}
-	return diff
-}
 
 func (a *app) baseCommand(ctx context.Context, branch string) error {
 	a.syncBranch(ctx)
@@ -110,7 +98,7 @@ func (a *app) diffCommand(ctx context.Context) error {
 	base, err := changes.ResolveBase(ctx, override)
 	switch {
 	case errors.Is(err, changes.ErrOutsideRepository):
-		a.system(describe("", err))
+		a.system("Not a Git repository: diff unavailable.")
 		return nil
 	case errors.Is(err, changes.ErrNoBase), errors.Is(err, changes.ErrInvalidBase):
 		a.system(baseProblem(err))
@@ -127,7 +115,7 @@ func (a *app) diffCommand(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		a.diff(title, describe(patch, nil))
+		a.diff(title, cmp.Or(patch, "No changes."))
 		return nil
 	}
 	return a.showDiffViewer(ctx, title, base)
@@ -139,7 +127,7 @@ func (a *app) showDiffViewer(ctx context.Context, title string, base changes.Bas
 		return err
 	}
 	if len(files) == 0 {
-		a.system(describe("", nil))
+		a.system("No changes.")
 		return nil
 	}
 	entries := make([]tui.DiffFileEntry, len(files))

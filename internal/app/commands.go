@@ -64,7 +64,7 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 	case "/default":
 		return true, a.defaultCommand(args)
 	case "/new", "/clear":
-		return true, a.resetSession(ctx)
+		return true, a.startSession(ctx, false)
 	case "/renew":
 		return true, a.startSession(ctx, true)
 	case "/resume":
