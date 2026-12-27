@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,7 +18,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nushey/relay/internal/app"
 	"github.com/nushey/relay/internal/bridge"
 	"github.com/nushey/relay/internal/harness"
@@ -241,6 +242,179 @@ func TestInterruptedTurnHandoffAcrossProcesses(t *testing.T) {
 			}
 		}
 	}
+}
+
+const (
+	simulatedRouting   = "RELAY_SIM_ROUTING"
+	simulatedExhausted = "RELAY_SIM_EXHAUSTED"
+	routingProbe       = "probe the routes"
+)
+
+type routingCall struct {
+	Text   string
+	Failed bool
+}
+
+type routingReport struct {
+	Catalog                                           session.Catalog
+	Role, Override, ExhaustedRoute, ExhaustedExplicit routingCall
+}
+
+func TestDelegationRoutingAcrossProcesses(t *testing.T) {
+	r := newRecovery(t)
+	configured := r.run([]string{codexTarget}, "",
+		"/route code-review "+claudeTarget+" high",
+		"/route research "+codexTarget+" high")
+	if len(configured.turns) != 0 {
+		t.Fatalf("turns = %+v, want /route to leave the conversation alone\n%s", configured.turns, configured.output)
+	}
+
+	reset := time.Now().Add(time.Hour).Truncate(time.Second).UTC()
+	path := filepath.Join(t.TempDir(), "routing.json")
+	t.Setenv(simulatedExhausted, strconv.FormatInt(reset.Unix(), 10))
+	t.Setenv(simulatedRouting, path)
+	warmed := make(chan struct{})
+	warn := sync.OnceFunc(func() { close(warmed) })
+	var mu sync.Mutex
+	var output strings.Builder
+	sent := false
+	ask := func(prompt tui.Prompt) string {
+		if prompt.Kind != tui.Chat {
+			t.Errorf("unexpected prompt: %q", prompt.Text)
+			return ""
+		}
+		if sent {
+			return "/exit"
+		}
+		sent = true
+		select {
+		case <-warmed:
+		case <-t.Context().Done():
+		}
+		return routingProbe
+	}
+	ui := tui.UI{Emit: func(e tui.Entry) {
+		mu.Lock()
+		defer mu.Unlock()
+		output.WriteString(e.Text + "\n")
+		if strings.HasPrefix(e.Text, "Warning: codex") && strings.Contains(e.Text, "0% left") {
+			warn()
+		}
+	}}
+	if err := app.Run(t.Context(), []string{codexTarget}, ask, ui); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read routing report: %v\n%s", err, output.String())
+	}
+	var report routingReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	catalog := report.Catalog
+	if want := map[string][]string{"codex": {"requested-model"}, "claude": {"detected-provider-model"}}; !reflect.DeepEqual(catalog.Models, want) {
+		t.Errorf("models = %v", catalog.Models)
+	}
+	if got := catalog.Efforts["claude"]["detected-provider-model"].Levels; !slices.Equal(got, []string{"low", "high", "max"}) {
+		t.Errorf("efforts = %+v", catalog.Efforts)
+	}
+	if catalog.Active.Harness+"/"+catalog.Active.Model != codexTarget {
+		t.Errorf("active = %+v", catalog.Active)
+	}
+	if quota := catalog.Quota["codex"]; !quota.Exhausted || !quota.ResetsAt.Equal(reset) || !reflect.DeepEqual(quota.Remaining, map[string]int{"5h": 0}) {
+		t.Errorf("quota = %+v", catalog.Quota)
+	}
+	wantRoutes := map[session.RouteRole]session.RouteStatus{
+		session.RouteCodeReview: {Route: session.Route{Model: claudeTarget, Effort: "high"}, Available: true},
+		session.RouteResearch:   {Route: session.Route{Model: codexTarget, Effort: "high"}, Available: true, Exhausted: true},
+	}
+	if !reflect.DeepEqual(catalog.Routes, wantRoutes) {
+		t.Errorf("routes = %+v, want %+v", catalog.Routes, wantRoutes)
+	}
+	for label, call := range map[string]routingCall{"role": report.Role, "override": report.Override} {
+		if call.Failed {
+			t.Errorf("%s delegation rejected: %s", label, call.Text)
+		}
+	}
+	for label, call := range map[string]routingCall{"exhausted route": report.ExhaustedRoute, "exhausted explicit": report.ExhaustedExplicit} {
+		for _, want := range []string{"quota exhausted for " + codexTarget, "resets " + reset.Format(time.RFC3339), "healthy alternatives: " + claudeTarget} {
+			if !call.Failed || !strings.Contains(call.Text, want) {
+				t.Errorf("%s = %+v, want rejection containing %q", label, call, want)
+			}
+		}
+	}
+
+	jobs := jobsByTask(r.saved())
+	role, override := jobs[workerPrefix+"role"], jobs[workerPrefix+"override"]
+	if len(jobs) != 2 {
+		t.Fatalf("jobs = %+v, want only the accepted delegations\n%s", jobs, output.String())
+	}
+	if role.Harness+"/"+role.Model != claudeTarget || role.Effort != "high" || role.Result != "simulated report --effort=high" {
+		t.Errorf("role job = %+v", role)
+	}
+	if override.Harness+"/"+override.Model != claudeTarget || override.Effort != "" || override.Result != "simulated report" {
+		t.Errorf("override job = %+v", override)
+	}
+	logged, err := os.ReadFile(r.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launched := map[string]int{}
+	for decoder := json.NewDecoder(bytes.NewReader(logged)); decoder.More(); {
+		var turn simulatedTurn
+		if err := decoder.Decode(&turn); err != nil {
+			t.Fatal(err)
+		}
+		launched[turn.CLI]++
+	}
+	if want := map[string]int{"codex": 2, "claude": 2}; !reflect.DeepEqual(launched, want) {
+		t.Errorf("turns by CLI = %v, want %v", launched, want)
+	}
+}
+
+func probeRoutes(server mcpServer, path string) {
+	ctx := context.Background()
+	command := exec.Command(server.Command, server.Args...)
+	command.Env = os.Environ()
+	for key, value := range server.Env {
+		command.Env = append(command.Env, key+"="+value)
+	}
+	command.Stderr = os.Stderr
+	client, err := mcp.NewClient(&mcp.Implementation{Name: "simulated-codex", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: command}, nil)
+	check(err == nil, "connect to Relay MCP: %v", err)
+	defer client.Close()
+
+	call := func(tool string, arguments map[string]any) routingCall {
+		result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: arguments})
+		check(err == nil && len(result.Content) == 1, "%s: %v: %+v", tool, err, result)
+		text, ok := result.Content[0].(*mcp.TextContent)
+		check(ok, "unexpected %s content: %+v", tool, result.Content[0])
+		return routingCall{text.Text, result.IsError}
+	}
+	delegate := func(name string, target map[string]any) routingCall {
+		target["task"], target["access"] = workerPrefix+name, "read"
+		return call("delegate", target)
+	}
+	var report routingReport
+	listed := call("list_models", map[string]any{})
+	err = json.Unmarshal([]byte(listed.Text), &report.Catalog)
+	check(!listed.Failed && err == nil, "decode catalog: %v: %s", err, listed.Text)
+	report.Role = delegate("role", map[string]any{"role": "code-review"})
+	report.Override = delegate("override", map[string]any{"role": "research", "harness": "claude", "model": "detected-provider-model"})
+	report.ExhaustedRoute = delegate("exhausted-route", map[string]any{"role": "research"})
+	report.ExhaustedExplicit = delegate("exhausted-explicit", map[string]any{"harness": "codex", "model": "requested-model"})
+	data, err := json.Marshal(report)
+	check(err == nil, "encode routing report: %v", err)
+	err = os.WriteFile(path, data, 0o600)
+	check(err == nil, "write routing report: %v", err)
+}
+
+type mcpServer struct {
+	Command string            `json:"command"`
+	Args    []string          `json:"args"`
+	Env     map[string]string `json:"env"`
 }
 
 const (
@@ -599,7 +773,7 @@ func simulateCodex() {
 		check(err == nil, "write Codex message: %v", err)
 	}
 	var model string
-	var relay map[string]string
+	var relay mcpServer
 	for turns := 0; ; {
 		var request struct {
 			ID     json.RawMessage `json:"id"`
@@ -633,7 +807,13 @@ func simulateCodex() {
 		case "skills/list":
 			reply(map[string]any{})
 		case "account/rateLimits/read":
-			reply(map[string]any{})
+			limits := map[string]any{}
+			if reset := os.Getenv(simulatedExhausted); reset != "" {
+				at, err := strconv.ParseInt(reset, 10, 64)
+				check(err == nil, "quota reset: %v", err)
+				limits["rateLimits"] = map[string]any{"primary": map[string]any{"usedPercent": 100, "windowDurationMins": 300, "resetsAt": at}}
+			}
+			reply(limits)
 		case "thread/start", "thread/resume":
 			check(request.Params.Model == "requested-model" && len(request.Params.Config) == 1, "unexpected thread: %+v", request.Params)
 			var effort string
@@ -644,12 +824,8 @@ func simulateCodex() {
 			model = request.Params.Model
 			for key, raw := range request.Params.Config {
 				if strings.HasPrefix(key, "mcp_servers.") {
-					var server struct {
-						Env map[string]string `json:"env"`
-					}
-					err := json.Unmarshal(raw, &server)
+					err := json.Unmarshal(raw, &relay)
 					check(err == nil, "decode MCP server: %v", err)
-					relay = maps.Clone(server.Env)
 				}
 			}
 			thread := map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model", "reasoningEffort": effort}
@@ -692,9 +868,12 @@ func simulateCodex() {
 				fail()
 				continue
 			}
+			if path := os.Getenv(simulatedRouting); path != "" && strings.HasSuffix(input, routingProbe) {
+				probeRoutes(relay, path)
+			}
 			if names, ok := strings.CutPrefix(input[strings.LastIndex(input, "\n")+1:], delegatePrefix); ok {
 				for name := range strings.SplitSeq(names, ",") {
-					delegate(relay, workerPrefix+name)
+					delegate(relay.Env, workerPrefix+name)
 				}
 			}
 			notify("model/rerouted", map[string]any{"toModel": "reported-model"})
@@ -743,7 +922,7 @@ func simulateClaude() {
 			fmt.Println(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}`)
 			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true}`)
 		} else {
-			fmt.Println(`{"type":"result","subtype":"success","result":"simulated report"}`)
+			fmt.Printf(`{"type":"result","subtype":"success","result":%q}`+"\n", withEffort("simulated report", args))
 		}
 		return
 	} else {
@@ -762,15 +941,18 @@ func simulateClaude() {
 		check(err == nil && reply.Response.ID == "edit-1" && reply.Response.Response.Behavior == "allow", "unexpected approval: %+v, %v", reply, err)
 		fmt.Println(`{"type":"system","subtype":"init","model":"configured-only"}`)
 		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model"}}`)
-		result := "finished"
-		for _, arg := range args {
-			if strings.HasPrefix(arg, "--effort") {
-				result += " " + arg
-			}
-		}
-		fmt.Printf(`{"type":"result","subtype":"success","result":%q}`+"\n", result)
+		fmt.Printf(`{"type":"result","subtype":"success","result":%q}`+"\n", withEffort("finished", args))
 	}
 	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+func withEffort(result string, args []string) string {
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "--effort") {
+			result += " " + arg
+		}
+	}
+	return result
 }
 
 func record(cli, model, input string) (quota bool) {
