@@ -58,7 +58,7 @@ func TestEndOfInputCancelsPrompts(t *testing.T) {
 	if got := readInput(input, Question); got != "choice" {
 		t.Fatal(got)
 	}
-	for _, kind := range []Kind{Question, Permission, Confirm, Select} {
+	for _, kind := range []Kind{Question, Permission, Select} {
 		if got := readInput(input, kind); got != "" {
 			t.Fatalf("EOF for %v returned %q", kind, got)
 		}

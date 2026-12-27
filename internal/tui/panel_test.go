@@ -43,8 +43,6 @@ func TestConsentChoicesUseAmberAndCoralNeverLime(t *testing.T) {
 		{Permission, 'y', "[y] Allow once", styleAmberBold},
 		{Permission, 's', "[s] Allow for this session", styleAmberBold},
 		{Permission, 'n', "[n] Deny", styleErrorLabel},
-		{Confirm, 'y', "[y] Yes", styleAmberBold},
-		{Confirm, 'n', "[n] No", styleErrorLabel},
 	} {
 		m := &model{width: 80, height: 24}
 		m.Update(questionMsg{Prompt{Kind: test.kind, Text: "Allow?", Session: true}, make(chan string, 1)})

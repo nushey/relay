@@ -37,11 +37,11 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 	switch {
 	case m.selecting():
 		m.selectKey(key)
-	case m.picking:
+	case m.picker == pickerModel:
 		m.modelKey(key)
-	case m.pickingDefault:
+	case m.picker == pickerDefault:
 		m.defaultModelKey(key)
-	case m.pickingSkill:
+	case m.picker == pickerSkill:
 		m.skillKey(key)
 	default:
 		return m.editorKey(key)
@@ -78,8 +78,7 @@ func (m *model) interrupt() tea.Cmd {
 	switch {
 	case len(editor.text) != 0:
 		*editor = input{}
-		m.cmdDismissed = false
-		m.cmdSelection = 0
+		m.resetCommands()
 	case m.cancellable():
 		m.stopping = true
 		m.work.Cancel()

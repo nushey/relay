@@ -9,7 +9,6 @@ type Kind int
 const (
 	Chat Kind = iota
 	Permission
-	Confirm
 	Question
 	Select
 )

@@ -26,8 +26,8 @@ func TestModelPickerUsesStructuredModels(t *testing.T) {
 	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, answer})
 	m.Update(tea.PasteMsg{Content: "preserved draft"})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
-	if !m.picking || !reflect.DeepEqual(m.models, []string{"codex/model-first", "claude/model-second"}) {
-		t.Fatalf("picker state = %v, choices = %v", m.picking, m.models)
+	if m.picker != pickerModel || !reflect.DeepEqual(m.models, []string{"codex/model-first", "claude/model-second"}) {
+		t.Fatalf("picker state = %v, choices = %v", m.picker, m.models)
 	}
 	if !strings.Contains(m.View().Content, "Switch model") {
 		t.Fatal("picker frame not rendered")
@@ -55,8 +55,8 @@ func TestModelCommandOpensFilterablePicker(t *testing.T) {
 	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, answer})
 	typeText(m, "/model")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !m.picking || len(m.draft.text) != 0 || len(answer) != 0 {
-		t.Fatal("/model did not open the picker", m.picking, string(m.draft.text))
+	if m.picker != pickerModel || len(m.draft.text) != 0 || len(answer) != 0 {
+		t.Fatal("/model did not open the picker", m.picker, string(m.draft.text))
 	}
 	typeText(m, "CODEX")
 	if view := m.View().Content; strings.Contains(view, "claude/model-one") || !strings.Contains(view, "codex/other") || !strings.Contains(view, "CODEX") {
@@ -65,7 +65,7 @@ func TestModelCommandOpensFilterablePicker(t *testing.T) {
 	typeText(m, "zz")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !m.picking || len(answer) != 0 || !strings.Contains(m.View().Content, "No matching models") {
+	if m.picker != pickerModel || len(answer) != 0 || !strings.Contains(m.View().Content, "No matching models") {
 		t.Fatal("empty filter result was selectable")
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
@@ -81,7 +81,7 @@ func TestModelCommandOpensFilterablePicker(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
 	typeText(m, "two")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.picking || string(m.draft.text) != "unsent draft" || len(answer) != 0 {
+	if m.picker == pickerModel || string(m.draft.text) != "unsent draft" || len(answer) != 0 {
 		t.Fatal("closing the picker changed the draft", string(m.draft.text))
 	}
 }
@@ -116,8 +116,8 @@ func TestSkillPickerFlow(t *testing.T) {
 	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
 	typeText(m, "/skill")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !m.pickingSkill || len(m.draft.text) != 0 || len(chat) != 0 {
-		t.Fatalf("expected skill picker open with cleared draft: pickingSkill=%v draft=%q sent=%d", m.pickingSkill, string(m.draft.text), len(chat))
+	if m.picker != pickerSkill || len(m.draft.text) != 0 || len(chat) != 0 {
+		t.Fatalf("expected skill picker open with cleared draft: picker=%v draft=%q sent=%d", m.picker, string(m.draft.text), len(chat))
 	}
 	view := ansi.Strip(m.View().Content)
 	for _, want := range []string{"Select skill (1/3)", "deploy", "Ship release artifacts", "review"} {
@@ -143,8 +143,8 @@ func TestSkillPickerFlow(t *testing.T) {
 
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m.Update(modelsMsg{"claude/sonnet"})
-	if !m.pickingSkill || m.selection != 1 {
-		t.Fatalf("modelsMsg disturbed skill picker: pickingSkill=%v sel=%d", m.pickingSkill, m.selection)
+	if m.picker != pickerSkill || m.selection != 1 {
+		t.Fatalf("modelsMsg disturbed skill picker: picker=%v sel=%d", m.picker, m.selection)
 	}
 
 	typeText(m, "DIFFS")
@@ -154,14 +154,14 @@ func TestSkillPickerFlow(t *testing.T) {
 	}
 	typeText(m, "zzz")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !m.pickingSkill || !strings.Contains(m.View().Content, "No matching skills") {
+	if m.picker != pickerSkill || !strings.Contains(m.View().Content, "No matching skills") {
 		t.Fatal("empty skill filter should not be selectable")
 	}
 	m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
 	typeText(m, "REV")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.pickingSkill || len(chat) != 0 {
-		t.Fatalf("enter should insert skill without submitting: pickingSkill=%v sent=%d", m.pickingSkill, len(chat))
+	if m.picker == pickerSkill || len(chat) != 0 {
+		t.Fatalf("enter should insert skill without submitting: picker=%v sent=%d", m.picker, len(chat))
 	}
 	if got := string(m.draft.text); got != "/review " || m.draft.pos != len("/review ") {
 		t.Fatalf("draft = %q (pos %d), want %q", got, m.draft.pos, "/review ")
@@ -174,8 +174,8 @@ func TestSkillPickerFlow(t *testing.T) {
 	typeText(m, "/skill")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.pickingSkill || len(m.draft.text) != 0 || len(chat) != 0 {
-		t.Fatalf("esc should close skill picker: pickingSkill=%v draft=%q sent=%d", m.pickingSkill, string(m.draft.text), len(chat))
+	if m.picker == pickerSkill || len(m.draft.text) != 0 || len(chat) != 0 {
+		t.Fatalf("esc should close skill picker: picker=%v draft=%q sent=%d", m.picker, string(m.draft.text), len(chat))
 	}
 
 	m.config.FormatSkill = nil
@@ -218,8 +218,8 @@ func TestDefaultModelPickerFlow(t *testing.T) {
 	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
 	typeText(m, "/default")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !m.pickingDefault || len(m.draft.text) != 0 || len(chat) != 0 {
-		t.Fatalf("expected default picker open with empty draft: pickingDefault=%v draft=%q sent=%d", m.pickingDefault, string(m.draft.text), len(chat))
+	if m.picker != pickerDefault || len(m.draft.text) != 0 || len(chat) != 0 {
+		t.Fatalf("expected default picker open with empty draft: picker=%v draft=%q sent=%d", m.picker, string(m.draft.text), len(chat))
 	}
 	view := ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "Default model (1/3)") || strings.Contains(view, clearDefaultLabel) {
@@ -251,8 +251,8 @@ func TestDefaultModelPickerFlow(t *testing.T) {
 	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
 	typeText(m, "/default")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !m.pickingDefault || m.selection != 2 {
-		t.Fatalf("expected DefaultTarget pre-selected at index 2 (after clear option), got pickingDefault=%v sel=%d", m.pickingDefault, m.selection)
+	if m.picker != pickerDefault || m.selection != 2 {
+		t.Fatalf("expected DefaultTarget pre-selected at index 2 (after clear option), got picker=%v sel=%d", m.picker, m.selection)
 	}
 	view = ansi.Strip(m.View().Content)
 	for _, want := range []string{"Default model (3/4)", clearDefaultLabel, "codex/model-two", "default", "● default model"} {
@@ -276,7 +276,7 @@ func TestDefaultModelPickerFlow(t *testing.T) {
 	}
 	typeText(m, "zzz")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !m.pickingDefault || !strings.Contains(m.View().Content, "No matching models") {
+	if m.picker != pickerDefault || !strings.Contains(m.View().Content, "No matching models") {
 		t.Fatal("empty default filter should not be selectable")
 	}
 	m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
@@ -290,8 +290,8 @@ func TestDefaultModelPickerFlow(t *testing.T) {
 	typeText(m, "/default")
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.pickingDefault || len(m.draft.text) != 0 || len(chat) != 0 {
-		t.Fatalf("esc should cancel default picker: pickingDefault=%v draft=%q sent=%d", m.pickingDefault, string(m.draft.text), len(chat))
+	if m.picker == pickerDefault || len(m.draft.text) != 0 || len(chat) != 0 {
+		t.Fatalf("esc should cancel default picker: picker=%v draft=%q sent=%d", m.picker, string(m.draft.text), len(chat))
 	}
 
 	m.config.FormatDefault = nil
@@ -307,7 +307,7 @@ func TestDefaultModelPickerFlow(t *testing.T) {
 	m.draft = input{text: []rune("/default"), pos: len("/default")}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.Update(modelsMsg{})
-	if m.pickingDefault {
+	if m.picker == pickerDefault {
 		t.Fatal("empty modelsMsg should close default picker")
 	}
 }
@@ -326,7 +326,7 @@ func TestSelectPromptFlow(t *testing.T) {
 	m.selectedJobID = "j1"
 	m.jobCycleSteps = 1
 	m.jobScroll = 2
-	m.picking = true
+	m.picker = pickerModel
 	m.draft = input{text: []rune("unsent draft"), pos: len("unsent draft")}
 
 	reply := make(chan string, 1)
@@ -337,8 +337,8 @@ func TestSelectPromptFlow(t *testing.T) {
 	}
 	m.Update(questionMsg{Prompt{Kind: Select, Text: "Resume session", Options: opts}, reply})
 
-	if m.selectedJobID != "" || m.jobCycleSteps != 0 || m.jobScroll != 0 || m.picking {
-		t.Fatalf("Select prompt did not close job view/picker: selected=%q picking=%v", m.selectedJobID, m.picking)
+	if m.selectedJobID != "" || m.jobCycleSteps != 0 || m.jobScroll != 0 || m.picker == pickerModel {
+		t.Fatalf("Select prompt did not close job view/picker: selected=%q picker=%v", m.selectedJobID, m.picker)
 	}
 	if m.selection != 1 {
 		t.Fatalf("expected active option pre-selected at index 1, got %d", m.selection)
@@ -432,9 +432,9 @@ func TestPickersKeepLimeToTheSelectedRow(t *testing.T) {
 		{"● select", "Resume session (1/1)", "› first", func(m *model) {
 			m.Update(questionMsg{Prompt{Kind: Select, Text: "Resume session", Options: []SelectOption{{Label: "first"}}}, make(chan string, 1)})
 		}},
-		{"● select model", "Switch model (1/1)", "› codex/gpt", func(m *model) { m.picking = true }},
-		{"● default model", "Default model (1/1)", "› codex/gpt", func(m *model) { m.pickingDefault = true }},
-		{"● select skill", "Select skill (1/1)", "› deploy", func(m *model) { m.pickingSkill = true }},
+		{"● select model", "Switch model (1/1)", "› codex/gpt", func(m *model) { m.picker = pickerModel }},
+		{"● default model", "Default model (1/1)", "› codex/gpt", func(m *model) { m.picker = pickerDefault }},
+		{"● select skill", "Select skill (1/1)", "› deploy", func(m *model) { m.picker = pickerSkill }},
 	} {
 		m := &model{config: testPickerConfig(), width: 80, height: 24, jobBarRow: -1}
 		m.Update(modelsMsg{"codex/gpt"})

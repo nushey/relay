@@ -61,9 +61,7 @@ func (m *model) setJobs(jobs []JobView) {
 	}
 	m.jobs = sanitized
 	if m.selectedJobID != "" && m.selectedJobIdx() < 0 {
-		m.selectedJobID = ""
-		m.jobCycleSteps = 0
-		m.jobScroll = 0
+		m.clearJobSelection()
 	}
 	if m.selectedJobIdx() >= 0 {
 		m.clampScroll()
@@ -80,6 +78,12 @@ func (m *model) selectedJobIdx() int {
 		}
 	}
 	return -1
+}
+
+func (m *model) clearJobSelection() {
+	m.selectedJobID = ""
+	m.jobCycleSteps = 0
+	m.jobScroll = 0
 }
 
 func (m *model) cycleJob() {
@@ -102,9 +106,7 @@ func (m *model) cycleJob() {
 		return
 	}
 	if m.jobCycleSteps >= len(m.jobs) {
-		m.selectedJobID = ""
-		m.jobCycleSteps = 0
-		m.jobScroll = 0
+		m.clearJobSelection()
 		return
 	}
 	next := (cur + 1) % len(m.jobs)
@@ -119,8 +121,7 @@ func (m *model) click(msg tea.MouseClickMsg) {
 		for _, sp := range m.jobSpans {
 			if msg.X >= sp.start && msg.X < sp.end {
 				if m.selectedJobID == sp.id {
-					m.selectedJobID = ""
-					m.jobCycleSteps = 0
+					m.clearJobSelection()
 				} else {
 					m.selectedJobID = sp.id
 					m.jobCycleSteps = 1
