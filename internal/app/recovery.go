@@ -52,7 +52,7 @@ func (a *app) orchestratorSummary(state session.Snapshot, now time.Time) string 
 	}
 	request := "Not recorded"
 	if n := len(h.Goals); n > 0 {
-		request = shorten(h.Goals[n-1], recoveryRequest)
+		request = session.Snippet(h.Goals[n-1], recoveryRequest)
 	}
 	undelivered := pause.Undelivered()
 	lines := []string{
@@ -134,7 +134,7 @@ func jobLine(id string, job session.Job) string {
 	if state != "" {
 		state = strings.ToUpper(state[:1]) + state[1:]
 	}
-	return recoveryLine(cmp.Or(state, "Unknown"), id+"  "+shorten(job.Task, recoveryTask))
+	return recoveryLine(cmp.Or(state, "Unknown"), id+"  "+session.Snippet(job.Task, recoveryTask))
 }
 
 func recoveryActivity(attempts []session.Attempt) []string {
@@ -185,14 +185,6 @@ func recoveryActivity(attempts []session.Attempt) []string {
 	return lines
 }
 
-func shorten(text string, limit int) string {
-	text = strings.Join(strings.Fields(text), " ")
-	if runes := []rune(text); len(runes) > limit {
-		return string(runes[:limit]) + "…"
-	}
-	return text
-}
-
 func (a *app) recoveryChoices() []tui.SelectOption {
 	state := a.coord.Snapshot()
 	switch {
@@ -238,7 +230,7 @@ func (a *app) pausedJobChoices() []tui.SelectOption {
 	var options []tui.SelectOption
 	for _, pause := range state.PausedJobs {
 		job := state.Jobs[pause.Job]
-		label := pause.Job + " · " + formatTarget(job.Harness, job.Model, "") + " · " + shorten(job.Task, recoveryTask)
+		label := pause.Job + " · " + formatTarget(job.Harness, job.Model, "") + " · " + session.Snippet(job.Task, recoveryTask)
 		options = append(options, tui.SelectOption{Label: label, Value: pause.Job})
 	}
 	return options

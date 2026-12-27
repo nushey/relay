@@ -157,7 +157,7 @@ func (a *app) showDiffViewer(ctx context.Context, title string, base changes.Bas
 		for i, h := range c.Hunks {
 			hunks[i] = tui.DiffHunk(h)
 		}
-		return tui.DiffFileContent{Path: c.Path, OldPath: c.OldPath, Status: string(c.Status), OldLines: c.OldLines, NewLines: c.NewLines, Hunks: hunks, Binary: c.Binary, Note: c.Note}, nil
+		return tui.DiffFileContent{Path: c.Path, OldPath: c.OldPath, OldLines: c.OldLines, NewLines: c.NewLines, Hunks: hunks, Binary: c.Binary, Note: c.Note}, nil
 	}})
 	return nil
 }

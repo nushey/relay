@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,16 +33,17 @@ func TestQuotaRequiresExplicitResume(t *testing.T) {
 		}
 		return "ok", job.Model, nil
 	}
+	c.Hooks = fakeHooks{run: worker}
 	show := func(Job) {}
 	for range 2 {
-		if _, err := c.Chat(t.Context(), "work", turn, worker, show); !errors.Is(err, ErrQuota) {
+		if _, err := c.Chat(t.Context(), "work", turn, show); !errors.Is(err, ErrQuota) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := c.RetryJob(t.Context(), "", "b/bad", History{}, turn, worker, show); err == nil || runs != 1 || turns != 1 {
+	if _, err := c.RetryJob(t.Context(), "", "b/bad", History{}, turn, show); err == nil || runs != 1 || turns != 1 {
 		t.Fatal(err, runs, turns)
 	}
-	if _, err := c.RetryJob(t.Context(), "", "b/two", History{Goals: []string{"HANDOFF"}}, turn, worker, show); err != nil || runs != 2 || turns != 2 || c.Paused != nil {
+	if _, err := c.RetryJob(t.Context(), "", "b/two", History{Goals: []string{"HANDOFF"}}, turn, show); err != nil || runs != 2 || turns != 2 || c.Snapshot().Paused != nil {
 		t.Fatal(err, runs, turns)
 	}
 }
@@ -91,8 +93,9 @@ func TestChainOfThreeDelegations(t *testing.T) {
 		targets = append(targets, job.Harness+"/"+job.Model)
 		return "result " + ids[len(ids)-1], job.Model, nil
 	}
+	c.Hooks = fakeHooks{run: worker}
 	var shown []string
-	answer, err := c.Chat(t.Context(), "go", turn, worker, func(j Job) { shown = append(shown, j.ID+":"+string(j.State)) })
+	answer, err := c.Chat(t.Context(), "go", turn, func(j Job) { shown = append(shown, j.ID+":"+string(j.State)) })
 	if err != nil || answer != "summary" || turns != 4 || len(ids) != 3 || ids[0] == ids[1] || ids[1] == ids[2] {
 		t.Fatal(answer, err, turns, ids)
 	}
@@ -129,7 +132,8 @@ func TestFailedDelegationStopsChain(t *testing.T) {
 		runs++
 		return "", job.Model, errors.New("broken")
 	}
-	if answer, err := c.Chat(t.Context(), "go", turn, worker, func(Job) {}); err != nil || answer != "stopped" || turns != 2 || runs != 1 {
+	c.Hooks = fakeHooks{run: worker}
+	if answer, err := c.Chat(t.Context(), "go", turn, func(Job) {}); err != nil || answer != "stopped" || turns != 2 || runs != 1 {
 		t.Fatal(answer, err, turns, runs)
 	}
 }
@@ -153,8 +157,9 @@ func TestCancellationStopsChain(t *testing.T) {
 		runs++
 		return "ok", job.Model, nil
 	}
+	c.Hooks = fakeHooks{run: worker}
 	var last Job
-	if _, err := c.Chat(ctx, "go", turn, worker, func(j Job) { last = j }); !errors.Is(err, context.Canceled) || turns != 2 || runs != 1 || last.State != StateCancelled {
+	if _, err := c.Chat(ctx, "go", turn, func(j Job) { last = j }); !errors.Is(err, context.Canceled) || turns != 2 || runs != 1 || last.State != StateCancelled {
 		t.Fatal(err, turns, runs, last)
 	}
 }
@@ -176,14 +181,15 @@ func TestCancelledDelegationDoesNotRestartOrchestrator(t *testing.T) {
 		cancel()
 		return "partial", job.Model, ctx.Err()
 	}
+	c.Hooks = fakeHooks{run: worker}
 	var last Job
-	if _, err := c.Chat(ctx, "go", turn, worker, func(j Job) { last = j }); !errors.Is(err, context.Canceled) || turns != 1 {
+	if _, err := c.Chat(ctx, "go", turn, func(j Job) { last = j }); !errors.Is(err, context.Canceled) || turns != 1 {
 		t.Fatal(err, turns)
 	}
 	if last.State != StateCancelled || last.Result != "partial" || last.Error != "" {
 		t.Fatalf("job = %+v", last)
 	}
-	if answer, err := c.Chat(t.Context(), "continue", turn, worker, func(Job) {}); err != nil || answer != "next" {
+	if answer, err := c.Chat(t.Context(), "continue", turn, func(Job) {}); err != nil || answer != "next" {
 		t.Fatal(answer, err)
 	}
 	c.Handoff = "earlier work"
@@ -192,7 +198,7 @@ func TestCancelledDelegationDoesNotRestartOrchestrator(t *testing.T) {
 		cancel()
 		return "", ctx.Err()
 	}
-	if _, err := c.Chat(ctx, "go", stopped, worker, func(Job) {}); !errors.Is(err, context.Canceled) || c.Handoff == "" {
+	if _, err := c.Chat(ctx, "go", stopped, func(Job) {}); !errors.Is(err, context.Canceled) || c.Handoff == "" {
 		t.Fatal("cancelled turn dropped the handoff", err)
 	}
 }
@@ -217,10 +223,11 @@ func TestQuotaPausesChainAndRetryContinues(t *testing.T) {
 		}
 		return "ok", job.Model, nil
 	}
-	if _, err := c.Chat(t.Context(), "go", turn, worker, func(Job) {}); !errors.Is(err, ErrQuota) || turns != 2 || runs != 2 {
+	c.Hooks = fakeHooks{run: worker}
+	if _, err := c.Chat(t.Context(), "go", turn, func(Job) {}); !errors.Is(err, ErrQuota) || turns != 2 || runs != 2 {
 		t.Fatal(err, turns, runs)
 	}
-	if answer, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, worker, func(Job) {}); err != nil || answer != "done" || turns != 4 || runs != 4 || c.Paused != nil {
+	if answer, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, func(Job) {}); err != nil || answer != "done" || turns != 4 || runs != 4 || c.Snapshot().Paused != nil {
 		t.Fatal(answer, err, turns, runs)
 	}
 	if strings.Join(targets, ",") != "a/one,a/one,b/two,a/one" {
@@ -250,7 +257,8 @@ func TestPlainResultReturnedWithoutSentinels(t *testing.T) {
 		}
 		return "RELAY_QUESTION: which file?", job.Model, nil
 	}
-	answer, err := c.Chat(t.Context(), "go", turn, worker, func(Job) {})
+	c.Hooks = fakeHooks{run: worker}
+	answer, err := c.Chat(t.Context(), "go", turn, func(Job) {})
 	if err != nil || answer != "summary" {
 		t.Fatal(answer, err)
 	}
@@ -276,20 +284,21 @@ func TestPrincipalQuotaOnFirstTurn(t *testing.T) {
 		t.Fatal("no delegation expected")
 		return "", "", nil
 	}
-	if _, err := c.Chat(t.Context(), "go", turn, worker, func(Job) {}); !errors.Is(err, ErrPrincipal) || c.Principal == nil || c.Principal.Input != "go" || c.Principal.Job != "" || c.Handoff != "HANDOFF" {
+	c.Hooks = fakeHooks{run: worker}
+	if _, err := c.Chat(t.Context(), "go", turn, func(Job) {}); !errors.Is(err, ErrPrincipal) || c.Principal == nil || c.Principal.Input != "go" || c.Principal.Job != "" || c.Handoff != "HANDOFF" {
 		t.Fatal(err, c.Principal, c.Handoff)
 	}
-	if _, err := c.Chat(t.Context(), "other", turn, worker, func(Job) {}); !errors.Is(err, ErrPrincipal) || len(inputs) != 1 {
+	if _, err := c.Chat(t.Context(), "other", turn, func(Job) {}); !errors.Is(err, ErrPrincipal) || len(inputs) != 1 {
 		t.Fatal("paused orchestrator received a new message", err, inputs)
 	}
-	if _, err := c.Resume(t.Context(), turn, worker, func(Job) {}); !errors.Is(err, ErrPrincipal) || len(inputs) != 2 || inputs[1] != "HANDOFF\n\ngo" {
+	if _, err := c.Resume(t.Context(), turn, func(Job) {}); !errors.Is(err, ErrPrincipal) || len(inputs) != 2 || inputs[1] != "HANDOFF\n\ngo" {
 		t.Fatal(err, inputs)
 	}
 	quota = false
-	if answer, err := c.Resume(t.Context(), turn, worker, func(Job) {}); err != nil || answer != "done" || inputs[2] != "HANDOFF\n\ngo" || c.Principal != nil || c.Handoff != "" {
+	if answer, err := c.Resume(t.Context(), turn, func(Job) {}); err != nil || answer != "done" || inputs[2] != "HANDOFF\n\ngo" || c.Principal != nil || c.Handoff != "" {
 		t.Fatal(answer, err, inputs, c.Principal, c.Handoff)
 	}
-	if _, err := c.Resume(t.Context(), turn, worker, func(Job) {}); err == nil || len(inputs) != 3 {
+	if _, err := c.Resume(t.Context(), turn, func(Job) {}); err == nil || len(inputs) != 3 {
 		t.Fatal("resumed without a pause", err)
 	}
 }
@@ -316,9 +325,10 @@ func TestPrincipalQuotaOnReturnTurn(t *testing.T) {
 		runs++
 		return "result " + job.Task, job.Model, nil
 	}
+	c.Hooks = fakeHooks{run: worker}
 	var jobs []Job
 	show := func(j Job) { jobs = append(jobs, j) }
-	if _, err := c.Chat(t.Context(), "go", turn, worker, show); !errors.Is(err, ErrPrincipal) || runs != 1 || c.Principal == nil {
+	if _, err := c.Chat(t.Context(), "go", turn, show); !errors.Is(err, ErrPrincipal) || runs != 1 || c.Principal == nil {
 		t.Fatal(err, runs, c.Principal)
 	}
 	id := jobs[len(jobs)-1].ID
@@ -326,7 +336,7 @@ func TestPrincipalQuotaOnReturnTurn(t *testing.T) {
 		t.Fatal(c.Principal, inputs)
 	}
 	c.Handoff = "HANDOFF"
-	if answer, err := c.Resume(t.Context(), turn, worker, show); err != nil || answer != "done" || runs != 2 {
+	if answer, err := c.Resume(t.Context(), turn, show); err != nil || answer != "done" || runs != 2 {
 		t.Fatal(answer, err, runs)
 	}
 	if inputs[2] != "HANDOFF\n\n"+inputs[1] || strings.Contains(inputs[3], "HANDOFF") || c.Principal != nil {
@@ -347,11 +357,12 @@ func TestFailedTurnKeepsHandoff(t *testing.T) {
 		return "", fail
 	}
 	worker := func(context.Context, Job, string) (string, string, error) { return "", "", nil }
-	if _, err := c.Chat(t.Context(), "go", turn, worker, func(Job) {}); !errors.Is(err, fail) || c.Handoff != "HANDOFF" {
+	c.Hooks = fakeHooks{run: worker}
+	if _, err := c.Chat(t.Context(), "go", turn, func(Job) {}); !errors.Is(err, fail) || c.Handoff != "HANDOFF" {
 		t.Fatal(err, c.Handoff)
 	}
 	fail = nil
-	if _, err := c.Chat(t.Context(), "again", turn, worker, func(Job) {}); err != nil || inputs[1] != "HANDOFF\n\nagain" || c.Handoff != "" {
+	if _, err := c.Chat(t.Context(), "again", turn, func(Job) {}); err != nil || inputs[1] != "HANDOFF\n\nagain" || c.Handoff != "" {
 		t.Fatal(err, inputs, c.Handoff)
 	}
 }
@@ -374,7 +385,8 @@ func TestMissingOrchestratorKeepsTheTurnPending(t *testing.T) {
 		runs++
 		return "done", "one", nil
 	}
-	if _, err := c.RetryJob(t.Context(), "", "", History{}, turn, worker, func(Job) {}); !errors.Is(err, ErrNoOrchestrator) {
+	c.Hooks = fakeHooks{run: worker}
+	if _, err := c.RetryJob(t.Context(), "", "", History{}, turn, func(Job) {}); !errors.Is(err, ErrNoOrchestrator) {
 		t.Fatal(err)
 	}
 	pending := c.Snapshot()
@@ -383,11 +395,11 @@ func TestMissingOrchestratorKeepsTheTurnPending(t *testing.T) {
 		t.Fatalf("%+v %q", p, pending.Handoff)
 	}
 	next := reload(c, History{})
-	if _, err := next.Resume(t.Context(), turn, worker, func(Job) {}); !errors.Is(err, ErrNoOrchestrator) || !reflect.DeepEqual(next.Snapshot().Principal, p) {
+	if _, err := next.Resume(t.Context(), turn, func(Job) {}); !errors.Is(err, ErrNoOrchestrator) || !reflect.DeepEqual(next.Snapshot().Principal, p) {
 		t.Fatal(err, next.Snapshot().Principal)
 	}
 	result = nil
-	if _, err := next.Resume(t.Context(), turn, worker, func(Job) {}); err != nil || next.IsPaused() || next.Handoff != "" {
+	if _, err := next.Resume(t.Context(), turn, func(Job) {}); err != nil || next.IsPaused() || next.Handoff != "" {
 		t.Fatal(err, next.Snapshot())
 	}
 	if want := "HANDOFF\n\n" + p.Input; runs != 1 || len(inputs) != 3 || inputs[2] != want {
@@ -397,7 +409,7 @@ func TestMissingOrchestratorKeepsTheTurnPending(t *testing.T) {
 	direct := &Pause{Input: "go", Attempts: []Attempt{{Harness: "a", Model: "one"}}}
 	c.Restore(&History{Principal: direct, Handoff: "HANDOFF"})
 	result = ErrNoOrchestrator
-	if _, err := c.Resume(t.Context(), turn, nil, func(Job) {}); !errors.Is(err, ErrNoOrchestrator) || !reflect.DeepEqual(c.Snapshot().Principal, direct) || c.Handoff != "HANDOFF" {
+	if _, err := c.Resume(t.Context(), turn, func(Job) {}); !errors.Is(err, ErrNoOrchestrator) || !reflect.DeepEqual(c.Snapshot().Principal, direct) || c.Handoff != "HANDOFF" {
 		t.Fatal(err, c.Snapshot().Principal, c.Handoff)
 	}
 }
@@ -410,7 +422,8 @@ func TestRetryKeepsPreservedPaths(t *testing.T) {
 	})
 	turn := func(context.Context, string) (string, error) { return "", nil }
 	work := func(context.Context, Job, string) (string, string, error) { return "done", "", nil }
-	if _, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, work, func(Job) {}); err != nil {
+	c.Hooks = fakeHooks{run: work}
+	if _, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, func(Job) {}); err != nil {
 		t.Fatal(err)
 	}
 	job, err := c.Lookup("job")
@@ -443,7 +456,8 @@ func TestRetryEffortFollowsNewTarget(t *testing.T) {
 				ran = job.Effort
 				return "done", "", nil
 			}
-			if _, err := c.RetryJob(t.Context(), "", test.target, History{}, turn, work, func(Job) {}); err != nil {
+			c.Hooks = fakeHooks{run: work}
+			if _, err := c.RetryJob(t.Context(), "", test.target, History{}, turn, func(Job) {}); err != nil {
 				t.Fatal(err)
 			}
 			job, err := c.Lookup("job")
@@ -508,10 +522,10 @@ func TestPrincipalAttemptsAccumulateUntilResolved(t *testing.T) {
 				}
 				return "", err
 			}
-			c.Chat(t.Context(), "go", turn, nil, func(Job) {})
-			c.Resume(t.Context(), turn, nil, func(Job) {})
+			c.Chat(t.Context(), "go", turn, func(Job) {})
+			c.Resume(t.Context(), turn, func(Job) {})
 			before := c.Snapshot()
-			c.Resume(t.Context(), turn, nil, func(Job) {})
+			c.Resume(t.Context(), turn, func(Job) {})
 			after := c.Snapshot()
 			if want := []string{"a/one read", "a/one edit", "/"}; !slices.Equal(actions(*after.Principal), want) || len(before.Principal.Attempts) != 2 {
 				t.Fatal(actions(*after.Principal), actions(*before.Principal))
@@ -520,7 +534,7 @@ func TestPrincipalAttemptsAccumulateUntilResolved(t *testing.T) {
 			if c.Snapshot().Principal.Attempts[0].Activity[0].Paths[0] != "f.go" {
 				t.Fatal("snapshot shares activity")
 			}
-			c.Resume(ctx, turn, nil, func(Job) {})
+			c.Resume(ctx, turn, func(Job) {})
 			if c.Snapshot().Principal != nil {
 				t.Fatal("resolved pause kept")
 			}
@@ -544,7 +558,7 @@ func TestFailedResumeKeepsThePause(t *testing.T) {
 				return "partial", boom
 			}
 			for range 2 {
-				if _, err := c.Resume(t.Context(), failing, nil, func(Job) {}); !errors.Is(err, boom) {
+				if _, err := c.Resume(t.Context(), failing, func(Job) {}); !errors.Is(err, boom) {
 					t.Fatal(err)
 				}
 				c.RefreshHandoff(History{Goals: []string{"go"}})
@@ -555,7 +569,7 @@ func TestFailedResumeKeepsThePause(t *testing.T) {
 			if want := "HANDOFF\n\n" + pause.Input; !slices.Equal(inputs, []string{want, want}) {
 				t.Fatalf("inputs = %q", inputs)
 			}
-			if _, err := c.Resume(t.Context(), turn, nil, func(Job) {}); err != nil || c.IsPaused() {
+			if _, err := c.Resume(t.Context(), turn, func(Job) {}); err != nil || c.IsPaused() {
 				t.Fatal(err, c.Snapshot().Principal)
 			}
 		})
@@ -574,7 +588,8 @@ func TestJobAttemptsFollowOnlyTheirJob(t *testing.T) {
 	})
 	turn := func(context.Context, string) (string, error) { return "", nil }
 	quota := func(context.Context, Job, string) (string, string, error) { return "", "", ErrQuota }
-	if _, err := c.RetryJob(t.Context(), "x", "b/two", History{}, turn, quota, func(Job) {}); !errors.Is(err, ErrQuota) {
+	c.Hooks = fakeHooks{run: quota}
+	if _, err := c.RetryJob(t.Context(), "x", "b/two", History{}, turn, func(Job) {}); !errors.Is(err, ErrQuota) {
 		t.Fatal(err)
 	}
 	paused := c.Snapshot().PausedJobs
@@ -587,7 +602,8 @@ func TestJobAttemptsFollowOnlyTheirJob(t *testing.T) {
 		}
 		return "done", "", nil
 	}
-	if _, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, done, func(Job) {}); !errors.Is(err, ErrQuota) {
+	c.Hooks = fakeHooks{run: done}
+	if _, err := c.RetryJob(t.Context(), "", "b/two", History{}, turn, func(Job) {}); !errors.Is(err, ErrQuota) {
 		t.Fatal(err)
 	}
 	paused = c.Snapshot().PausedJobs
@@ -611,7 +627,8 @@ func TestCancelledRetryClearsOnlyItsRecord(t *testing.T) {
 		cancel()
 		return "", "", interruptedBy(ErrQuota, "edit")
 	}
-	if _, err := c.RetryJob(ctx, "x", "a/one", History{}, nil, work, func(Job) {}); !errors.Is(err, context.Canceled) {
+	c.Hooks = fakeHooks{run: work}
+	if _, err := c.RetryJob(ctx, "x", "a/one", History{}, nil, func(Job) {}); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if paused := c.Snapshot().PausedJobs; len(paused) != 1 || paused[0].Job != "y" || !slices.Equal(actions(paused[0]), []string{"a/one read"}) {
@@ -633,17 +650,35 @@ func TestRetryDeliversEachWorkerItsOwnAttempts(t *testing.T) {
 		},
 		PausedJobs: []Pause{{Input: "x", Job: "x", Attempts: attempts("x.go")}, {Input: "y", Job: "y", Attempts: attempts("y.go")}},
 	}
-	c.Restore(&history)
+	queued := history
+	queued.Jobs = slices.Clone(history.Jobs)
+	queued.PausedJobs = []Pause{history.PausedJobs[0]}
+	for i := range workerLimit - 1 {
+		id := "filler" + strconv.Itoa(i)
+		queued.Jobs = append(queued.Jobs, Job{ID: id, Harness: "a", Model: "one", Task: id, State: StatePaused})
+		queued.PausedJobs = append(queued.PausedJobs, Pause{Input: id, Job: id})
+	}
+	queued.PausedJobs = append(queued.PausedJobs, history.PausedJobs[1])
+	c.Restore(&queued)
+	delivered := make(chan struct{})
 	var mu sync.Mutex
 	inputs := map[string]string{}
 	work := func(_ context.Context, job Job, task string) (string, string, error) {
+		if strings.HasPrefix(job.ID, "filler") {
+			<-delivered
+			return "done", "", nil
+		}
+		if job.ID == "y" {
+			defer close(delivered)
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		inputs[job.ID] = task
 		return "done", "", nil
 	}
+	c.Hooks = fakeHooks{run: work}
 	turn := func(context.Context, string) (string, error) { return "", nil }
-	if _, err := c.RetryJob(t.Context(), "", "b/two", history, turn, work, func(Job) {}); err != nil {
+	if _, err := c.RetryJob(t.Context(), "", "b/two", history, turn, func(Job) {}); err != nil {
 		t.Fatal(err)
 	}
 	if len(inputs) != 2 {
@@ -666,8 +701,10 @@ func TestRetryDeliversEachWorkerItsOwnAttempts(t *testing.T) {
 			t.Fatalf("%s missing %q:\n%s", id, want, inputs[id])
 		}
 	}
-	if history.Jobs[0].State != StatePaused || history.Jobs[0].Harness != "a" {
-		t.Fatal(history.Jobs)
+	for _, jobs := range [][]Job{history.Jobs, queued.Jobs} {
+		if jobs[0].State != StatePaused || jobs[0].Harness != "a" {
+			t.Fatal(jobs)
+		}
 	}
 }
 
@@ -684,7 +721,7 @@ func TestCancelledResumeDropsResolvedNoticeAndActivity(t *testing.T) {
 		cancel()
 		return "", context.Canceled
 	}
-	c.Resume(ctx, turn, nil, func(Job) {})
+	c.Resume(ctx, turn, func(Job) {})
 	c.RefreshHandoff(history)
 	if c.Handoff == "" || strings.Contains(c.Handoff, "Pending:") || strings.Contains(c.Handoff, activityTitle) {
 		t.Fatal(c.Handoff)
@@ -696,6 +733,7 @@ func reload(c *Coordinator, h History) *Coordinator {
 	h.Paused, h.PausedJobs, h.Principal = s.Paused, s.PausedJobs, s.Principal
 	h.Batch, h.Handoff, h.Jobs = s.Batch, s.Handoff, slices.Collect(maps.Values(s.Jobs))
 	restored := New(c.Models())
+	restored.Hooks = c.Hooks
 	restored.Restore(&h)
 	return restored
 }
@@ -713,7 +751,7 @@ func TestCancelPrincipalDropsDirectInput(t *testing.T) {
 	if _, _, err := c.CancelPrincipal(); err == nil {
 		t.Fatal("cancelled without a pause")
 	}
-	if _, err := c.Chat(t.Context(), "abandoned", turn, nil, func(Job) {}); !errors.Is(err, ErrPrincipal) {
+	if _, err := c.Chat(t.Context(), "abandoned", turn, func(Job) {}); !errors.Is(err, ErrPrincipal) {
 		t.Fatal(err)
 	}
 	if _, _, err := c.CancelPrincipal(); err != nil || c.IsPaused() || len(inputs) != 1 {
@@ -724,10 +762,10 @@ func TestCancelPrincipalDropsDirectInput(t *testing.T) {
 	}
 	for _, next := range []*Coordinator{c, reload(c, History{})} {
 		inputs = inputs[:1]
-		if _, err := next.Resume(t.Context(), turn, nil, func(Job) {}); err == nil || len(inputs) != 1 {
+		if _, err := next.Resume(t.Context(), turn, func(Job) {}); err == nil || len(inputs) != 1 {
 			t.Fatal("abandoned input resent", err, inputs)
 		}
-		if answer, err := next.Chat(t.Context(), "new", turn, nil, func(Job) {}); err != nil || answer != "done" || !slices.Equal(inputs, []string{"abandoned", "new"}) {
+		if answer, err := next.Chat(t.Context(), "new", turn, func(Job) {}); err != nil || answer != "done" || !slices.Equal(inputs, []string{"abandoned", "new"}) {
 			t.Fatal(answer, err, inputs)
 		}
 	}
@@ -752,7 +790,8 @@ func TestCancelPrincipalDropsBatchReport(t *testing.T) {
 		runs++
 		return "result", job.Model, nil
 	}
-	if _, err := c.Chat(t.Context(), "go", turn, worker, func(Job) {}); !errors.Is(err, ErrPrincipal) || len(c.Principal.Batch) != 1 {
+	c.Hooks = fakeHooks{run: worker}
+	if _, err := c.Chat(t.Context(), "go", turn, func(Job) {}); !errors.Is(err, ErrPrincipal) || len(c.Principal.Batch) != 1 {
 		t.Fatal(err, c.Principal)
 	}
 	id := c.Principal.Job
@@ -763,10 +802,10 @@ func TestCancelPrincipalDropsBatchReport(t *testing.T) {
 			t.Fatal(err, inputs, runs)
 		}
 		again := reload(next, History{})
-		if _, err := again.Resume(t.Context(), turn, worker, func(Job) {}); err == nil || len(inputs) != 2 {
+		if _, err := again.Resume(t.Context(), turn, func(Job) {}); err == nil || len(inputs) != 2 {
 			t.Fatal("abandoned report resent", err, inputs)
 		}
-		if answer, err := next.Chat(t.Context(), "new", turn, worker, func(Job) {}); err != nil || answer != "done" || len(inputs) != 3 || inputs[2] != "new" || runs != 1 {
+		if answer, err := next.Chat(t.Context(), "new", turn, func(Job) {}); err != nil || answer != "done" || len(inputs) != 3 || inputs[2] != "new" || runs != 1 {
 			t.Fatal(answer, err, inputs, runs)
 		}
 		if job, err := next.Lookup(id); err != nil || job.State != StateCompleted || job.Result != "result" {
@@ -800,7 +839,7 @@ func TestCancelPrincipalRefreshesWaitingHandoff(t *testing.T) {
 		inputs = append(inputs, text)
 		return "", nil
 	}
-	if _, err := reload(c, history).Chat(t.Context(), "new", turn, nil, func(Job) {}); err != nil || !slices.Equal(inputs, []string{want + "\n\nnew"}) {
+	if _, err := reload(c, history).Chat(t.Context(), "new", turn, func(Job) {}); err != nil || !slices.Equal(inputs, []string{want + "\n\nnew"}) {
 		t.Fatal(err, inputs)
 	}
 }
@@ -835,7 +874,7 @@ func TestCancellationRejectsBusySession(t *testing.T) {
 		}
 		return "", ErrPrincipal
 	}
-	if _, err := c.Resume(t.Context(), turn, nil, func(Job) {}); !errors.Is(err, ErrPrincipal) || calls != 1 || c.Principal == nil {
+	if _, err := c.Resume(t.Context(), turn, func(Job) {}); !errors.Is(err, ErrPrincipal) || calls != 1 || c.Principal == nil {
 		t.Fatal(err, calls, c.Principal)
 	}
 }
@@ -867,7 +906,7 @@ type delivery struct {
 	task string
 }
 
-func deliveries(results map[string]error) (Worker, func() map[string]delivery) {
+func deliveries(results map[string]error) (func(context.Context, Job, string) (string, string, error), func() map[string]delivery) {
 	var mu sync.Mutex
 	seen := map[string]delivery{}
 	work := func(_ context.Context, job Job, task string) (string, string, error) {
@@ -886,12 +925,13 @@ func deliveries(results map[string]error) (Worker, func() map[string]delivery) {
 func TestRetryCurrentTargetsRunsEveryPausedJobOnItsOwn(t *testing.T) {
 	c, history := mixedTargets("high")
 	work, seen := deliveries(nil)
+	c.Hooks = fakeHooks{run: work}
 	var reports []string
 	turn := func(_ context.Context, input string) (string, error) {
 		reports = append(reports, input)
 		return "reported", nil
 	}
-	if answer, err := c.RetryJob(t.Context(), "", "", history, turn, work, func(Job) {}); err != nil || answer != "reported" {
+	if answer, err := c.RetryJob(t.Context(), "", "", history, turn, func(Job) {}); err != nil || answer != "reported" {
 		t.Fatal(answer, err)
 	}
 	got := seen()
@@ -910,16 +950,17 @@ func TestRetryCurrentTargetsRunsEveryPausedJobOnItsOwn(t *testing.T) {
 			t.Fatalf("report missing %q:\n%s", line, reports[0])
 		}
 	}
-	if !strings.Contains(reports[0], "- z · a/one · write · completed") || strings.Contains(reports[0], "Warning:") || c.Paused != nil {
-		t.Fatal(reports[0], c.Paused)
+	if !strings.Contains(reports[0], "- z · a/one · write · completed") || strings.Contains(reports[0], "Warning:") || c.Snapshot().Paused != nil {
+		t.Fatal(reports[0], c.Snapshot().Paused)
 	}
 }
 
 func TestRetryCurrentTargetOfOneJobKeepsItsSiblingPaused(t *testing.T) {
 	c, history := mixedTargets("high")
 	work, seen := deliveries(nil)
+	c.Hooks = fakeHooks{run: work}
 	before := c.Snapshot()
-	if _, err := c.RetryJob(t.Context(), "y", "", history, nil, work, func(Job) {}); !errors.Is(err, ErrQuota) {
+	if _, err := c.RetryJob(t.Context(), "y", "", history, nil, func(Job) {}); !errors.Is(err, ErrQuota) {
 		t.Fatal(err)
 	}
 	after := c.Snapshot()
@@ -938,7 +979,8 @@ func TestRetryUnavailableCurrentTargetChangesNothing(t *testing.T) {
 	c.Restore(&history)
 	before := c.Snapshot()
 	work, seen := deliveries(nil)
-	_, err := c.RetryJob(t.Context(), "", "", history, nil, work, func(Job) { t.Fatal("job changed") })
+	c.Hooks = fakeHooks{run: work}
+	_, err := c.RetryJob(t.Context(), "", "", history, nil, func(Job) { t.Fatal("job changed") })
 	if err == nil || err.Error() != "delegation y: target unavailable: b/gone" {
 		t.Fatal(err)
 	}
@@ -950,12 +992,13 @@ func TestRetryUnavailableCurrentTargetChangesNothing(t *testing.T) {
 func TestRetryCurrentTargetDropsItsUnsupportedEffort(t *testing.T) {
 	c, history := mixedTargets("low")
 	work, seen := deliveries(nil)
+	c.Hooks = fakeHooks{run: work}
 	var report string
 	turn := func(_ context.Context, input string) (string, error) {
 		report = input
 		return "", nil
 	}
-	if _, err := c.RetryJob(t.Context(), "", "", history, turn, work, func(Job) {}); err != nil {
+	if _, err := c.RetryJob(t.Context(), "", "", history, turn, func(Job) {}); err != nil {
 		t.Fatal(err)
 	}
 	got := seen()
@@ -973,12 +1016,13 @@ func TestCancelOneJobThenRetryTheRestOnCurrentTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	work, seen := deliveries(nil)
+	c.Hooks = fakeHooks{run: work}
 	var report string
 	turn := func(_ context.Context, input string) (string, error) {
 		report = input
 		return "", nil
 	}
-	if _, err := c.RetryJob(t.Context(), "", "", history, turn, work, func(Job) {}); err != nil {
+	if _, err := c.RetryJob(t.Context(), "", "", history, turn, func(Job) {}); err != nil {
 		t.Fatal(err)
 	}
 	if got := seen(); len(got) != 1 || got["y"].job.Harness != "b" || got["y"].job.Model != "two" {
@@ -992,7 +1036,8 @@ func TestCancelOneJobThenRetryTheRestOnCurrentTargets(t *testing.T) {
 func TestRepeatedQuotaOnCurrentTargetKeepsThatJobsAttempts(t *testing.T) {
 	c, history := mixedTargets("high")
 	work, _ := deliveries(map[string]error{"y": interruptedBy(ErrQuota, "edit")})
-	if _, err := c.RetryJob(t.Context(), "", "", history, nil, work, func(Job) {}); !errors.Is(err, ErrQuota) {
+	c.Hooks = fakeHooks{run: work}
+	if _, err := c.RetryJob(t.Context(), "", "", history, nil, func(Job) {}); !errors.Is(err, ErrQuota) {
 		t.Fatal(err)
 	}
 	paused := c.Snapshot().PausedJobs

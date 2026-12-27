@@ -239,7 +239,7 @@ func (a *app) converse(ctx context.Context) error {
 				continue
 			}
 		}
-		if _, agent := a.conversation.active(); agent == nil && !(strings.HasPrefix(text, "/retry ") && a.coord.Paused != nil) {
+		if _, agent := a.conversation.active(); agent == nil && !(strings.HasPrefix(text, "/retry ") && len(a.coord.PausedJobs) > 0) {
 			a.system("Use /model CLI/model")
 			continue
 		}

@@ -206,7 +206,7 @@ func TestHandoffKeepsEssentialsWithFullFixedSections(t *testing.T) {
 		return strings.Repeat(r, itemHead) + "\n[… cut …]\n" + strings.Repeat(r, itemTail)
 	}
 	h := conversation(item("a"), item("b"), item("c"), item("d"), item("e"), item("f"))
-	h.PausedJobs = make([]Pause, batchLimit)
+	h.PausedJobs = make([]Pause, BatchLimit)
 	h.Principal = &Pause{Batch: []string{"J1"}, Attempts: []Attempt{{}}}
 	for range jobLimit {
 		h.Jobs = append(h.Jobs, Job{

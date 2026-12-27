@@ -16,8 +16,8 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 	if !c.accepting {
 		return Job{}, errors.New("end the current turn and wait for Relay before delegating again")
 	}
-	if len(c.queue) >= batchLimit {
-		return Job{}, fmt.Errorf("batch is full: at most %d delegations per turn; end your turn", batchLimit)
+	if len(c.queue) >= BatchLimit {
+		return Job{}, fmt.Errorf("batch is full: at most %d delegations per turn; end your turn", BatchLimit)
 	}
 	if strings.TrimSpace(r.Task) == "" {
 		return Job{}, errors.New("empty task")

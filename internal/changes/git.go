@@ -43,14 +43,6 @@ func Root(ctx context.Context) (string, error) {
 	}
 }
 
-func Head(ctx context.Context) (string, error) {
-	root, err := Root(ctx)
-	if err != nil {
-		return "", err
-	}
-	return headAt(ctx, root)
-}
-
 func Branch(ctx context.Context) string {
 	root, err := Root(ctx)
 	if err != nil {

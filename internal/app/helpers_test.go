@@ -316,3 +316,17 @@ func overtake(mu *sync.Mutex, compete func()) <-chan struct{} {
 	}
 	return done
 }
+
+type runHooks func(context.Context, session.Job, string) (string, string, error)
+
+func (runHooks) Prepare(context.Context, []session.Job) (session.BatchPlan, error) {
+	return session.BatchPlan{}, nil
+}
+
+func (h runHooks) Run(ctx context.Context, _ session.BatchPlan, job session.Job, task string) (string, string, error) {
+	return h(ctx, job, task)
+}
+
+func (runHooks) Integrate(context.Context, session.BatchPlan, []session.Job) (session.BatchOutcome, error) {
+	return session.BatchOutcome{}, nil
+}

@@ -175,13 +175,6 @@ func (s *Store) SaveDefault(model, effort string) error {
 	return writeJSON(s.defaultsFile(), defaults{model, effort})
 }
 
-func (s *Store) DefaultModel() (string, error) {
-	model, _, err := s.Default()
-	return model, err
-}
-
-func (s *Store) SaveDefaultModel(target string) error { return s.SaveDefault(target, "") }
-
 func (s *Store) Mode() (string, error) {
 	var saved struct {
 		Mode string `json:"mode"`

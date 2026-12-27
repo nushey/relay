@@ -43,14 +43,14 @@ func TestRetryPausedSubagentWithPlainHandoff(t *testing.T) {
 	if err := a.chat(t.Context(), "go"); err != nil {
 		t.Fatal(err)
 	}
-	if a.coord.Paused == nil || a.conversation.history.Jobs[0].State != session.StatePaused {
+	if len(a.coord.PausedJobs) == 0 || a.conversation.history.Jobs[0].State != session.StatePaused {
 		t.Fatal("delegation not paused", a.conversation.history.Jobs)
 	}
 	id := a.conversation.history.Jobs[0].ID
 	if err := a.chat(t.Context(), "/retry fake/n"); err != nil {
 		t.Fatal(err)
 	}
-	if len(tasks) != 2 || turns != 2 || a.coord.Paused != nil {
+	if len(tasks) != 2 || turns != 2 || len(a.coord.PausedJobs) > 0 {
 		t.Fatal(tasks, turns)
 	}
 	for _, want := range []string{"Relay handoff", "go", "inspect the working tree", "original task"} {

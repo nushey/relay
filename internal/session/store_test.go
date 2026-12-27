@@ -48,19 +48,19 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	if entries, _, err := b.List(); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
 	}
-	if target, err := b.DefaultModel(); err != nil || target != "" {
+	if target, _, err := b.Default(); err != nil || target != "" {
 		t.Fatal("default without a saved value", target, err)
 	}
-	if err := a.SaveDefaultModel("b/two"); err != nil {
+	if err := a.SaveDefault("b/two", ""); err != nil {
 		t.Fatal(err)
 	}
-	if target, err := b.DefaultModel(); err != nil || target != "b/two" {
+	if target, _, err := b.Default(); err != nil || target != "b/two" {
 		t.Fatal(target, err)
 	}
-	if err := a.SaveDefaultModel(""); err != nil {
+	if err := a.SaveDefault("", ""); err != nil {
 		t.Fatal(err)
 	}
-	if target, err := b.DefaultModel(); err != nil || target != "" {
+	if target, _, err := b.Default(); err != nil || target != "" {
 		t.Fatal("cleared default", target, err)
 	}
 	check := func(model, effort string) {
@@ -73,7 +73,7 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("b/two", "high")
-	if err := a.SaveDefaultModel("a/one"); err != nil {
+	if err := a.SaveDefault("a/one", ""); err != nil {
 		t.Fatal(err)
 	}
 	check("a/one", "")
@@ -88,13 +88,13 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(a.root, "defaults.json"), []byte(`{"*":"b/two","review":"a/one"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if target, err := b.DefaultModel(); err != nil || target != "" {
+	if target, _, err := b.Default(); err != nil || target != "" {
 		t.Fatal("legacy defaults map did not load as empty", target, err)
 	}
 	if err := os.WriteFile(filepath.Join(a.root, "defaults.json"), []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if target, err := b.DefaultModel(); err == nil || target != "" {
+	if target, _, err := b.Default(); err == nil || target != "" {
 		t.Fatal("corrupt default did not return an error", target, err)
 	}
 	if mode, err := b.Mode(); err != nil || mode != "" {
@@ -122,7 +122,7 @@ func TestProjectPersistenceAndLock(t *testing.T) {
 	c := New(nil)
 	c.Restore(&entries[0])
 	job, err := c.Lookup("job")
-	if err != nil || job.Result != "ok" || c.Paused.Input != "paused" || c.Principal.Input != "pending" || c.Principal.Job != "job" || c.Handoff != "facts" {
+	if err != nil || job.Result != "ok" || c.Snapshot().Paused.Input != "paused" || c.Principal.Input != "pending" || c.Principal.Job != "job" || c.Handoff != "facts" {
 		t.Fatal(job, err)
 	}
 	h.ID = filepath.Join("..", "escape")

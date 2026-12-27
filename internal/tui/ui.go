@@ -128,11 +128,11 @@ type DiffFileEntry struct {
 }
 
 type DiffFileContent struct {
-	Path, OldPath, Status string
-	OldLines, NewLines    []string
-	Hunks                 []DiffHunk
-	Binary                bool
-	Note                  string
+	Path, OldPath      string
+	OldLines, NewLines []string
+	Hunks              []DiffHunk
+	Binary             bool
+	Note               string
 }
 
 type DiffViewer struct {

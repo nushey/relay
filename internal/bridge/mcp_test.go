@@ -196,13 +196,14 @@ func TestIsolatedHandoff(t *testing.T) {
 		if err := call(ctx, "agent_status", query{job.ID}, &status); err != nil || status.State != session.StateRunning {
 			t.Fatal(status, err)
 		}
-		if _, err := c.Chat(ctx, "overlap", nil, nil, nil); err == nil {
+		if _, err := c.Chat(ctx, "overlap", nil, nil); err == nil {
 			t.Fatal("overlapping turn")
 		}
 		return "done", "actual", nil
 	}
+	c.Hooks = runHooks(work)
 	var states []session.JobState
-	answer, err := c.Chat(ctx, "start", turn, work, func(j session.Job) { states = append(states, j.State) })
+	answer, err := c.Chat(ctx, "start", turn, func(j session.Job) { states = append(states, j.State) })
 	if err != nil || answer != "done" || runs != 1 || !slices.Equal(states, []session.JobState{session.StateRunning, session.StateCompleted}) {
 		t.Fatal(answer, err, runs, states)
 	}
@@ -218,7 +219,7 @@ func TestFailedTurnCancelsPendingWork(t *testing.T) {
 		return "", stopped
 	}
 	var state session.JobState
-	_, err := c.Chat(t.Context(), "start", turn, nil, func(j session.Job) { state = j.State })
+	_, err := c.Chat(t.Context(), "start", turn, func(j session.Job) { state = j.State })
 	if !errors.Is(err, stopped) || state != session.StateCancelled {
 		t.Fatal(state, err)
 	}
@@ -272,7 +273,8 @@ func TestChainedDelegationsOverMCP(t *testing.T) {
 		}
 		return "result " + ids[len(ids)-1], job.Model, nil
 	}
-	answer, err := c.Chat(ctx, "start", turn, work, func(session.Job) {})
+	c.Hooks = runHooks(work)
+	answer, err := c.Chat(ctx, "start", turn, func(session.Job) {})
 	if err != nil || answer != "all done" || runs != 3 || turns != 4 || len(slices.Compact(slices.Sorted(slices.Values(ids)))) != 3 {
 		t.Fatal(answer, err, runs, turns, ids)
 	}
@@ -351,7 +353,8 @@ func TestParallelBatchOverMCP(t *testing.T) {
 		return "", nil
 	}
 	work := func(context.Context, session.Job, string) (string, string, error) { return "ok", "", nil }
-	if answer, err := c.Chat(ctx, "start", turn, work, func(session.Job) {}); err != nil || answer != "done" || len(ids) != 8 {
+	c.Hooks = runHooks(work)
+	if answer, err := c.Chat(ctx, "start", turn, func(session.Job) {}); err != nil || answer != "done" || len(ids) != 8 {
 		t.Fatal(answer, err, ids)
 	}
 }
@@ -414,7 +417,7 @@ func TestDelegateEffortOverMCP(t *testing.T) {
 		}
 		return "", errors.New("stop")
 	}
-	if _, err := c.Chat(t.Context(), "start", turn, nil, func(session.Job) {}); err == nil {
+	if _, err := c.Chat(t.Context(), "start", turn, func(session.Job) {}); err == nil {
 		t.Fatal("turn error lost")
 	}
 }
@@ -678,4 +681,18 @@ func TestSessionHistoryOverMCPTextBudget(t *testing.T) {
 			}
 		})
 	}
+}
+
+type runHooks func(context.Context, session.Job, string) (string, string, error)
+
+func (runHooks) Prepare(context.Context, []session.Job) (session.BatchPlan, error) {
+	return session.BatchPlan{}, nil
+}
+
+func (h runHooks) Run(ctx context.Context, _ session.BatchPlan, job session.Job, task string) (string, string, error) {
+	return h(ctx, job, task)
+}
+
+func (runHooks) Integrate(context.Context, session.BatchPlan, []session.Job) (session.BatchOutcome, error) {
+	return session.BatchOutcome{}, nil
 }

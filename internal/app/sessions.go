@@ -237,7 +237,7 @@ func (a *app) announcePause() {
 	a.recoveryPending = a.coord.IsPaused()
 	if a.coord.Principal != nil {
 		a.system(principalNotice(a.coord.Principal))
-	} else if a.coord.Paused != nil {
+	} else if len(a.coord.PausedJobs) > 0 {
 		a.system(delegatePaused)
 	}
 }

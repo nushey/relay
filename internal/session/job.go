@@ -13,7 +13,7 @@ const (
 )
 
 const (
-	batchLimit  = 8
+	BatchLimit  = 8
 	workerLimit = 4
 )
 
@@ -71,7 +71,7 @@ type Attempt struct {
 	Isolated bool       `json:"isolated,omitempty"`
 }
 
-// AttemptError carries what an interrupted Turn or Worker call observed, so the coordinator stores it
+// AttemptError carries what an interrupted Turn or BatchHooks.Run call observed, so the coordinator stores it
 // with the pause it records. For workers the coordinator fills in the target from the job.
 type AttemptError struct {
 	Attempt Attempt

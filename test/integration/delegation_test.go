@@ -84,7 +84,9 @@ func TestDelegationAcrossProcesses(t *testing.T) {
 		}
 		return runClaude(ctx, job, task)
 	}
-	answer, err := c.Chat(ctx, "delegate", turn, run, func(session.Job) {})
+	c.Hooks = runHooks(run)
+	c.Hooks = runHooks(run)
+	answer, err := c.Chat(ctx, "delegate", turn, func(session.Job) {})
 	if err != nil || handoff == "" || answer != "answer to "+handoff {
 		t.Fatalf("answer = %q, handoff = %q, err = %v", answer, handoff, err)
 	}
@@ -139,7 +141,8 @@ func TestDelegationEffortAcrossProcesses(t *testing.T) {
 		}
 		return codex.Turn(ctx, input)
 	}
-	if _, err := c.Chat(ctx, "delegate", turn, runClaude, func(session.Job) {}); err != nil {
+	c.Hooks = runHooks(runClaude)
+	if _, err := c.Chat(ctx, "delegate", turn, func(session.Job) {}); err != nil {
 		t.Fatal(err)
 	}
 	job, err := c.Lookup(id)
@@ -792,4 +795,18 @@ func delegate(relay map[string]string, task string) {
 	check(err == nil, "delegate: %v", err)
 	defer response.Body.Close()
 	check(response.StatusCode == http.StatusOK, "delegate status: %s", response.Status)
+}
+
+type runHooks func(context.Context, session.Job, string) (string, string, error)
+
+func (runHooks) Prepare(context.Context, []session.Job) (session.BatchPlan, error) {
+	return session.BatchPlan{}, nil
+}
+
+func (h runHooks) Run(ctx context.Context, _ session.BatchPlan, job session.Job, task string) (string, string, error) {
+	return h(ctx, job, task)
+}
+
+func (runHooks) Integrate(context.Context, session.BatchPlan, []session.Job) (session.BatchOutcome, error) {
+	return session.BatchOutcome{}, nil
 }
