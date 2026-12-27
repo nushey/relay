@@ -135,7 +135,7 @@ func (a *app) start(ctx context.Context, args []string) error {
 		a.system(help)
 	}
 	a.announcePause()
-	a.checkActiveQuota()
+	a.warmQuota()
 	a.ui.SetCycleMode(func() { a.modes.cycle(ctx) })
 	return a.converse(ctx)
 }
@@ -191,6 +191,8 @@ func (a *app) discover(ctx context.Context) (bool, error) {
 	a.coord.SetModelSpecs(modelSpecs(discovery.Specs))
 	a.coord.Aliases = discovery.Aliases
 	a.coord.Source = historySource{&a.conversation, a.store}
+	a.coord.SetRoutes(a.loadRoutes())
+	a.coord.Runtime = a.routingState
 	restored := a.conversation.snapshot()
 	a.coord.Restore(&restored)
 	a.prepareWorktrees(ctx)
