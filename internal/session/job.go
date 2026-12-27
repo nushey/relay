@@ -18,12 +18,13 @@ const (
 )
 
 type Request struct {
-	Harness string `json:"harness,omitempty"`
-	Model   string `json:"model,omitempty"`
-	Effort  string `json:"effort,omitempty" jsonschema:"reasoning effort level supported by the target model; omit for the model default"`
-	Task    string `json:"task"`
-	Context string `json:"context,omitempty"`
-	Access  Access `json:"access,omitempty" jsonschema:"read for work that changes no files, write (default) otherwise"`
+	Role    RouteRole `json:"role,omitempty" jsonschema:"implementation, code-review, acceptance-review or research: use the route configured for that role; ignored when harness or model is set"`
+	Harness string    `json:"harness,omitempty"`
+	Model   string    `json:"model,omitempty"`
+	Effort  string    `json:"effort,omitempty" jsonschema:"reasoning effort level supported by the target model; omit for the model default or the configured role effort"`
+	Task    string    `json:"task"`
+	Context string    `json:"context,omitempty"`
+	Access  Access    `json:"access,omitempty" jsonschema:"read for work that changes no files, write (default) otherwise"`
 }
 
 type JobState string

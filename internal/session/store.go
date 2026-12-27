@@ -193,6 +193,49 @@ func (s *Store) SaveMode(mode string) error {
 	return writeJSON(filepath.Join(s.root, "mode.json"), map[string]string{"mode": mode})
 }
 
+func (s *Store) routesFile() string { return filepath.Join(s.root, "routes.json") }
+
+func (s *Store) Routes() (map[RouteRole]Route, error) {
+	var saved map[RouteRole]Route
+	if err := readJSON(s.routesFile(), &saved); err != nil {
+		return nil, err
+	}
+	return saved, nil
+}
+
+func (s *Store) UpdateRoute(role RouteRole, route Route) (map[RouteRole]Route, error) {
+	f, err := os.OpenFile(filepath.Join(s.root, "routes.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if err := lockWait(f); err != nil {
+		return nil, fmt.Errorf("lock saved routes: %w", err)
+	}
+	routes, err := s.Routes()
+	var syntax *json.SyntaxError
+	var mismatch *json.UnmarshalTypeError
+	if errors.As(err, &syntax) || errors.As(err, &mismatch) {
+		if err := os.Rename(s.routesFile(), s.routesFile()+".corrupt"); err != nil {
+			return nil, fmt.Errorf("back up %s: %w", s.routesFile(), err)
+		}
+	} else if err != nil {
+		return nil, fmt.Errorf("read %s: %w", s.routesFile(), err)
+	}
+	if routes == nil {
+		routes = map[RouteRole]Route{}
+	}
+	if route.Model == "" {
+		delete(routes, role)
+	} else {
+		routes[role] = route
+	}
+	if err := writeJSON(s.routesFile(), routes); err != nil {
+		return nil, err
+	}
+	return routes, nil
+}
+
 func (s *Store) baseFile() string { return filepath.Join(s.project, "settings", "base.json") }
 
 func (s *Store) BaseBranch() (string, error) {

@@ -11,6 +11,7 @@ import (
 const contextSeparator = "\n\nContext:\n"
 
 func (c *Coordinator) Delegate(r Request) (Job, error) {
+	quota := c.runtimeState().Quota
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.accepting {
@@ -32,11 +33,17 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 	if !c.WorktreesSupported && len(c.queue) > 0 && (r.Access == AccessWrite || slices.ContainsFunc(c.queue, func(id string) bool { return c.jobs[id].Access == AccessWrite })) {
 		return Job{}, errors.New("parallel writers need a Git repository and Git 2.38 or newer: queue one write delegation alone or only read delegations, then end your turn")
 	}
-	name, model, err := c.resolve(r)
+	name, model, effort, err := c.resolve(r)
+	if errors.Is(err, errUnavailable) {
+		return Job{}, c.rejection(err, quota)
+	}
 	if err != nil {
 		return Job{}, err
 	}
-	if err := c.ValidateEffort(name, model, r.Effort); err != nil {
+	if quota[name].Exhausted {
+		return Job{}, c.rejection(exhausted(name, model, quota[name]), quota)
+	}
+	if err := c.ValidateEffort(name, model, effort); err != nil {
 		return Job{}, err
 	}
 	task := r.Task
@@ -47,14 +54,36 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 	if c.NewID != nil {
 		id = c.NewID()
 	}
-	job := Job{ID: id, Harness: name, Model: model, Effort: r.Effort, State: StateQueued, Task: task, TaskLength: len(r.Task), Access: r.Access}
+	job := Job{ID: id, Harness: name, Model: model, Effort: effort, State: StateQueued, Task: task, TaskLength: len(r.Task), Access: r.Access}
 	c.jobs[job.ID] = job
 	if len(c.queue) == 0 {
 		c.Batch, c.warnings, c.blocked = nil, nil, false
 	}
 	c.queue = append(c.queue, job.ID)
 	c.Batch = append(c.Batch, job.ID)
+	c.noteDroppedEffort(r, job)
 	return job, nil
+}
+
+func (c *Coordinator) noteDroppedEffort(r Request, job Job) {
+	saved := c.routes[r.Role].Effort
+	if r.Harness != "" || r.Model != "" || r.Effort != "" || job.Effort != "" || saved == "" {
+		return
+	}
+	notice := fmt.Sprintf("Warning: effort %q is not supported by %s/%s; delegation %s uses the default effort.", saved, job.Harness, job.Model, job.ID)
+	if c.effortNotices == nil {
+		c.effortNotices = map[string]string{}
+	}
+	c.effortNotices[job.ID] = notice
+	c.warnings = append(c.warnings, notice)
+}
+
+func (c *Coordinator) TakeEffortNotice(id string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	notice, ok := c.effortNotices[id]
+	delete(c.effortNotices, id)
+	return notice, ok
 }
 
 func (c *Coordinator) Attach(id, native string) (Job, error) {

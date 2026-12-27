@@ -2,9 +2,11 @@ package session
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/nushey/relay/internal/testkit"
@@ -385,5 +387,100 @@ func TestLoadSession(t *testing.T) {
 		if _, err := store.Load(id); err == nil {
 			t.Fatal("loaded", id)
 		}
+	}
+}
+
+func TestRoutesSharedAcrossProjects(t *testing.T) {
+	root := t.TempDir()
+	first, err := openStore(root, "one", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := openStore(root, "two", "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes, err := first.Routes(); err != nil || len(routes) != 0 {
+		t.Fatal(routes, err)
+	}
+	want := map[RouteRole]Route{RouteImplementation: {Model: "a/one", Effort: "low"}, RouteResearch: {Model: "b/two"}}
+	for role, route := range want {
+		if _, err := first.UpdateRoute(role, route); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if routes, err := second.Routes(); err != nil || !maps.Equal(routes, want) {
+		t.Fatal(routes, err)
+	}
+	for role := range want {
+		if _, err := second.UpdateRoute(role, Route{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if routes, err := first.Routes(); err != nil || len(routes) != 0 {
+		t.Fatal(routes, err)
+	}
+	if err := os.WriteFile(first.routesFile(), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if routes, err := first.Routes(); err == nil {
+		t.Fatal(routes)
+	}
+	for _, c := range []struct {
+		content string
+		route   Route
+		want    map[RouteRole]Route
+	}{
+		{"{", Route{Model: "a/one"}, map[RouteRole]Route{RouteResearch: {Model: "a/one"}}},
+		{`{"research":1}`, Route{}, nil},
+	} {
+		if err := os.WriteFile(first.routesFile(), []byte(c.content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if routes, err := first.UpdateRoute(RouteResearch, c.route); err != nil || !maps.Equal(routes, c.want) {
+			t.Fatal(routes, err)
+		}
+		if routes, err := second.Routes(); err != nil || !maps.Equal(routes, c.want) {
+			t.Fatal(routes, err)
+		}
+		if backup, err := os.ReadFile(first.routesFile() + ".corrupt"); err != nil || string(backup) != c.content {
+			t.Fatal(string(backup), err)
+		}
+	}
+	if err := os.Remove(first.routesFile()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(first.routesFile(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if routes, err := first.UpdateRoute(RouteResearch, Route{Model: "a/one"}); err == nil {
+		t.Fatal(routes)
+	}
+	if info, err := os.Stat(first.routesFile()); err != nil || !info.IsDir() {
+		t.Fatal(info, err)
+	}
+}
+
+func TestUpdateRouteMergesConcurrentProjects(t *testing.T) {
+	root := t.TempDir()
+	var wg sync.WaitGroup
+	for _, role := range RouteRoles() {
+		store, err := openStore(root, string(role), string(role))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Go(func() {
+			if _, err := store.UpdateRoute(role, Route{Model: "a/one"}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	store, err := openStore(root, "reader", "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes, err := store.Routes(); err != nil || len(routes) != len(RouteRoles()) {
+		t.Fatal(routes, err)
 	}
 }

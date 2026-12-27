@@ -25,11 +25,14 @@ type Coordinator struct {
 	Aliases            map[string][]string
 	Hooks              BatchHooks
 	Source             HistorySource
+	Runtime            func() RuntimeState
 	NewID              func() string
 	cursorKey          []byte
 	WorktreesSupported bool
 	models             map[string][]string
 	efforts            map[string]map[string]EffortSpec
+	routes             map[RouteRole]Route
+	effortNotices      map[string]string
 	mu                 sync.Mutex
 	jobs               map[string]Job
 	busy               bool
@@ -54,7 +57,7 @@ func (c *Coordinator) Reset() error {
 	c.Principal = nil
 	c.Handoff = ""
 	c.Batch, c.queue = nil, nil
-	c.warnings, c.blocked = nil, false
+	c.warnings, c.blocked, c.effortNotices = nil, false, nil
 	c.accepting = false
 	return nil
 }
