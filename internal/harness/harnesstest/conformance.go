@@ -3,6 +3,8 @@ package harnesstest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +33,9 @@ type Conformance struct {
 	RejectEffort                func(*testing.T) (harness.Agent, error)
 	Flood                       func(*testing.T, harness.Options) (harness.Agent, error)
 	Cancel                      func(*testing.T, harness.Options) (harness.Agent, func(*testing.T, string), error)
+
+	MCPServers, FailMCPServers func(*testing.T, harness.Options) (harness.Agent, error)
+	MCPExpected                []harness.MCPServer
 }
 
 func (c Conformance) Run(t *testing.T) {
@@ -206,6 +211,52 @@ func (c Conformance) Run(t *testing.T) {
 			t.Fatalf("secret redaction check failed: error=%v progressLeaked=%v sawProgRedacted=%v", err, leaked, sawProgRedacted)
 		}
 	})
+
+	if c.MCPServers != nil {
+		t.Run("MCP servers", c.runMCPServers)
+	}
+	if c.FailMCPServers != nil {
+		t.Run("secret redaction in MCP error", c.runMCPFailure)
+	}
+}
+
+var MCPLeaks = strings.Join([]string{
+	"spawn server --token private-tok failed",
+	"Cookie: session=private-tok",
+	"Authorization: Token private-tok",
+	`{"token":"prefix\"private-suffix"}`,
+	"https://user:pass@example.test/mcp?token=private-tok",
+	"https://example.test",
+}, "\n")
+
+func (c Conformance) runMCPServers(t *testing.T) {
+	agent, err := c.MCPServers(t, harness.Options{Secret: c.Secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	servers, err := agent.MCPServers(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Secret != "" && strings.Contains(fmt.Sprintf("%+v", servers), c.Secret) {
+		t.Fatal("MCP servers leaked the secret")
+	}
+	if !slices.Equal(servers, c.MCPExpected) {
+		t.Fatalf("MCP servers = %+v, want %+v", servers, c.MCPExpected)
+	}
+}
+
+func (c Conformance) runMCPFailure(t *testing.T) {
+	agent, err := c.FailMCPServers(t, harness.Options{Secret: c.Secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	_, err = agent.MCPServers(t.Context())
+	if err == nil || err.Error() == "" || strings.Contains(err.Error(), c.Secret) {
+		t.Fatalf("MCP error redaction check failed: %v", err)
+	}
 }
 
 func (c Conformance) runEffort(t *testing.T) {

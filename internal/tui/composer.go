@@ -47,6 +47,11 @@ func (m *model) cycleMode() tea.Cmd {
 }
 
 func (m *model) escape(cmdMatches []CommandHint) {
+	if m.work.CancelFirst && m.cancellable() {
+		m.stopping = true
+		m.work.Cancel()
+		return
+	}
 	if len(cmdMatches) > 0 {
 		m.cmdDismissed = true
 		return

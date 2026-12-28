@@ -15,6 +15,7 @@ type Agent struct {
 	OnSetMode           func(context.Context, harness.Mode) error
 	OnSetEffort         func(context.Context, string) error
 	OnSkills            func() []harness.Skill
+	OnMCPServers        func(context.Context) ([]harness.MCPServer, error)
 }
 
 func (a *Agent) Turn(ctx context.Context, input string) (string, error) { return a.OnTurn(ctx, input) }
@@ -40,6 +41,13 @@ func (a *Agent) Skills() []harness.Skill {
 		return nil
 	}
 	return a.OnSkills()
+}
+
+func (a *Agent) MCPServers(ctx context.Context) ([]harness.MCPServer, error) {
+	if a.OnMCPServers == nil {
+		return nil, nil
+	}
+	return a.OnMCPServers(ctx)
 }
 
 func (a *Agent) Model() string { return a.ModelName }

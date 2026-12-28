@@ -39,6 +39,12 @@ Shift+Tab
 Wait+Screen /auto/
 Sleep 700ms
 
+Type "/mcp"
+Sleep 300ms
+Enter
+Wait+Screen /context-manager/
+Sleep 1200ms
+
 Type "Summarize the race condition in limiter/bucket.go"
 Sleep 300ms
 Enter

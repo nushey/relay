@@ -109,10 +109,11 @@ type JobView struct {
 }
 
 type Work struct {
-	Agent   string
-	Tool    string
-	Cancel  func()
-	Workers int
+	Agent       string
+	Tool        string
+	Cancel      func()
+	Workers     int
+	CancelFirst bool
 }
 
 type DiffHunk struct {

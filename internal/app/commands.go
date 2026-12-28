@@ -10,7 +10,7 @@ import (
 )
 
 const help = `/models · /model [CLI/model] · /effort · /default [CLI/model|-] · /route [role] · /new · /clear · /renew · /resume · /clean
-/mode [ask|auto|yolo] · /skill [filter] · /jobs · /base [branch|-] · /diff · /recover · /retry [[job-id] CLI/model] · /context · /usage · /help · /exit`
+/mode [ask|auto|yolo] · /skill [filter] · /jobs · /base [branch|-] · /diff · /recover · /retry [[job-id] CLI/model] · /context · /mcp · /usage · /help · /exit`
 
 var commandHints = []tui.CommandHint{
 	{Name: "/base", Description: "View, set, or reset the /diff base branch"},
@@ -23,6 +23,7 @@ var commandHints = []tui.CommandHint{
 	{Name: "/exit", Description: "Quit Relay"},
 	{Name: "/help", Description: "Show available commands"},
 	{Name: "/jobs", Description: "List delegated jobs"},
+	{Name: "/mcp", Description: "List MCP servers of the active CLI"},
 	{Name: "/mode", Description: "View or set permission mode (ask|auto|yolo)"},
 	{Name: "/model", Description: "Show or switch orchestrator model"},
 	{Name: "/models", Description: "List available models"},
@@ -60,6 +61,8 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 		return a.modelCommand(ctx, args)
 	case "/effort":
 		return true, a.effortCommand(ctx, args)
+	case "/mcp":
+		return true, a.mcpCommand(ctx, args)
 	case "/mode":
 		return true, a.modeCommand(ctx, args)
 	case "/default":
