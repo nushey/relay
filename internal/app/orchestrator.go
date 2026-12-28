@@ -14,6 +14,9 @@ func (a *app) openOrchestrator(ctx context.Context, name, model, resume, effort 
 		return errors.New("session not initialized")
 	}
 	if len(a.coord.Models()[name]) == 0 || model != "" && !a.coord.Available(name, model) {
+		if u, ok := a.unavailable[name]; ok {
+			return fmt.Errorf("target unavailable: %s/%s · %s", name, model, unavailableReason(u))
+		}
 		return fmt.Errorf("target unavailable: %s/%s", name, model)
 	}
 	opts := a.options
