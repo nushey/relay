@@ -89,6 +89,12 @@ func (c *Coordinator) Snapshot() Snapshot {
 	return Snapshot{firstPause(c.PausedJobs), clonePauses(c.PausedJobs), clonePause(c.Principal), c.Handoff, slices.Clone(c.Batch), maps.Clone(c.jobs)}
 }
 
+func (c *Coordinator) SetHandoff(handoff string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Handoff = handoff
+}
+
 func (c *Coordinator) Amend(job Job) {
 	c.amend(job.ID, func(current *Job) { *current = job })
 }

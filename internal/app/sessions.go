@@ -112,7 +112,7 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 	}
 	a.conversation.close()
 	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model, Effort: h.Effort, Carried: carried, Renewal: renewal})
-	a.coord.Handoff = handoff
+	a.coord.SetHandoff(handoff)
 	a.updateStatus()
 	a.resetSessionState()
 	a.ui.Clear()
