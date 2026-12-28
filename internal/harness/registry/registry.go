@@ -2,7 +2,9 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os/exec"
 	"slices"
 	"sync"
 	"time"
@@ -13,15 +15,31 @@ import (
 	"github.com/nushey/relay/internal/harness/codex"
 )
 
+type Reason string
+
+const (
+	ReasonNotInstalled Reason = "not_installed"
+	ReasonAuth         Reason = "auth"
+	ReasonError        Reason = "error"
+)
+
+type Unavailable struct {
+	Reason  Reason
+	Message string
+	Login   string
+}
+
 type Discovery struct {
 	Models      map[string][]string
 	Aliases     map[string][]string
 	Specs       map[string][]harness.ModelSpec
 	Skills      map[string][]harness.Skill
-	Unavailable map[string]string
+	Unavailable map[string]Unavailable
 }
 
 var providers = []harness.Provider{codex.Provider{}, claude.Provider{}, agy.Provider{}}
+
+var logins = map[string]string{"codex": "codex login", "claude": "claude auth login", "agy": "agy login"}
 
 func DefaultOrder() []string {
 	order := make([]string, len(providers))
@@ -50,7 +68,7 @@ func discoverAll(ctx context.Context, list []harness.Provider) Discovery {
 		Aliases:     map[string][]string{},
 		Specs:       map[string][]harness.ModelSpec{},
 		Skills:      map[string][]harness.Skill{},
-		Unavailable: map[string]string{},
+		Unavailable: map[string]Unavailable{},
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -64,9 +82,9 @@ func discoverAll(ctx context.Context, list []harness.Provider) Discovery {
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				d.Unavailable[name] = err.Error()
+				d.Unavailable[name] = Unavailable{Reason: classify(err), Message: err.Error(), Login: logins[name]}
 			} else if len(ids) == 0 {
-				d.Unavailable[name] = "no models available"
+				d.Unavailable[name] = Unavailable{Reason: ReasonError, Message: "no models available", Login: logins[name]}
 			} else {
 				d.Models[name], d.Aliases[name], d.Specs[name] = ids, aliases, specs
 				if len(models.Skills) > 0 {
@@ -77,6 +95,16 @@ func discoverAll(ctx context.Context, list []harness.Provider) Discovery {
 	}
 	probes.Wait()
 	return d
+}
+
+func classify(err error) Reason {
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		return ReasonNotInstalled
+	case errors.Is(err, harness.ErrAuth):
+		return ReasonAuth
+	}
+	return ReasonError
 }
 
 func catalog(models harness.Models) (ids, aliases []string, specs []harness.ModelSpec) {

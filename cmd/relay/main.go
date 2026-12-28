@@ -5,13 +5,21 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime/debug"
 
 	"github.com/nushey/relay/internal/app"
 	"github.com/nushey/relay/internal/bridge"
 	"github.com/nushey/relay/internal/tui"
 )
 
+var version string
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "version" {
+		build, _ := debug.ReadBuildInfo()
+		fmt.Println("relay", resolveVersion(version, build))
+		return
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	run := func(ctx context.Context, ask func(tui.Prompt) string, ui tui.UI) error {
@@ -29,4 +37,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func resolveVersion(injected string, build *debug.BuildInfo) string {
+	if injected != "" {
+		return injected
+	}
+	if build != nil && build.Main.Version != "" && build.Main.Version != "(devel)" {
+		return build.Main.Version
+	}
+	return "dev"
 }

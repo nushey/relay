@@ -2,13 +2,20 @@ package registry
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nushey/relay/internal/harness"
+	"github.com/nushey/relay/internal/harness/claude"
 )
 
 type fakeProvider struct {
@@ -65,6 +72,62 @@ func TestPartialDiscoveryRunsConcurrently(t *testing.T) {
 	order[0] = "mutated"
 	if DefaultOrder()[0] != "codex" {
 		t.Fatalf("DefaultOrder returned shared slice: %v", DefaultOrder())
+	}
+}
+
+func TestDiscoveryClassifiesUnavailableProviders(t *testing.T) {
+	provider := func(name string, err error) harness.Provider {
+		return fakeProvider{name: name, discover: func(context.Context) (harness.Models, error) { return harness.Models{}, err }}
+	}
+	d := discoverAll(t.Context(), []harness.Provider{
+		provider("codex", harness.NewError("codex", harness.KindAuth, "signed out", nil)),
+		provider("claude", fmt.Errorf("start Claude Code: %w", &exec.Error{Name: "claude", Err: exec.ErrNotFound})),
+		provider("agy", errors.New("boom")),
+		provider("empty", nil),
+	})
+	want := map[string]Unavailable{
+		"codex":  {Reason: ReasonAuth, Message: "signed out", Login: "codex login"},
+		"claude": {Reason: ReasonNotInstalled, Message: `start Claude Code: exec: "claude": ` + exec.ErrNotFound.Error(), Login: "claude auth login"},
+		"agy":    {Reason: ReasonError, Message: "boom", Login: "agy login"},
+		"empty":  {Reason: ReasonError, Message: "no models available"},
+	}
+	if len(d.Models) != 0 || !reflect.DeepEqual(d.Unavailable, want) {
+		t.Fatalf("discovery = %+v, want unavailable %+v", d, want)
+	}
+}
+
+func TestDiscoverAllReportsMissingBinaries(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	d := DiscoverAll(t.Context())
+	for _, name := range DefaultOrder() {
+		if got := d.Unavailable[name]; got.Reason != ReasonNotInstalled || got.Login == "" {
+			t.Errorf("%s = %+v, want not installed with a login command", name, got)
+		}
+	}
+}
+
+func TestClaudeProbeFailuresAreNotAuthRequirements(t *testing.T) {
+	dir := t.TempDir()
+	name := "claude"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for _, key := range []string{
+		"ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+	} {
+		t.Setenv(key, "")
+	}
+	for key, want := range map[string]string{"": "authentication check failed", "secret": "unset ANTHROPIC_API_KEY"} {
+		t.Setenv("ANTHROPIC_API_KEY", key)
+		got := discoverAll(t.Context(), []harness.Provider{claude.Provider{}}).Unavailable["claude"]
+		if got.Reason != ReasonError || !strings.Contains(got.Message, want) {
+			t.Errorf("API key %q: %+v, want %s containing %q", key, got, ReasonError, want)
+		}
 	}
 }
 

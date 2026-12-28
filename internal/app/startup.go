@@ -21,7 +21,7 @@ import (
 
 func Run(ctx context.Context, args []string, ask func(tui.Prompt) string, ui tui.UI) error {
 	if len(args) > 1 {
-		return errors.New("usage: relay [resume | CLI/model]")
+		return errors.New("usage: relay [resume | version | CLI/model]")
 	}
 	resuming := len(args) == 1 && args[0] == "resume"
 	if !resuming {
@@ -176,16 +176,17 @@ func (a *app) discover(ctx context.Context) (bool, error) {
 	}
 	discovery := discover(ctx)
 	a.skills = discovery.Skills
-	for _, name := range slices.Sorted(maps.Keys(discovery.Unavailable)) {
-		a.fail(name + " unavailable · " + discovery.Unavailable[name])
-	}
+	a.unavailable = discovery.Unavailable
 	if len(discovery.Models) == 0 {
 		a.setLoading("")
 		if a.conversation.id() != "" {
+			for _, name := range slices.Sorted(maps.Keys(a.unavailable)) {
+				a.fail(name + " unavailable · " + unavailableReason(a.unavailable[name]))
+			}
 			a.prompter.ask(tui.Prompt{Kind: tui.Question, Text: "No CLI available. Press Enter to close history."})
 			return false, nil
 		}
-		return false, errors.New("no authenticated CLI with available models")
+		return false, setupError(a.unavailable)
 	}
 	a.coord = session.New(discovery.Models)
 	a.coord.SetModelSpecs(modelSpecs(discovery.Specs))
@@ -198,6 +199,32 @@ func (a *app) discover(ctx context.Context) (bool, error) {
 	a.prepareWorktrees(ctx)
 	a.publishModels()
 	return true, nil
+}
+
+func setupError(unavailable map[string]registry.Unavailable) error {
+	groups := map[registry.Reason][]string{}
+	for _, name := range slices.Sorted(maps.Keys(unavailable)) {
+		u := unavailable[name]
+		line := "\n  " + name
+		if u.Reason != registry.ReasonNotInstalled {
+			line += " · " + unavailableReason(u)
+		}
+		groups[u.Reason] = append(groups[u.Reason], line)
+	}
+	text := "no CLI with available models"
+	for _, group := range []struct {
+		reason registry.Reason
+		title  string
+	}{
+		{registry.ReasonAuth, "Authentication required:"},
+		{registry.ReasonError, "Installed but failed to report models:"},
+		{registry.ReasonNotInstalled, "Not installed (install at least one of " + strings.Join(registry.DefaultOrder(), ", ") + " and sign in):"},
+	} {
+		if lines := groups[group.reason]; len(lines) > 0 {
+			text += "\n\n" + group.title + strings.Join(lines, "")
+		}
+	}
+	return errors.New(text)
 }
 
 type historySource struct {
@@ -280,7 +307,12 @@ func (a *app) resolveStartupTarget(requestedTarget string) {
 		if defaultName, defaultModel, err := a.coord.Target(a.defaultTarget); err == nil {
 			name, model, effort = defaultName, defaultModel, savedEffort
 		} else {
-			a.fail("Warning: default model " + a.defaultTarget + " unavailable; falling back.")
+			reason := ""
+			cli, _, _ := strings.Cut(a.defaultTarget, "/")
+			if u, ok := a.unavailable[cli]; ok {
+				reason = " (" + unavailableReason(u) + ")"
+			}
+			a.fail("Warning: default model " + a.defaultTarget + " unavailable" + reason + "; falling back.")
 		}
 	}
 	if name == "" {

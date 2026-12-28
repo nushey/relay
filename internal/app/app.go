@@ -22,6 +22,7 @@ type app struct {
 	store         *session.Store
 	coord         *session.Coordinator
 	skills        map[string][]harness.Skill
+	unavailable   map[string]registry.Unavailable
 	statusMu      sync.Mutex
 	publishMu     sync.Mutex
 	options       harness.Options

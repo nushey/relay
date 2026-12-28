@@ -24,26 +24,19 @@ Relay is a terminal chat for **Codex**, **Claude Code**, and **Antigravity**. Sw
 - **Parallel delegation:** Ask the active model to delegate one or more tasks. Read-only tasks run in your project directory. Parallel editing tasks each run in a temporary Git worktree (starting from your current files, including uncommitted changes) and merge back as unstaged changes. Conflicts stay preserved for inspection (`F3`) and cleanup (`/clean`).
 - **Delegation routing:** Use `/route` to pick a model and effort for `implementation`, `code-review`, `acceptance-review`, and `research` delegations, saved across all projects. A model named in your prompt overrides the route. Delegations to an unavailable target, or to a provider known to have 0% general quota left, are blocked with the reset time (when known) and available alternatives. The active model sees effort levels, cached quota, its own model, and your configured routes through `list_models`.
 - **Built-in `/diff` viewer:** Review committed, staged, unstaged, and untracked changes side by side with syntax highlighting.
-- **Local storage:** Conversations, settings, patches, and temporary worktrees live in `%APPDATA%\relay` (Windows) or `$XDG_CONFIG_HOME/relay` / `~/.config/relay` (Linux).
+- **Local storage:** Conversations, settings, patches, and temporary worktrees live in `%APPDATA%\relay` (Windows), `~/Library/Application Support/relay` (macOS), or `$XDG_CONFIG_HOME/relay` / `~/.config/relay` (Linux).
 
 ## Install & start
 
 Install at least one CLI on your `PATH` and sign in (`codex login`, `claude auth login`, or `agy login`). Git is optional (enables `/diff`); parallel editing requires Git 2.38+.
 
-**With Go (1.26+):**
+With Node.js 18+ on Windows, macOS, or Linux:
 
 ```sh
-go install github.com/nushey/relay/cmd/relay@latest
+npm install -g @nushey/relay
 ```
 
-Ensure Go’s `bin` directory (`go env GOBIN` or `$(go env GOPATH)/bin`) is on your `PATH`.
-
-**Prebuilt binary** from the [latest release](https://github.com/nushey/relay/releases/latest):
-
-| Platform | File | Setup |
-| --- | --- | --- |
-| Windows x64 | `relay-windows-amd64.exe` | Rename to `relay.exe`, move to e.g. `%LOCALAPPDATA%\Programs\relay`, and add to `Path`. |
-| Linux x64 | `relay-linux-amd64` | Run `install -Dm755 relay-linux-amd64 ~/.local/bin/relay` (ensure `~/.local/bin` is on `PATH`). |
+See [INSTALLATION.md](INSTALLATION.md) for `go install`, manual binaries, and checksum verification.
 
 **Start** inside your project directory:
 

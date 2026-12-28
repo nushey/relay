@@ -121,11 +121,12 @@ func TestStartupDefaultResolution(t *testing.T) {
 
 func TestRunReleasesLockAfterStartupErrors(t *testing.T) {
 	store := tempStore(t, false)
-	for want, args := range map[string][]string{
-		"usage: relay [resume | CLI/model]": {"resume", "extra"},
-		"no saved sessions in this project": {"resume"},
+	for args, want := range map[string]string{
+		"resume extra":  "usage: relay [resume | version | CLI/model]",
+		"version extra": "usage: relay [resume | version | CLI/model]",
+		"resume":        "no saved sessions in this project",
 	} {
-		err := Run(t.Context(), args, func(tui.Prompt) string { return "" }, tui.UI{})
+		err := Run(t.Context(), strings.Fields(args), func(tui.Prompt) string { return "" }, tui.UI{})
 		if err == nil || err.Error() != want {
 			t.Fatalf("Run(%q) = %v, want %q", args, err, want)
 		}
@@ -197,6 +198,9 @@ func TestOpenSessionInteractiveQuietOnlyForFreshSession(t *testing.T) {
 func TestStartLoadingAndOutputModes(t *testing.T) {
 	t.Run("interactive fresh start defers warnings until open finishes", func(t *testing.T) {
 		store := tempStore(t, false)
+		if err := store.SaveDefault("agy/flash", ""); err != nil {
+			t.Fatal(err)
+		}
 		var out strings.Builder
 		var status tui.Status
 		var loadingAtDiscover, loadingAtOpen, loadingAtChat string
@@ -217,7 +221,7 @@ func TestStartLoadingAndOutputModes(t *testing.T) {
 			loadingAtDiscover = status.Loading
 			return registry.Discovery{
 				Models:      map[string][]string{"codex": {"m"}},
-				Unavailable: map[string]string{"agy": "not installed"},
+				Unavailable: map[string]registry.Unavailable{"agy": missingCLI},
 			}
 		}
 		a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
@@ -234,7 +238,7 @@ func TestStartLoadingAndOutputModes(t *testing.T) {
 		if outputAtOpen != "" {
 			t.Fatalf("warnings emitted before open finished: %q", outputAtOpen)
 		}
-		if !strings.Contains(out.String(), "agy unavailable · not installed") {
+		if !strings.Contains(out.String(), "Warning: default model agy/flash unavailable (not installed); falling back.") {
 			t.Fatalf("deferred warning missing after setup: %q", out.String())
 		}
 		for _, unwanted := range []string{"Discovering sessions and models", "Orchestrator ·", "/models · /model"} {
@@ -329,6 +333,142 @@ func TestStartLoadingAndOutputModes(t *testing.T) {
 		for _, want := range []string{"Discovering sessions and models…", "Orchestrator · codex", help} {
 			if !strings.Contains(out.String(), want) {
 				t.Fatalf("plain startup missing %q in %q", want, out.String())
+			}
+		}
+	})
+}
+
+var (
+	missingCLI   = registry.Unavailable{Reason: registry.ReasonNotInstalled, Message: "start: executable file not found"}
+	signedOutCLI = registry.Unavailable{Reason: registry.ReasonAuth, Message: "sign-in required", Login: "claude auth login"}
+	brokenCLI    = registry.Unavailable{Reason: registry.ReasonError, Message: "probe failed\nstderr: boom"}
+)
+
+func TestStartupReportsUnavailableCLIsOnlyWhenTargeted(t *testing.T) {
+	for _, test := range []struct{ name, defaultTarget, arg, want string }{
+		{name: "untargeted"},
+		{name: "explicit signed out", arg: "claude/sonnet", want: "target unavailable: claude/sonnet · sign-in required · run claude auth login · Use /model to start another thread."},
+		{name: "explicit missing", arg: "agy/flash", want: "target unavailable: agy/flash · not installed · Use /model to start another thread."},
+		{name: "default signed out", defaultTarget: "claude/sonnet", want: "Warning: default model claude/sonnet unavailable (sign-in required · run claude auth login); falling back."},
+		{name: "default model removed", defaultTarget: "codex/old", want: "Warning: default model codex/old unavailable; falling back."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := tempStore(t, false)
+			if err := store.SaveDefault(test.defaultTarget, ""); err != nil {
+				t.Fatal(err)
+			}
+			var entries []tui.Entry
+			a := newApp(store, func(tui.Prompt) string { return "/exit" }, tui.UI{
+				Emit:   func(e tui.Entry) { entries = append(entries, e) },
+				Status: func(tui.Status) {},
+			})
+			a.discoverAll = func(context.Context) registry.Discovery {
+				return registry.Discovery{
+					Models:      map[string][]string{"codex": {"m"}},
+					Unavailable: map[string]registry.Unavailable{"agy": missingCLI, "claude": signedOutCLI},
+				}
+			}
+			a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+				return &harnesstest.Agent{NativeID: "t1", ModelName: model}, nil
+			}
+			var args []string
+			if test.arg != "" {
+				args = []string{test.arg}
+			}
+			if err := a.start(t.Context(), args); err != nil {
+				t.Fatal(err)
+			}
+			if test.want == "" {
+				if len(entries) != 0 {
+					t.Fatalf("startup emitted %+v, want an empty transcript", entries)
+				}
+				return
+			}
+			if len(entries) != 1 || entries[0].Role != tui.RoleError || entries[0].Text != test.want {
+				t.Fatalf("startup emitted %+v, want only %q", entries, test.want)
+			}
+		})
+	}
+}
+
+func TestStartupWithoutAvailableCLIs(t *testing.T) {
+	start := func(t *testing.T, store *session.Store, unavailable map[string]registry.Unavailable, args []string, ask func(tui.Prompt) string) (string, error) {
+		t.Helper()
+		var out strings.Builder
+		a := newApp(store, ask, interactiveUI(&out))
+		a.discoverAll = func(context.Context) registry.Discovery {
+			return registry.Discovery{Unavailable: unavailable}
+		}
+		err := a.start(t.Context(), args)
+		return out.String(), err
+	}
+
+	for name, test := range map[string]struct {
+		unavailable map[string]registry.Unavailable
+		want        string
+	}{
+		"none installed": {
+			map[string]registry.Unavailable{"agy": missingCLI, "claude": missingCLI, "codex": missingCLI},
+			`no CLI with available models
+
+Not installed (install at least one of codex, claude, agy and sign in):
+  agy
+  claude
+  codex`,
+		},
+		"mixed": {
+			map[string]registry.Unavailable{"agy": missingCLI, "claude": signedOutCLI, "codex": brokenCLI},
+			`no CLI with available models
+
+Authentication required:
+  claude · sign-in required · run claude auth login
+
+Installed but failed to report models:
+  codex · probe failed stderr: boom
+
+Not installed (install at least one of codex, claude, agy and sign in):
+  agy`,
+		},
+		"signed in without a subscription": {
+			map[string]registry.Unavailable{"claude": {Reason: registry.ReasonAuth, Message: "Claude Code is authenticated without a Claude subscription", Login: "claude auth login"}},
+			`no CLI with available models
+
+Authentication required:
+  claude · Claude Code is authenticated without a Claude subscription · run claude auth login`,
+		},
+		"conflicting environment": {
+			map[string]registry.Unavailable{"claude": {Reason: registry.ReasonError, Message: "unset ANTHROPIC_API_KEY", Login: "claude auth login"}},
+			`no CLI with available models
+
+Installed but failed to report models:
+  claude · unset ANTHROPIC_API_KEY`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := start(t, tempStore(t, false), test.unavailable, nil, nil)
+			if err == nil || err.Error() != test.want || out != "" {
+				t.Fatalf("err = %v, output = %q, want %q", err, out, test.want)
+			}
+		})
+	}
+
+	t.Run("resumed session keeps its history open", func(t *testing.T) {
+		store := tempStore(t, false)
+		saved := session.History{Harness: "claude", Model: "sonnet", NativeID: "native-1", Entries: []session.Entry{{Role: session.RoleUser, Text: "earlier message"}}}
+		if err := store.Save(&saved); err != nil {
+			t.Fatal(err)
+		}
+		var prompts []string
+		out, err := start(t, store, map[string]registry.Unavailable{"claude": signedOutCLI}, []string{"resume"}, func(p tui.Prompt) string {
+			prompts = append(prompts, p.Text)
+			return saved.ID
+		})
+		if err != nil || !slices.Equal(prompts, []string{"Resume session", "No CLI available. Press Enter to close history."}) {
+			t.Fatalf("err = %v, prompts = %q", err, prompts)
+		}
+		for _, want := range []string{"earlier message", "claude unavailable · sign-in required · run claude auth login"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("output missing %q: %q", want, out)
 			}
 		}
 	})
