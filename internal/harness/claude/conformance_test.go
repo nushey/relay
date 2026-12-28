@@ -72,5 +72,16 @@ func TestAgentConformance(t *testing.T) {
 				testkit.ExpectChildKilled(t, conn, 5*time.Second)
 			}, err
 		},
+		MCPServers: func(t *testing.T, options harness.Options) (harness.Agent, error) {
+			return open(t.Context(), fakeClaude(t, "mcp-settled"), options, "", "")
+		},
+		MCPExpected: []harness.MCPServer{
+			{Name: "docs", Status: "connected", Transport: "stdio", Tools: 2, ToolsKnown: true},
+			{Name: "empty", Status: "connected", ToolsKnown: true},
+			{Name: "web", Status: "failed", Transport: "http", Error: "connection error"},
+		},
+		FailMCPServers: func(t *testing.T, options harness.Options) (harness.Agent, error) {
+			return open(t.Context(), fakeClaude(t, "mcp-error"), options, "", "")
+		},
 	}.Run(t)
 }

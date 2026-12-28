@@ -77,6 +77,7 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 | `/diff` | Review branch changes file by file (plain patch when piped). |
 | `/context` | Show conversation context usage. |
 | `/usage` | Check provider usage limits and reset times. |
+| `/mcp` | List MCP servers of the active CLI. |
 | `/recover` | Open the recovery menu after a quota pause. |
 | `/retry [[job-id] CLI/model]` | Retry a paused turn or delegated task. |
 | `/clean` | Remove preserved and orphaned worktrees. |

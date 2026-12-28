@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,42 @@ func fakeCLI(scenario string) func(context.Context, string, ...string) *exec.Cmd
 		cmd.Env = append(os.Environ(), "RELAY_TEST_AGY="+scenario)
 		return cmd
 	}
+}
+
+func mcpCLI(scenario string) func(context.Context, string, ...string) *exec.Cmd {
+	return func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if name == "agy" && slices.Equal(args, []string{"mcp", "list"}) {
+			return fakeCLI(scenario)(ctx, name)
+		}
+		return fakeCLI("no-commands")(ctx, name, args...)
+	}
+}
+
+func mcpReply(mode string) {
+	switch mode {
+	case "mcp-ok":
+		fmt.Print("NAME             TYPE   STATUS    COMMAND/URL\n" +
+			"web              http   disabled  https://user:sensitive@example.com/mcp?token=sensitive\n" +
+			"context-manager  stdio  enabled   context-manager --key sensitive\n")
+	case "mcp-empty":
+		fmt.Println("No MCP servers configured.")
+	case "mcp-silent":
+	case "mcp-header":
+		fmt.Println("NAME  STATUS  TYPE  COMMAND/URL\nweb  enabled  http  sensitive")
+	case "mcp-row":
+		fmt.Println("NAME  TYPE  STATUS  COMMAND/URL\nsensitive  enabled")
+	case "mcp-status":
+		fmt.Println("NAME  TYPE  STATUS  COMMAND/URL\nweb  http  unexpected  https://example.invalid/mcp")
+	case "mcp-leaky-fail":
+		fmt.Fprintln(os.Stderr, harnesstest.MCPLeaks+" sensitive")
+		os.Exit(3)
+	case "mcp-fail":
+		fmt.Fprintln(os.Stderr, "bad key sensitive")
+		os.Exit(3)
+	case "mcp-hang":
+		time.Sleep(time.Minute)
+	}
+	os.Exit(0)
 }
 
 func sent(t *testing.T, a *agent, request string) string {
@@ -67,6 +104,9 @@ func TestAgyProcess(t *testing.T) {
 	}
 	if mode == "record" {
 		recordReply(os.Args[3])
+	}
+	if strings.HasPrefix(mode, "mcp-") {
+		mcpReply(mode)
 	}
 	if strings.HasPrefix(mode, "usage-") {
 		switch mode {

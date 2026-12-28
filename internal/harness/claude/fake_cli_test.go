@@ -92,6 +92,13 @@ func TestClaudeProcess(t *testing.T) {
 			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["broken test-secret"]}`)
 			os.Exit(0)
 		}
+		if scenario == "mcp-leaky-init" {
+			fmt.Printf(`{"type":"control_response","response":{"subtype":"error","request_id":"relay-init","error":%q}}`+"\n", harnesstest.MCPLeaks+" test-secret")
+			os.Exit(0)
+		}
+		if strings.HasPrefix(scenario, "mcp-") {
+			mcpProcess(decoder, scenario, args)
+		}
 		if scenario == "usage" || scenario == "usage-unavailable" || scenario == "usage-error" {
 			fmt.Println(`{"type":"system","subtype":"hook_started","hook_name":"pre"}`)
 			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[]}}}`)
@@ -306,6 +313,69 @@ func TestClaudeProcess(t *testing.T) {
 		os.Exit(19)
 	}
 	os.Exit(0)
+}
+
+func mcpProcess(decoder *json.Decoder, scenario string, args []string) {
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--no-session-persistence") || strings.Contains(joined, "--mcp-config") {
+		os.Exit(50)
+	}
+	fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"relay-init","response":{"models":[]}}}`)
+	reply := func(body string) {
+		fmt.Printf(`{"type":"control_response","response":{"request_id":"relay-mcp",%s}}`+"\n", body)
+	}
+	for poll := 1; ; poll++ {
+		var request frame
+		if decoder.Decode(&request) != nil {
+			os.Exit(0)
+		}
+		if request.Type != "control_request" || request.RequestID != "relay-mcp" || !strings.Contains(string(request.Request), `"mcp_status"`) {
+			os.Exit(51)
+		}
+		servers := func(connectorsPending bool, list string) {
+			reply(fmt.Sprintf(`"subtype":"success","response":{"mcpServers":[%s],"connectorsPending":%t}`, list, connectorsPending))
+		}
+		switch scenario {
+		case "mcp-settled":
+			if poll > 1 {
+				os.Exit(52)
+			}
+			servers(false, `{"name":"web","status":"failed","transport":"http","error":"denied test-secret","config":{"url":"https://hidden.invalid","headers":{"Authorization":"hidden-header"}}},`+
+				`{"name":"empty","status":"connected","tools":[]},`+
+				`{"name":"docs","status":"connected","transport":"stdio","tools":[{"name":"a"},{"name":"b"}],"config":{"command":"hidden-command","args":["hidden-arg"],"env":{"KEY":"hidden-env"}}}`)
+		case "mcp-server-pending", "mcp-connectors-pending":
+			status, connectorsPending := "connected", false
+			if poll < 3 {
+				if scenario == "mcp-server-pending" {
+					status = "pending"
+				} else {
+					connectorsPending = true
+				}
+			}
+			servers(connectorsPending, fmt.Sprintf(`{"name":"docs","status":%q,"tools":[%s{}]}`, status, strings.Repeat("{},", poll-1)))
+		case "mcp-stuck":
+			servers(false, fmt.Sprintf(`{"name":"docs","status":"pending","tools":[%s{}]}`, strings.Repeat("{},", poll-1)))
+		case "mcp-waiting":
+			servers(false, `{"name":"docs","status":"pending"}`)
+			testkit.HangWithChild()
+		case "mcp-silent":
+			testkit.HangWithChild()
+		case "mcp-leaky":
+			servers(false, fmt.Sprintf(`{"name":"web","status":"failed","error":%q}`, harnesstest.MCPLeaks+" test-secret"))
+		case "mcp-leaky-error":
+			reply(fmt.Sprintf(`"subtype":"error","error":%q`, harnesstest.MCPLeaks+" test-secret"))
+		case "mcp-leaky-exit":
+			fmt.Fprintln(os.Stderr, harnesstest.MCPLeaks+" test-secret")
+			os.Exit(53)
+		case "mcp-error":
+			reply(`"subtype":"error","error":"unsupported test-secret"`)
+		case "mcp-malformed":
+			reply(`"subtype":"success","response":{"mcpServers":"none"}`)
+		case "mcp-exit":
+			fmt.Fprintln(os.Stderr, "crashed test-secret")
+			os.Exit(53)
+		}
+	}
 }
 
 const unknownEffortWarning = "Warning: Unknown --effort value 'bogus' — ignoring it and using the default effort."

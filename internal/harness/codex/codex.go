@@ -44,6 +44,7 @@ type agent struct {
 	options  harness.Options
 	threadID string
 	model    string
+	server   string
 	nextID   int
 	early    []rpcMessage
 	progress harness.Tracker
@@ -120,7 +121,8 @@ func (c *agent) openThread(ctx context.Context, model, resume string) error {
 	}
 	config := map[string]any{}
 	if c.options.Executable != "" {
-		config["mcp_servers."+harness.MCPServerName()] = map[string]any{
+		c.server = harness.MCPServerName()
+		config["mcp_servers."+c.server] = map[string]any{
 			"command":  c.options.Executable,
 			"args":     []string{"mcp"},
 			"env":      harness.MCPEnv(c.options),

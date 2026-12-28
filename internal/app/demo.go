@@ -245,6 +245,8 @@ func (a *demoAgent) Skills() []harness.Skill {
 
 func (a *demoAgent) Model() string { return a.model }
 
+func (a *demoAgent) MCPServers(context.Context) ([]harness.MCPServer, error) { return nil, nil }
+
 func (a *demoAgent) Context() harness.ContextUsage { return a.context }
 
 func (a *demoAgent) ID() string { return a.id }

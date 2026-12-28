@@ -16,6 +16,11 @@ func TestAgentConformance(t *testing.T) {
 		}
 		return agent, nil
 	}
+	openMCP := func(scenario string) func(*testing.T, harness.Options) (harness.Agent, error) {
+		return func(t *testing.T, options harness.Options) (harness.Agent, error) {
+			return open(t.Context(), mcpCLI(scenario), options, "", "")
+		}
+	}
 	harnesstest.Conformance{
 		Name: "agy", Prompt: "hello", Secret: "sensitive",
 		Approve: true, RedactsApproval: true,
@@ -59,6 +64,12 @@ func TestAgentConformance(t *testing.T) {
 					t.Fatal("cancellation did not reach the CLI: process killed")
 				}
 			}, err
+		},
+		MCPServers:     openMCP("mcp-ok"),
+		FailMCPServers: openMCP("mcp-fail"),
+		MCPExpected: []harness.MCPServer{
+			{Name: "context-manager", Status: "enabled", Transport: "stdio"},
+			{Name: "web", Status: "disabled", Transport: "http"},
 		},
 	}.Run(t)
 }
