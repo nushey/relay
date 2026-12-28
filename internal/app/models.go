@@ -81,7 +81,7 @@ func (a *app) modelCommand(ctx context.Context, args string) (bool, error) {
 	if err = a.openOrchestrator(ctx, name, model, "", effort, true); err != nil {
 		return true, err
 	}
-	c.Handoff = handoff
+	c.SetHandoff(handoff)
 	a.systemMessage("Switched to " + name + "/" + model + ". Previous history remains available in Relay.")
 	a.checkQuota(name)
 	if c.Principal != nil {
