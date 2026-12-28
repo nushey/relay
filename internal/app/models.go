@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/session"
 )
 
@@ -26,9 +28,37 @@ func (a *app) publishModels() {
 func (a *app) modelsCommand() {
 	lines := a.modelList()
 	a.ui.SetModels(lines)
+	if len(a.unavailable) > 0 {
+		lines = append(lines, "", "Unavailable at startup:")
+		for _, name := range slices.Sorted(maps.Keys(a.unavailable)) {
+			lines = append(lines, name+" · "+unavailableReason(a.unavailable[name]))
+		}
+	}
 	if len(lines) > 0 {
 		a.system(strings.Join(lines, "\n"))
 	}
+}
+
+func unavailableReason(u registry.Unavailable) string {
+	if u.Reason == registry.ReasonNotInstalled {
+		return "not installed"
+	}
+	reason := strings.Join(strings.Fields(u.Message), " ")
+	if u.Reason == registry.ReasonAuth {
+		reason += " · run " + u.Login
+	}
+	return reason
+}
+
+func (a *app) resolveTarget(args string) (name, model string, err error) {
+	name, model, err = a.coord.Target(args)
+	if err != nil {
+		cli, _, _ := strings.Cut(args, "/")
+		if u, ok := a.unavailable[cli]; ok {
+			err = fmt.Errorf("%w · %s", err, unavailableReason(u))
+		}
+	}
+	return name, model, err
 }
 
 func (a *app) modelCommand(ctx context.Context, args string) (bool, error) {
@@ -37,7 +67,7 @@ func (a *app) modelCommand(ctx context.Context, args string) (bool, error) {
 		return true, nil
 	}
 	c := a.coord
-	name, model, err := c.Target(args)
+	name, model, err := a.resolveTarget(args)
 	if err != nil {
 		return true, err
 	}
@@ -80,7 +110,7 @@ func (a *app) defaultCommand(args string) error {
 		a.system("Default model cleared.")
 		return nil
 	}
-	name, model, err := a.coord.Target(args)
+	name, model, err := a.resolveTarget(args)
 	if err != nil {
 		return err
 	}

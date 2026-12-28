@@ -9,6 +9,7 @@ import (
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/harness/harnesstest"
+	"github.com/nushey/relay/internal/harness/registry"
 	"github.com/nushey/relay/internal/session"
 	"github.com/nushey/relay/internal/tui"
 )
@@ -77,6 +78,33 @@ func TestDefaultCommandSaveAndClearWithoutSwitching(t *testing.T) {
 		if handled, err := a.command(t.Context(), removed); !handled || err == nil || !strings.Contains(err.Error(), "unknown command") {
 			t.Fatalf("removed command %q = %v, %v", removed, handled, err)
 		}
+	}
+}
+
+func TestTargetCommandsExplainUnavailableCLI(t *testing.T) {
+	store := tempStore(t, false)
+	if err := store.SaveDefault("alt/x", ""); err != nil {
+		t.Fatal(err)
+	}
+	a := fakeApp(t, store, session.History{}, nil, nil)
+	a.setDefault("alt/x", "")
+	a.unavailable = map[string]registry.Unavailable{"claude": signedOutCLI}
+	active := a.conversation.agent
+	for _, command := range []string{"/default", "/model"} {
+		for target, want := range map[string]string{
+			"claude/sonnet": "target unavailable: claude/sonnet · sign-in required · run claude auth login",
+			"fake/missing":  "target unavailable: fake/missing",
+		} {
+			if handled, err := a.command(t.Context(), command+" "+target); !handled || err == nil || err.Error() != want {
+				t.Errorf("%s %s = %v, %v, want %q", command, target, handled, err, want)
+			}
+		}
+	}
+	if saved, _, err := store.Default(); err != nil || saved != "alt/x" || a.defaultTarget != "alt/x" {
+		t.Fatalf("saved default = %q, in memory = %q, err = %v", saved, a.defaultTarget, err)
+	}
+	if a.conversation.agent != active {
+		t.Fatal("rejected target replaced the active orchestrator")
 	}
 }
 
@@ -198,6 +226,21 @@ func TestModelsAndNoArgModelCommands(t *testing.T) {
 	wantModels := []string{"alt/x", "fake/m", "fake/n"}
 	if !reflect.DeepEqual(published, wantModels) || strings.TrimSpace(output.String()) != strings.Join(wantModels, "\n") {
 		t.Fatalf("published = %v, output = %q", published, output.String())
+	}
+
+	output.Reset()
+	a.unavailable = map[string]registry.Unavailable{"agy": missingCLI, "claude": signedOutCLI, "codex": brokenCLI}
+	if handled, err := a.command(t.Context(), "/models"); !handled || err != nil {
+		t.Fatalf("/models with unavailable CLIs = %v, %v", handled, err)
+	}
+	wantOutput := strings.Join(wantModels, "\n") + `
+
+Unavailable at startup:
+agy · not installed
+claude · sign-in required · run claude auth login
+codex · probe failed stderr: boom`
+	if !reflect.DeepEqual(published, wantModels) || strings.TrimSpace(output.String()) != wantOutput {
+		t.Fatalf("published = %v, output = %q, want %q", published, output.String(), wantOutput)
 	}
 
 	output.Reset()

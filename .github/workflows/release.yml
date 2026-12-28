@@ -3,15 +3,19 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - 'v[0-9]*.[0-9]*.[0-9]*'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -19,20 +23,74 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Test and vet
+      - name: Test
+        run: go test -race ./...
+
+      - name: Vet
+        run: go vet ./...
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Resolve version
         run: |
-          go test -race ./...
-          go vet ./...
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="$GITHUB_REF_NAME"
+            [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+              echo "error: release tag '$version' must match vMAJOR.MINOR.PATCH[-prerelease]" >&2
+              exit 1
+            }
+          else
+            version="$(git describe --tags --always --dirty || echo dev)"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Build binaries
         run: |
           mkdir -p dist
-          GOOS=windows GOARCH=amd64 go build -trimpath -o dist/relay-windows-amd64.exe ./cmd/relay
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o dist/relay-linux-amd64 ./cmd/relay
-          (cd dist && sha256sum relay-windows-amd64.exe relay-linux-amd64 > checksums.txt)
+          ldflags="-X main.version=${VERSION}"
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o dist/relay-windows-amd64.exe ./cmd/relay
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o dist/relay-linux-amd64 ./cmd/relay
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o dist/relay-linux-arm64 ./cmd/relay
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o dist/relay-darwin-amd64 ./cmd/relay
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o dist/relay-darwin-arm64 ./cmd/relay
+          (cd dist && sha256sum relay-* > checksums.txt)
+
+      - name: Stage npm packages
+        if: startsWith(github.ref, 'refs/tags/')
+        run: scripts/npm-pack.sh "${VERSION#v}" dist "$RUNNER_TEMP/npm"
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "${GITHUB_REF_NAME}" dist/* --generate-notes
+
+      - uses: actions/setup-node@v4
+        if: startsWith(github.ref, 'refs/tags/') && env.HAS_NPM_TOKEN == 'true'
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Publish npm packages
+        if: startsWith(github.ref, 'refs/tags/') && env.HAS_NPM_TOKEN == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for dir in "$RUNNER_TEMP/npm/platforms"/*; do
+            npm publish "$dir" --access public
+          done
+          npm publish "$RUNNER_TEMP/npm/relay" --access public

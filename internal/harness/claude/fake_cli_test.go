@@ -38,9 +38,25 @@ func TestClaudeProcess(t *testing.T) {
 	scenario := os.Args[3]
 	args := os.Args[4:]
 	if reflect.DeepEqual(args, []string{"auth", "status"}) {
-		if scenario == "api-key" {
+		switch scenario {
+		case "api-key":
 			fmt.Println(`{"loggedIn":true,"authMethod":"api_key"}`)
-		} else {
+		case "auth-signed-out":
+			fmt.Println(`{"loggedIn":false}`)
+			os.Exit(1)
+		case "auth-failed":
+			fmt.Fprintln(os.Stderr, "probe diagnostic")
+			os.Exit(3)
+		case "auth-failed-signed-in":
+			fmt.Println(`{"loggedIn":true,"authMethod":"claude.ai"}`)
+			os.Exit(3)
+		case "auth-malformed":
+			fmt.Println("not json")
+		case "auth-empty":
+			fmt.Println("{}")
+		case "auth-null":
+			fmt.Println(`{"loggedIn":null}`)
+		default:
 			fmt.Println(`{"loggedIn":true,"authMethod":"claude.ai"}`)
 		}
 		os.Exit(0)
