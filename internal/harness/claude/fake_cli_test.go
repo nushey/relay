@@ -320,6 +320,7 @@ func TestClaudeProcess(t *testing.T) {
 	fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model"}}`)
 	if scenario == "deny" {
 		fmt.Println(`{"type":"assistant","message":{"model":"observed-provider-model","content":[{"type":"tool_use","id":"d1","name":"Bash","input":{"command":"echo test-secret"}}]}}`)
+		fmt.Println(`{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"d1","message":"Denied"}`)
 	}
 	fmt.Println(`{"type":"assistant","parent_tool_use_id":"child-use","message":{"model":"child-model"}}`)
 	fmt.Println(`{"type":"result","subtype":"success","result":"finished"}`)

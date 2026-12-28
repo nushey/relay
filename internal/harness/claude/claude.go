@@ -42,13 +42,24 @@ type frame struct {
 	Errors          []string                   `json:"errors"`
 	StartupFailure  string                     `json:"startup_failure_reason"`
 	ModelUsage      map[string]json.RawMessage `json:"modelUsage"`
-	Message         struct {
-		Model   string          `json:"model"`
-		Content json.RawMessage `json:"content"`
-	} `json:"message"`
-	RateLimit struct {
+	Message         frameMessage               `json:"message"`
+	RateLimit       struct {
 		Status string `json:"status"`
 	} `json:"rate_limit_info"`
+}
+
+type frameMessage struct {
+	Model   string          `json:"model"`
+	Content json.RawMessage `json:"content"`
+}
+
+func (m *frameMessage) UnmarshalJSON(data []byte) error {
+	if data[0] == '"' {
+		*m = frameMessage{}
+		return nil
+	}
+	type object frameMessage
+	return json.Unmarshal(data, (*object)(m))
 }
 
 type controlResponse struct {
