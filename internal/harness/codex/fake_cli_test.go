@@ -227,7 +227,7 @@ func TestCodexProcess(t *testing.T) {
 	if strings.HasPrefix(mode, "policy:") {
 		var policy map[string]any
 		_ = json.Unmarshal(thread.Params, &policy)
-		if cwd, _ := os.Getwd(); policy["cwd"] != nil && policy["cwd"] != cwd {
+		if cwd, _ := os.Getwd(); policy["cwd"] != nil && !testkit.SamePath(fmt.Sprint(policy["cwd"]), cwd) {
 			fmt.Fprintln(os.Stderr, "unexpected cwd", policy["cwd"], cwd)
 			os.Exit(2)
 		}
