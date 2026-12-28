@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 )
 
@@ -61,5 +62,26 @@ func TestRestorePausedJobsAndDirs(t *testing.T) {
 	s := &Store{project: "p"}
 	if s.WorktreesDir() != filepath.Join("p", "wt") || s.PatchesDir() != filepath.Join("p", "patches") {
 		t.Fatal(s.WorktreesDir(), s.PatchesDir())
+	}
+}
+
+func TestSetHandoffConcurrentWithSnapshot(t *testing.T) {
+	c := New(map[string][]string{"a": {"one"}})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 200 {
+			c.SetHandoff("handoff")
+			c.SetHandoff("")
+		}
+	})
+	wg.Go(func() {
+		for range 200 {
+			_ = c.Snapshot().Handoff
+		}
+	})
+	wg.Wait()
+	c.SetHandoff("final")
+	if got := c.Snapshot().Handoff; got != "final" {
+		t.Fatalf("Handoff = %q, want %q", got, "final")
 	}
 }

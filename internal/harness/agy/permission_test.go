@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -240,7 +243,15 @@ func TestAgyReadOnly(t *testing.T) {
 		if mode == harness.ModeAuto {
 			scenario = "mode:auto"
 		}
-		agy, err := open(t.Context(), command, harness.Options{Mode: mode, ReadOnly: true, WorkDir: t.TempDir()}, "chosen", "")
+		workDir := t.TempDir()
+		if mode == harness.ModeAsk && runtime.GOOS != "windows" {
+			link := filepath.Join(t.TempDir(), "linked-work")
+			if err := os.Symlink(workDir, link); err != nil {
+				t.Fatal(err)
+			}
+			workDir = link
+		}
+		agy, err := open(t.Context(), command, harness.Options{Mode: mode, ReadOnly: true, WorkDir: workDir}, "chosen", "")
 		if err != nil {
 			t.Fatal(mode, err)
 		}

@@ -196,7 +196,7 @@ func TestAgyProcess(t *testing.T) {
 	} else if len(params.Servers) != 0 {
 		t.Fatalf("worker got MCP config: %s", session.Params)
 	}
-	if cwd, _ := os.Getwd(); params.CWD != cwd {
+	if cwd, _ := os.Getwd(); !testkit.SamePath(params.CWD, cwd) {
 		t.Fatalf("session cwd = %q, process cwd = %q", params.CWD, cwd)
 	}
 	if (mode == "resume" || mode == "load") && params.SessionID != "native-session" {
