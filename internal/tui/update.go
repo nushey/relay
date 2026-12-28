@@ -171,7 +171,7 @@ func (m *model) setWork(msg workMsg) tea.Cmd {
 		m.started = time.Now()
 		m.now = m.started
 	}
-	m.work = Work{Agent: safeText(msg.Agent), Tool: safeText(msg.Tool), Cancel: msg.Cancel, Workers: msg.Workers}
+	m.work = Work{Agent: safeText(msg.Agent), Tool: safeText(msg.Tool), Cancel: msg.Cancel, Workers: msg.Workers, CancelFirst: msg.CancelFirst}
 	m.stopping = m.stopping && m.work.Cancel != nil
 	if m.work.Cancel != nil && !m.ticking {
 		m.ticking = true

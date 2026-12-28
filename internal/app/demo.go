@@ -245,6 +245,16 @@ func (a *demoAgent) Skills() []harness.Skill {
 
 func (a *demoAgent) Model() string { return a.model }
 
+func (a *demoAgent) MCPServers(ctx context.Context) ([]harness.MCPServer, error) {
+	if err := demoWait(ctx, 350*time.Millisecond); err != nil {
+		return nil, err
+	}
+	return []harness.MCPServer{
+		{Name: "context-manager", Status: "connected", Transport: "stdio", Tools: 7, ToolsKnown: true},
+		{Name: "context7", Status: "connected", Transport: "http", Tools: 2, ToolsKnown: true},
+	}, nil
+}
+
 func (a *demoAgent) Context() harness.ContextUsage { return a.context }
 
 func (a *demoAgent) ID() string { return a.id }

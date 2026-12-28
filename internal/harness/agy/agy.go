@@ -32,6 +32,7 @@ func (Provider) Usage(ctx context.Context) harness.ProviderUsage {
 type agent struct {
 	*process.Process[acpFrame]
 	options harness.Options
+	command func(context.Context, string, ...string) *exec.Cmd
 	grace   time.Duration
 
 	stateMu        sync.RWMutex
@@ -82,6 +83,7 @@ func open(ctx context.Context, command func(context.Context, string, ...string) 
 	a := &agent{
 		Process:       p,
 		options:       options,
+		command:       command,
 		grace:         process.DefaultGrace,
 		commandsReady: make(chan struct{}),
 		pending:       make(map[string]acpPending),

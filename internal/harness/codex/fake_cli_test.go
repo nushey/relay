@@ -216,7 +216,9 @@ func TestCodexProcess(t *testing.T) {
 	if mode == "resume" && (config.ThreadID != "thread-1" || !config.ExcludeTurns) {
 		os.Exit(2)
 	}
+	var bridge string
 	for name, server := range config.Config {
+		bridge = strings.TrimPrefix(name, "mcp_servers.")
 		if !strings.HasPrefix(name, "mcp_servers.relay_") || server.Command != os.Args[0] || !server.Required ||
 			!reflect.DeepEqual(server.Args, []string{"mcp"}) || !reflect.DeepEqual(server.Env, map[string]string{"RELAY_ENDPOINT": "bridge-endpoint", "RELAY_SECRET": "bridge-secret"}) {
 			os.Exit(2)
@@ -242,6 +244,9 @@ func TestCodexProcess(t *testing.T) {
 	}
 	reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model"})
 
+	if strings.HasPrefix(mode, "mcp") {
+		serveMCP(mode, bridge, read, reply, write, notify)
+	}
 	if mode == "flood" {
 		for range harnesstest.FloodFrames {
 			notify("thread/status/changed", map[string]string{"threadId": "other-thread", "pad": harnesstest.FloodPad})
@@ -411,6 +416,55 @@ func serveEffort(mode string, thread rpcMessage, in *json.Decoder, reply func(rp
 		notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": fmt.Sprint(len(opened.Config), " ", requested, " ", params["effort"])}})
 		notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
 	}
+}
+
+func serveMCP(mode, bridge string, read func(string) rpcMessage, reply func(rpcMessage, any), write func(map[string]any), notify func(string, any)) {
+	list := func(params string) rpcMessage {
+		request := read("mcpServerStatus/list")
+		if string(request.Params) != params {
+			fmt.Fprintln(os.Stderr, "unexpected params", string(request.Params))
+			os.Exit(2)
+		}
+		return request
+	}
+	const first = `{"detail":"toolsAndAuthOnly","threadId":"thread-1"}`
+	const second = `{"cursor":"second-page","detail":"toolsAndAuthOnly","threadId":"thread-1"}`
+	page := func(cursor any, servers ...any) map[string]any {
+		return map[string]any{"data": servers, "nextCursor": cursor}
+	}
+	leaky := harnesstest.MCPLeaks + " bridge-secret"
+	switch mode {
+	case "mcp-fail":
+		write(map[string]any{"id": list(first).ID, "error": map[string]any{"code": -32603, "message": "inventory failed for bridge-secret"}})
+	case "mcp-leaky":
+		reply(list(first), page(nil, map[string]any{"name": "web", "runtimeStatus": "failed", "toolsError": leaky}))
+	case "mcp-leaky-fail":
+		write(map[string]any{"id": list(first).ID, "error": map[string]any{"code": -32603, "message": leaky}})
+	case "mcp-cycle":
+		reply(list(first), page("second-page"))
+		reply(list(second), page("second-page"))
+	case "mcp-cancel":
+		stale := list(first)
+		notify("item/started", map[string]any{"threadId": "thread-1", "item": map[string]string{"type": "commandExecution", "id": "c1", "command": "wait"}})
+		current := list(first)
+		reply(stale, page(nil, map[string]any{"name": "stale"}))
+		reply(current, page(nil, map[string]any{"name": "current", "runtimeStatus": "connected"}))
+	default:
+		reply(list(first), page("second-page",
+			map[string]any{"name": "web", "runtimeStatus": "connected", "httpOrigin": "https://example.test", "httpUrl": "https://example.test/mcp?key=private",
+				"tools": map[string]any{"search": map[string]any{}, "fetch": map[string]any{}}, "authStatus": "oAuth"},
+			map[string]any{"name": "broken", "runtimeStatus": "failed", "tools": map[string]any{}, "toolsError": "rejected bridge-secret", "authStatus": "unsupported"},
+		))
+		reply(list(second), page(nil,
+			map[string]any{"name": bridge, "runtimeStatus": "connected", "tools": map[string]any{"delegate": map[string]any{}}},
+			map[string]any{"name": "cached", "runtimeStatus": "starting", "tools": map[string]any{"one": map[string]any{}}, "toolsError": "refresh failed"},
+			map[string]any{"name": "login", "runtimeStatus": nil, "tools": map[string]any{}, "authStatus": "notLoggedIn"},
+			map[string]any{"name": "omitted", "runtimeStatus": "connected"},
+			map[string]any{"name": "idle", "runtimeStatus": nil, "tools": map[string]any{}, "authStatus": "unsupported"},
+		))
+	}
+	_, _ = os.Stdin.Read(make([]byte, 1))
+	os.Exit(0)
 }
 
 func sent(t *testing.T, options harness.Options, requests ...string) string {

@@ -40,6 +40,25 @@ func TestEscapeCancelsWork(t *testing.T) {
 	}
 }
 
+func TestEscapeCancelFirst(t *testing.T) {
+	for name, cancelFirst := range map[string]bool{"cancel first": true, "panel first": false} {
+		t.Run(name, func(t *testing.T) {
+			cancelled := 0
+			m := &model{config: Config{Commands: []CommandHint{{Name: "/mcp"}}}, width: 80, height: 24}
+			m.Update(workMsg{Cancel: func() { cancelled++ }, CancelFirst: cancelFirst})
+			m.jobs, m.selectedJobID = []JobView{{ID: "j1"}}, "j1"
+			typeText(m, "/m")
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+			if cancelFirst && (cancelled != 1 || m.selectedJobID != "j1") {
+				t.Fatal("first Esc did not cancel", cancelled, m.selectedJobID)
+			}
+			if !cancelFirst && (cancelled != 0 || m.selectedJobID != "") {
+				t.Fatal("first Esc did not clear the job selection", cancelled, m.selectedJobID)
+			}
+		})
+	}
+}
+
 func TestMultilinePromptEditing(t *testing.T) {
 	m := &model{width: 80, height: 24}
 	chat := make(chan string, 1)

@@ -41,6 +41,7 @@ type Agent interface {
 	SetEffort(context.Context, string) error
 	Effort() string
 	Skills() []Skill
+	MCPServers(context.Context) ([]MCPServer, error)
 	Model() string
 	Context() ContextUsage
 	ID() string
