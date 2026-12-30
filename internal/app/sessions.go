@@ -83,7 +83,7 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 	clearLoading := sync.OnceFunc(func() { a.setLoading("") })
 	defer clearLoading()
 	dirs := a.sessionWorktrees()
-	if renew || len(dirs) > 0 {
+	if renew || len(dirs) > 0 || a.conversation.workModeDirty() {
 		save := a.saveStarted
 		if renew {
 			save = a.save
@@ -199,6 +199,11 @@ func (a *app) resumeSession(ctx context.Context) error {
 	}
 	defer a.modes.hold()()
 	defer a.conversation.transition()()
+	if a.conversation.workModeDirty() {
+		if err := a.saveStarted(); err != nil {
+			return err
+		}
+	}
 	if err := a.coord.Reset(); err != nil {
 		return err
 	}

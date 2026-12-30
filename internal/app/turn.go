@@ -136,6 +136,10 @@ func (t *turnRun) dispatch(r turnRequest) error {
 	var err error
 	switch {
 	case r.resume:
+		t.admitted = r.workMode
+		if p := t.coord.Snapshot().Principal; p != nil {
+			t.coord.SetPrincipalInput(unframeLegacy(p.Input))
+		}
 		_, err = t.coord.Resume(t.turnCtx, t.orchestrate, t.show)
 		t.refreshHandoff()
 	case r.retry:

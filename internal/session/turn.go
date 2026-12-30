@@ -65,6 +65,14 @@ func (c *Coordinator) CancelPrincipal() (Pause, func(), error) {
 	}, nil
 }
 
+func (c *Coordinator) SetPrincipalInput(input string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.Principal != nil {
+		c.Principal.Input = input
+	}
+}
+
 func (c *Coordinator) RetryJob(ctx context.Context, id, target string, history History, turn Turn, show func(Job)) (string, error) {
 	retry := &retryContext{history: history, attempts: map[string][]Attempt{}}
 	return c.run(ctx, func() (Pause, error) {

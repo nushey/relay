@@ -69,10 +69,16 @@ func (a *app) publishWorkMode(mode session.WorkMode) error {
 const legacyPlanInstructions = "Relay work mode: Plan. Explore the codebase, ask clarifying questions, and produce a concrete plan. Do not modify source code, either directly or through delegations. You may write planning artifacts, such as files under .spec/, when requested, and you may delegate read-only research.\n\n"
 
 func frameWorkMode(mode session.WorkMode, input string) string {
-	for _, baked := range []string{workModeInstructions(session.WorkModeCode), legacyPlanInstructions} {
-		input = strings.Replace(input, baked+instructions, instructions, 1)
-	}
 	return workModeInstructions(mode) + input
+}
+
+func unframeLegacy(input string) string {
+	for _, baked := range []string{workModeInstructions(session.WorkModeCode), legacyPlanInstructions} {
+		if rest, ok := strings.CutPrefix(input, baked+instructions); ok {
+			return instructions + rest
+		}
+	}
+	return input
 }
 
 func workModeInstructions(mode session.WorkMode) string {
