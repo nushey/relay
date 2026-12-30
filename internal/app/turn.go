@@ -188,10 +188,10 @@ func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
 	t.admitted = ""
 	text, err := t.conversation.turn(t.turnCtx, agent, frameWorkMode(mode, input))
 	actions := log.list()
-	t.activity.stopRecording()
+	prefix, turn := t.activity.stopRecording()
 	t.observe()
 	if text != "" {
-		t.replyMessage(text)
+		t.replyMessage(text, prefix, turn)
 	}
 	if errors.Is(err, harness.ErrEffortRejected) {
 		t.conversation.setEffort(agent.Effort())
@@ -225,6 +225,7 @@ func (t *turnRun) show(j session.Job) {
 		t.systemMessage(notice)
 	}
 	if j.State == session.StateRunning {
+		t.activity.startJob(j.ID)
 		if notice, ok := t.coord.TakeEffortNotice(j.ID); ok {
 			t.systemMessage(notice)
 		}

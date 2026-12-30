@@ -49,6 +49,7 @@ type frame struct {
 }
 
 type frameMessage struct {
+	ID      string          `json:"id"`
 	Model   string          `json:"model"`
 	Content json.RawMessage `json:"content"`
 }

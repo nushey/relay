@@ -29,7 +29,7 @@ func (a *agent) Turn(ctx context.Context, input string) (string, error) {
 	answer := &strings.Builder{}
 	handlers := &sync.WaitGroup{}
 	a.answerMu.Lock()
-	a.answer = answer
+	a.answer, a.shown = answer, 0
 	a.prompt, a.prompted = handlers, true
 	a.answerMu.Unlock()
 	var result struct {
@@ -106,6 +106,17 @@ func (a *agent) update(data json.RawMessage) error {
 		a.stateMu.Unlock()
 		a.commandsOnce.Do(func() { close(a.commandsReady) })
 	case "tool_call":
+		a.answerMu.Lock()
+		var message harness.LiveMessage
+		if a.answer != nil {
+			message.ReplyPrefix = a.answer.String()
+			message.Text = message.ReplyPrefix[a.shown:]
+			a.shown = a.answer.Len()
+		}
+		a.answerMu.Unlock()
+		if message.Text != "" {
+			a.options.Message(message)
+		}
 		action, paths := toolEvidence(data)
 		a.progress.Start(event.Update.CallID, event.Update.Title, action, paths...)
 	case "tool_call_update":

@@ -62,6 +62,33 @@ func TestJobBarAndDetailView(t *testing.T) {
 	}
 }
 
+func TestJobCommentaryAndResult(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	job := JobView{ID: "j", Target: "fake/m", State: "running", ReplyPrefix: "Reviewing", Activity: []JobActivity{
+		{Text: "Reviewing\x07"},
+		{Text: "Checking **tests**"},
+	}}
+	m.Update(jobsMsg{job})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF3})
+	if detail := ansi.Strip(m.View().Content); strings.Contains(detail, "\x07") || !strings.Contains(detail, "▎ Checking tests") {
+		t.Fatalf("running job:\n%s", detail)
+	}
+	job.State, job.Result = "completed", "Reviewing\n\nPassed"
+	m.Update(jobsMsg{job})
+	if detail := ansi.Strip(m.View().Content); strings.Count(detail, "Reviewing") != 1 || !strings.Contains(detail, "Passed") {
+		t.Fatalf("finished job:\n%s", detail)
+	}
+}
+
+func TestJobDetailOmitsEmptyHeadings(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	job := JobView{ID: "j", Target: "fake/m", State: "completed", Result: "First finding\n\n&#x07;", ReplyPrefix: "First finding", Activity: []JobActivity{{Text: "&#x07;"}}}
+	detail := ansi.Strip(strings.Join(m.renderJobDetail(job, 80), "\n"))
+	if strings.Contains(detail, "Activity") || strings.Contains(detail, "Result") {
+		t.Fatalf("detail:\n%s", detail)
+	}
+}
+
 func TestParallelJobMetadataAndWorkers(t *testing.T) {
 	m := &model{ctx: t.Context(), width: 100, height: 40, jobBarRow: -1}
 	m.Update(workMsg{Agent: "Subagent · fake/m", Tool: "Read x", Workers: 3, Cancel: func() {}})

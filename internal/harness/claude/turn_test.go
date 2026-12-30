@@ -244,6 +244,63 @@ func TestClaudeContextTimeoutKeepsEffortRejection(t *testing.T) {
 	}
 }
 
+func TestLiveMessagesBeforeTools(t *testing.T) {
+	var seen []string
+	opts := harness.Options{Secret: "test-secret", Host: harnesstest.Host{
+		OnMessage:  func(m harness.LiveMessage) { seen = append(seen, m.Text) },
+		OnActivity: func(e harness.ActivityEvent) { seen = append(seen, e.ID) },
+	}}
+	r := turnReader{options: opts, progress: harness.NewTracker(opts)}
+	for _, data := range []string{
+		`{"type":"assistant","parent_tool_use_id":"child","message":{"content":[{"type":"text","text":"nested"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"Checking test-secret"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"Testing"},{"type":"tool_use","id":"test","name":"Bash"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"Done"}]}}`,
+	} {
+		var event frame
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			t.Fatal(err)
+		}
+		r.assistant(event)
+	}
+	if !reflect.DeepEqual(seen, []string{"Checking [redacted]", "read", "Testing", "test"}) {
+		t.Fatalf("before result = %q", seen)
+	}
+	if err := r.result(frame{Subtype: "success", Result: "Done"}); err != nil || r.text != "Done" || len(seen) != 4 {
+		t.Fatalf("messages = %q, reply = %q, err = %v", seen, r.text, err)
+	}
+}
+
+func TestHeldTextIsReleasedOnceItIsIntermediate(t *testing.T) {
+	for _, test := range []struct {
+		scenario, reply string
+		failed          bool
+		want            []string
+	}{
+		{"held-success", "Risks: none.", false, []string{"Found [redacted].", "The fix is in place."}},
+		{"held-error", "", true, []string{"Found [redacted]."}},
+		{"held-cancel", "", true, []string{"Found [redacted]."}},
+	} {
+		t.Run(test.scenario, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			var messages []string
+			options := harness.Options{Secret: "test-secret", Host: harnesstest.Host{
+				OnMessage: func(m harness.LiveMessage) { messages = append(messages, m.Text) },
+				OnApprove: func(harness.Permission) bool {
+					cancel()
+					return false
+				},
+			}}
+			reply, _, _, err := runTestTurn(ctx, fakeClaude(t, test.scenario), nil, "", "go", options, "")
+			if reply != test.reply || (err != nil) != test.failed || !reflect.DeepEqual(messages, test.want) {
+				t.Fatalf("messages = %q, reply = %q, err = %v", messages, reply, err)
+			}
+		})
+	}
+}
+
 func TestClaudeActivityEvidence(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.ToSlash(filepath.Join(root, "a.go"))
@@ -264,10 +321,10 @@ func TestClaudeActivityEvidence(t *testing.T) {
 	} {
 		var got []harness.ActivityEvent
 		options := harness.Options{Secret: "test-secret", GrantRoot: root, WorkDir: root, Host: harnesstest.Host{OnActivity: func(e harness.ActivityEvent) { got = append(got, e) }}}
-		tracker := harness.NewTracker(options)
+		reader := turnReader{options: options, progress: harness.NewTracker(options)}
 		var event frame
 		event.Message.Content = json.RawMessage(`[{"type":"tool_use","id":"x","name":"` + step.name + `","input":` + step.input + `},{"type":"tool_result","tool_use_id":"x","is_error":true}]`)
-		event.track(&tracker)
+		reader.track(event)
 		if len(got) != 2 || !got[1].Done {
 			t.Fatalf("%s events = %+v", step.name, got)
 		}

@@ -31,6 +31,10 @@ func (h orchestratorHost) Ask(questions []harness.Question) (map[string][]string
 
 func (h orchestratorHost) Notify(message string) { h.a.system(message) }
 
+func (h orchestratorHost) Message(m harness.LiveMessage) {
+	h.a.activity.message("", h.a.conversation.target(), m)
+}
+
 func (h orchestratorHost) Progress(tool string) { h.a.activity.progress("", tool) }
 
 func (h orchestratorHost) Activity(ev harness.ActivityEvent) { h.a.activity.report("", ev) }
@@ -55,6 +59,8 @@ func (h jobHost) Ask(questions []harness.Question) (map[string][]string, bool) {
 }
 
 func (h jobHost) Notify(message string) { h.a.system(message) }
+
+func (h jobHost) Message(m harness.LiveMessage) { h.a.activity.message(h.jobID, "", m) }
 
 func (h jobHost) Progress(tool string) { h.a.activity.progress(h.jobID, tool) }
 

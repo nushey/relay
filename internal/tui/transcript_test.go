@@ -126,6 +126,58 @@ func TestSpeakerNaming(t *testing.T) {
 	}
 }
 
+func TestLiveCommentaryBetweenTools(t *testing.T) {
+	m := &model{width: 36, height: 20}
+	m.Update(workMsg{Agent: "Orchestrator", Cancel: func() {}})
+	m.Update(entryMsg{Role: RoleCommentary, Title: "codex/model", Text: "Checking **tests**\x07", Turn: 1})
+	m.Update(activityMsg{id: "t", label: "go test"})
+	m.Update(entryMsg{Role: RoleCommentary, Title: "codex/model", Text: "Checking the documentation for the next step.", Turn: 1})
+	m.Update(activityMsg{id: "t", label: "go test", done: true})
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "▎ Checking tests") || strings.Contains(view, "\x07") || !strings.Contains(view, "✓ go test") ||
+		strings.Index(view, "Checking tests") > strings.Index(view, "go test") || strings.Index(view, "go test") > strings.Index(view, "Checking the") {
+		t.Fatalf("during turn:\n%s", view)
+	}
+	m.Update(entryMsg{Role: RoleOrchestrator, Title: "codex/model", Text: "Complete", Turn: 1})
+	view = ansi.Strip(m.View().Content)
+	if strings.Count(view, "▎ Codex") != 1 || strings.Index(view, "▎ Codex") > strings.Index(view, "Checking tests") || strings.Count(view, "Checking tests") != 1 || !strings.Contains(view, "Complete") {
+		t.Fatalf("after reply:\n%s", view)
+	}
+	for _, row := range m.rows() {
+		if cells(row) > m.width {
+			t.Fatalf("overflow: %q", row)
+		}
+	}
+}
+
+func TestSpeakerHeaderOncePerTurn(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	view := func(entries ...Entry) string {
+		m.entries = entries
+		return ansi.Strip(strings.Join(m.rows(), "\n"))
+	}
+	first := Entry{Role: RoleActivity, Title: "read a.go"}
+	second := Entry{Role: RoleActivity, Title: "read b.go"}
+	invisible := Entry{Role: RoleCommentary, Title: "codex/m", Text: "&#x07;", Turn: 1}
+	if got, want := view(first, invisible, second), view(first, second); got != want {
+		t.Errorf("invisible commentary changed spacing:\n%q\n%q", got, want)
+	}
+	commentary := Entry{Role: RoleCommentary, Title: "codex/m", Text: "Checking", Turn: 1}
+	reply := Entry{Role: RoleOrchestrator, Title: "codex/m", Text: "Done", Turn: 1}
+	got := view(invisible, first, commentary, second, commentary, reply)
+	if strings.Count(got, "▎ Codex · m") != 1 || !strings.Contains(got, "▎ Codex · m\n▎ Checking") || !strings.HasSuffix(strings.TrimRight(got, " "), "  Done") {
+		t.Errorf("one turn:\n%s", got)
+	}
+	next := Entry{Role: RoleOrchestrator, Title: "codex/m", Text: "Final only", Turn: 2}
+	if got := view(commentary, reply, next); strings.Count(got, "▎ Codex · m") != 2 || !strings.Contains(got, "▎ Codex · m\n  Final only") {
+		t.Errorf("next turn:\n%s", got)
+	}
+	replayed := Entry{Role: RoleOrchestrator, Title: "codex/m", Text: "Replayed"}
+	if got := view(replayed, replayed); strings.Count(got, "▎ Codex · m") != 2 {
+		t.Errorf("replay:\n%s", got)
+	}
+}
+
 func TestLiveActivityLifecycleAndSpacing(t *testing.T) {
 	m := &model{width: 80, height: 24, jobBarRow: -1}
 	m.Update(workMsg{Agent: "Orchestrator · claude/sonnet", Cancel: func() {}})

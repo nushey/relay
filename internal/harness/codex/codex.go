@@ -46,7 +46,8 @@ type agent struct {
 	model    string
 	server   string
 	nextID   int
-	early    []rpcMessage
+	early    []earlyEvent
+	said     spoken
 	progress harness.Tracker
 	edits    map[string][]string
 	grace    time.Duration

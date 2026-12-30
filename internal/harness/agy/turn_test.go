@@ -194,6 +194,33 @@ func TestContextUsageFromSessionUpdates(t *testing.T) {
 	}
 }
 
+func TestLiveMessagesBeforeTools(t *testing.T) {
+	var seen []string
+	opts := harness.Options{Secret: "sensitive", Host: harnesstest.Host{
+		OnMessage:  func(m harness.LiveMessage) { seen = append(seen, m.Text, m.ReplyPrefix) },
+		OnActivity: func(e harness.ActivityEvent) { seen = append(seen, e.ID) },
+	}}
+	a := &agent{id: "s1", options: opts, progress: harness.NewTracker(opts), answer: &strings.Builder{}}
+	for _, data := range []string{
+		`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"private"}}`,
+		`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Checking sens"}}`,
+		`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"itive"}}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"read","title":"read"}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"more","title":"more"}`,
+		`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Testing"}}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"test","title":"test"}`,
+		`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done"}}`,
+	} {
+		if err := a.update(json.RawMessage(`{"sessionId":"s1","update":` + data + `}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"Checking [redacted]", "Checking [redacted]", "read", "more", "Testing", "Checking [redacted]Testing", "test"}
+	if !reflect.DeepEqual(seen, want) || a.answer.String() != "Checking sensitiveTestingDone" {
+		t.Fatalf("seen = %q, answer = %q", seen, a.answer)
+	}
+}
+
 func TestActivityEvidenceFromToolCalls(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.ToSlash(filepath.Join(root, "a.go"))

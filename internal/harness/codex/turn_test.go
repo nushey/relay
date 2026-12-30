@@ -16,6 +16,77 @@ import (
 	"github.com/nushey/relay/internal/testkit"
 )
 
+func TestLiveMessagesBeforeApproval(t *testing.T) {
+	var messages []harness.LiveMessage
+	var atApproval []int
+	var approvals []harness.Permission
+	c, err := openTest(t, "messages", harness.Options{Host: harnesstest.Host{
+		OnMessage: func(m harness.LiveMessage) { messages = append(messages, m) },
+		OnActivity: func(e harness.ActivityEvent) {
+			if len(messages) != 1 {
+				t.Errorf("messages before activity %+v = %+v", e, messages)
+			}
+		},
+		OnApprove: func(p harness.Permission) bool {
+			approvals = append(approvals, p)
+			atApproval = append(atApproval, len(messages))
+			return false
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	answer, err := c.Turn(t.Context(), "delegate")
+	if len(approvals) != 2 || !reflect.DeepEqual(approvals[0].Paths, []string{"a.go"}) {
+		t.Errorf("approvals = %+v", approvals)
+	}
+	want := []harness.LiveMessage{{Text: "Checking [redacted]"}, {Text: "First finding", ReplyPrefix: "First finding"}, {Text: "Checking more"}}
+	if err != nil || answer != "First finding\n\nDone" || !reflect.DeepEqual(atApproval, []int{1, len(want)}) || !reflect.DeepEqual(messages, want) {
+		t.Fatalf("messages = %+v (%v before approvals), reply = %q, err = %v", messages, atApproval, answer, err)
+	}
+}
+
+func TestUnphasedMessagesBeforeToolsAndApprovals(t *testing.T) {
+	var seen []string
+	var messages []harness.LiveMessage
+	c, err := openTest(t, "unphased", harness.Options{Host: harnesstest.Host{
+		OnMessage: func(m harness.LiveMessage) {
+			messages = append(messages, m)
+			seen = append(seen, m.Text)
+		},
+		OnActivity: func(e harness.ActivityEvent) {
+			if !e.Done {
+				seen = append(seen, "tool "+e.ID)
+			}
+		},
+		OnApprove: func(p harness.Permission) bool {
+			seen = append(seen, "approval")
+			return false
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	answer, err := c.Turn(t.Context(), "delegate")
+	parts := []string{"I will run [redacted] tests first.", "Tests failed, checking the lock.", "I need permission.", "Permission noted.", "Done"}
+	want := []string{
+		parts[0], "tool c1", "approval",
+		parts[1], "tool c2",
+		"approval", "approval", parts[2], "approval",
+		parts[3], "Checking more",
+	}
+	if err != nil || answer != strings.Join(parts, "\n\n") || !reflect.DeepEqual(seen, want) {
+		t.Fatalf("seen = %q, reply = %q, err = %v", seen, answer, err)
+	}
+	for i, shown := range map[int]int{0: 1, 1: 2, 2: 3, 3: 4} {
+		if prefix := strings.Join(parts[:shown], "\n\n"); messages[i].ReplyPrefix != prefix {
+			t.Errorf("message %d prefix = %q, want %q", i, messages[i].ReplyPrefix, prefix)
+		}
+	}
+}
+
 func TestCodexAppServer(t *testing.T) {
 	t.Run("identifies SQLite startup failure without leaking stderr", func(t *testing.T) {
 		c, err := openTest(t, "sqlite", harness.Options{})
