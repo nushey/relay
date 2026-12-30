@@ -63,7 +63,8 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 | `/effort` | Pick the active model’s reasoning effort (no arguments). |
 | `/default [CLI/model\|-]` | Show, set, or clear the global startup model and effort. |
 | `/route [role [CLI/model [effort]\|-]]` | Show, set, or clear delegation routes by role. |
-| `/mode [ask\|auto\|yolo]` | Show or change the permission mode. |
+| `/mode [code\|plan]` | Pick or switch between Code and Plan work modes. |
+| `/permission [ask\|auto\|yolo]` | Show or change the permission mode. |
 | `/skill [filter]` | Search and insert a skill from the active CLI. |
 | `/jobs` | View delegated task status and results. |
 | `/base [branch\|-]` | Show, override, or reset the base branch for `/diff`. |
@@ -86,23 +87,27 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 | --- | --- |
 | `F2` | Open the model picker. |
 | `F3` | Toggle or cycle delegated task details. |
+| `Tab` | Toggle between Code and Plan work modes. |
 | `Shift+Tab` | Cycle permission modes. |
 | `Shift+Enter` or `Ctrl+J` | Insert a newline. |
 | `↑` / `↓` | Recall prompts, navigate lists, or scroll details and approvals. |
 | `Esc` | Close a panel, deny a prompt, or cancel the active turn. |
 | `Ctrl+C` | Clear input or cancel the active turn; press again to quit. |
 
-## Permission modes
+## Work & permission modes
 
-Relay defaults to `ask`, and your chosen mode persists across all projects and sessions. It applies to both the active model and delegated tasks.
+Relay separates **work mode** (what the model should do) from **permission mode** (how approvals are handled):
 
-| Mode | Behavior |
+- **Work modes (`Tab` or `/mode [code|plan]`):** Starts in `code` per session (preserved on `/resume` and `/renew`, reset on `/new`). `plan` frames turns for exploration and planning without modifying source code (while still allowing planning files like `.spec/` and read-only research); `code` authorizes direct implementation.
+- **Permission modes (`Shift+Tab` or `/permission [ask|auto|yolo]`):** Defaults to `ask` and persists across all projects and sessions for both the active model and delegated tasks.
+
+| Permission | Behavior |
 | --- | --- |
 | `ask` | Prompts for approval (`y` once, `s` session when available, `n` deny). |
 | `auto` | Each CLI decides when to ask for approval. |
 | `yolo` | Runs commands and edits without approval, even outside the project. |
 
-> Run `/mode ask` to restore prompts after using `yolo`. In `yolo`, read tasks can run shell commands without approval; Relay warns after the batch if the working tree changed.
+> Run `/permission ask` to restore prompts after using `yolo`. In `yolo`, read tasks can run shell commands without approval; Relay warns after the batch if the working tree changed.
 
 ## Reviewing changes (`/diff`)
 
