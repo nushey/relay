@@ -43,7 +43,10 @@ func configureDemo(a *app) {
 				if strings.HasPrefix(input, "Relay delegation batch finished:") {
 					return demoBatchSummary(ctx, agent)
 				}
-				prompt := strings.TrimPrefix(input, instructions)
+				prompt := input
+				if _, request, framed := strings.Cut(input, instructions); framed {
+					prompt = request
+				}
 				lower := strings.ToLower(prompt)
 				if strings.Contains(lower, "delegate") {
 					return demoQueueBatch(ctx, a, agent)

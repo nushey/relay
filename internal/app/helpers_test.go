@@ -222,7 +222,7 @@ func writerApp(t *testing.T, work func(ctx context.Context, options harness.Opti
 	r := &parallelRun{}
 	turns := 0
 	r.app = fakeApp(t, tempStore(t, true), session.History{}, func(a *app, input string) (string, error) {
-		if !strings.HasPrefix(input, instructions) {
+		if !strings.HasPrefix(input, a.framedInput("")) {
 			r.returns = append(r.returns, input)
 			return "reported", nil
 		}

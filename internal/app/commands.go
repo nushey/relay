@@ -10,7 +10,7 @@ import (
 )
 
 const help = `/models · /model [CLI/model] · /effort · /default [CLI/model|-] · /route [role] · /new · /clear · /renew · /resume · /clean
-/mode [ask|auto|yolo] · /skill [filter] · /jobs · /base [branch|-] · /diff · /recover · /retry [[job-id] CLI/model] · /context · /mcp · /usage · /help · /exit`
+/mode [code|plan] · /permission [ask|auto|yolo] · /skill [filter] · /jobs · /base [branch|-] · /diff · /recover · /retry [[job-id] CLI/model] · /context · /mcp · /usage · /help · /exit`
 
 var commandHints = []tui.CommandHint{
 	{Name: "/base", Description: "View, set, or reset the /diff base branch"},
@@ -24,10 +24,11 @@ var commandHints = []tui.CommandHint{
 	{Name: "/help", Description: "Show available commands"},
 	{Name: "/jobs", Description: "List delegated jobs"},
 	{Name: "/mcp", Description: "List MCP servers of the active CLI"},
-	{Name: "/mode", Description: "View or set permission mode (ask|auto|yolo)"},
+	{Name: "/mode", Description: "Choose the work mode (code|plan)"},
 	{Name: "/model", Description: "Show or switch orchestrator model"},
 	{Name: "/models", Description: "List available models"},
 	{Name: "/new", Description: "Start a new conversation on the current model"},
+	{Name: "/permission", Description: "View or set permission mode (ask|auto|yolo)"},
 	{Name: "/recover", Description: "Choose how to continue after a quota pause"},
 	{Name: "/renew", Description: "Start a clean chat that keeps the context"},
 	{Name: "/resume", Description: "Resume a saved session for this directory"},
@@ -64,7 +65,9 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 	case "/mcp":
 		return true, a.mcpCommand(ctx, args)
 	case "/mode":
-		return true, a.modeCommand(ctx, args)
+		return true, a.workModeCommand(args)
+	case "/permission":
+		return true, a.permissionCommand(ctx, args)
 	case "/default":
 		return true, a.defaultCommand(args)
 	case "/route":
@@ -102,12 +105,12 @@ func (a *app) command(ctx context.Context, text string) (bool, error) {
 	return true, nil
 }
 
-func (a *app) modeCommand(ctx context.Context, args string) error {
+func (a *app) permissionCommand(ctx context.Context, args string) error {
 	if args != "" {
 		return a.modes.set(ctx, harness.Mode(args))
 	}
 	mode, pending := a.modes.state()
-	line := "Mode · " + string(mode)
+	line := "Permission · " + string(mode)
 	if pending != "" && pending != mode {
 		line += " (pending: " + string(pending) + ")"
 	}

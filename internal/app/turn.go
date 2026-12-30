@@ -140,9 +140,13 @@ func (t *turnRun) dispatch(r turnRequest) error {
 		_, err = t.coord.RetryJob(t.turnCtx, r.jobID, r.target, t.conversation.snapshot(), t.orchestrate, t.show)
 		t.refreshHandoff()
 	default:
-		_, err = t.coord.Chat(t.turnCtx, instructions+r.text, t.orchestrate, t.show)
+		_, err = t.coord.Chat(t.turnCtx, t.framedInput(r.text), t.orchestrate, t.show)
 	}
 	return err
+}
+
+func (a *app) framedInput(text string) string {
+	return workModeInstructions(a.conversation.workMode()) + instructions + text
 }
 
 func (a *app) refreshHandoff() {

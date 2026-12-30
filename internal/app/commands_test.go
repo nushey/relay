@@ -37,7 +37,7 @@ func TestCommandHintsMatchAndAreSorted(t *testing.T) {
 			t.Fatalf("command hint %q missing from help text", h.Name)
 		}
 	}
-	for _, name := range []string{"/base", "/diff", "/mcp", "/renew"} {
+	for _, name := range []string{"/base", "/diff", "/mcp", "/mode", "/permission", "/renew"} {
 		if !slices.Contains(names, name) {
 			t.Fatalf("%s missing from command hints", name)
 		}

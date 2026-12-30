@@ -103,7 +103,7 @@ func (a *app) updateStatus() {
 	if pendingMode != "" && pendingMode != mode {
 		pending = string(pendingMode)
 	}
-	status := tui.Status{Target: a.conversation.target(), DefaultTarget: defaultTarget, Repo: a.repo, Branch: branch, State: state, Loading: loading, Mode: string(mode), PendingMode: pending}
+	status := tui.Status{Target: a.conversation.target(), DefaultTarget: defaultTarget, Repo: a.repo, Branch: branch, State: state, Loading: loading, Mode: string(mode), PendingMode: pending, WorkMode: string(a.conversation.workMode())}
 	status.Effort = a.conversation.effectiveEffort()
 	a.addFigures(&status)
 	a.ui.SetStatus(status)

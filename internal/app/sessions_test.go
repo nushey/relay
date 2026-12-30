@@ -624,7 +624,7 @@ func TestRenewStartsCleanChatWithContext(t *testing.T) {
 	}
 	got := r.inputs["thread-1"]
 	expectCarriedOnce(t, got[0], "build the parser", "old reply")
-	if !strings.HasSuffix(got[0], "\n\n"+instructions+"next") || got[1] != instructions+"more" {
+	if !strings.HasSuffix(got[0], "\n\n"+a.framedInput("next")) || got[1] != a.framedInput("more") {
 		t.Fatal(got)
 	}
 	if a.conversation.id() == previous || count(a.conversation.history.Entries, h.Carried) != 0 {

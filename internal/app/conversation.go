@@ -27,6 +27,7 @@ type conversation struct {
 }
 
 func (c *conversation) load(h session.History) {
+	h.WorkMode = session.NormalizeWorkMode(string(h.WorkMode))
 	c.stateMu.Lock()
 	c.history, c.chat = h, rand.Text()
 	c.stateMu.Unlock()
@@ -124,6 +125,29 @@ func (c *conversation) setTarget(name, model string) {
 	c.stateMu.Lock()
 	c.history.Harness, c.history.Model = name, model
 	c.stateMu.Unlock()
+}
+
+func (c *conversation) workMode() session.WorkMode {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return session.NormalizeWorkMode(string(c.history.WorkMode))
+}
+
+func (c *conversation) setWorkMode(mode session.WorkMode) {
+	c.stateMu.Lock()
+	c.history.WorkMode = mode
+	c.stateMu.Unlock()
+}
+
+func (c *conversation) toggleWorkMode() session.WorkMode {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	next := session.WorkModePlan
+	if c.history.WorkMode == session.WorkModePlan {
+		next = session.WorkModeCode
+	}
+	c.history.WorkMode = next
+	return next
 }
 
 func (c *conversation) effort() string {
