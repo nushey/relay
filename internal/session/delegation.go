@@ -1,10 +1,10 @@
 package session
 
 import (
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -50,9 +50,11 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 	if r.Context != "" {
 		task += contextSeparator + r.Context
 	}
-	id := rand.Text()
+	var id string
 	if c.NewID != nil {
 		id = c.NewID()
+	} else {
+		id = c.nextJobID()
 	}
 	job := Job{ID: id, Harness: name, Model: model, Effort: effort, State: StateQueued, Task: task, TaskLength: len(r.Task), Access: r.Access}
 	c.jobs[job.ID] = job
@@ -63,6 +65,18 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 	c.Batch = append(c.Batch, job.ID)
 	c.noteDroppedEffort(r, job)
 	return job, nil
+}
+
+func (c *Coordinator) nextJobID() string {
+	last := 0
+	for id := range c.jobs {
+		if suffix, ok := strings.CutPrefix(id, "job-"); ok {
+			if n, err := strconv.Atoi(suffix); err == nil {
+				last = max(last, n)
+			}
+		}
+	}
+	return fmt.Sprintf("job-%d", last+1)
 }
 
 func (c *Coordinator) noteDroppedEffort(r Request, job Job) {

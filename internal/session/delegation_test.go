@@ -209,3 +209,48 @@ func TestDelegateDisclosesDroppedRouteEffort(t *testing.T) {
 		t.Fatalf("status = %+v", status)
 	}
 }
+
+func TestDelegateSequentialIDs(t *testing.T) {
+	delegate := func(t *testing.T, c *Coordinator) string {
+		t.Helper()
+		c.accepting = true
+		job, err := c.Delegate(Request{Task: "t", Model: "one", Access: AccessRead})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job.ID
+	}
+	for name, test := range map[string]struct{ restored, want []string }{
+		"fresh":             {want: []string{"job-1", "job-2"}},
+		"restored gaps":     {restored: []string{"job-1", "job-3"}, want: []string{"job-4", "job-5"}},
+		"restored legacy":   {restored: []string{"MZXW6YTBOI4DKNRXHA2TSMZQGE", "job-2"}, want: []string{"job-3"}},
+		"restored past ten": {restored: []string{"job-10", "job-9"}, want: []string{"job-11"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New(map[string][]string{"a": {"one"}})
+			var h History
+			for _, id := range test.restored {
+				h.Jobs = append(h.Jobs, Job{ID: id, State: StateCompleted})
+			}
+			c.Restore(&h)
+			for _, want := range test.want {
+				if got := delegate(t, c); got != want {
+					t.Fatalf("ID = %q, want %q", got, want)
+				}
+			}
+			if err := c.Reset(); err != nil {
+				t.Fatal(err)
+			}
+			if got := delegate(t, c); got != "job-1" {
+				t.Fatalf("ID after reset = %q, want %q", got, "job-1")
+			}
+		})
+	}
+	t.Run("custom", func(t *testing.T) {
+		c := New(map[string][]string{"a": {"one"}})
+		c.NewID = func() string { return "custom" }
+		if got := delegate(t, c); got != "custom" {
+			t.Fatalf("ID = %q, want %q", got, "custom")
+		}
+	})
+}
