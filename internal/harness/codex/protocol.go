@@ -24,6 +24,11 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+type earlyEvent struct {
+	message rpcMessage
+	item    *turnItem
+}
+
 func (c *agent) call(ctx context.Context, method string, params, result any) error {
 	c.nextID++
 	id := strconv.Itoa(c.nextID)
@@ -35,8 +40,10 @@ func (c *agent) call(ctx context.Context, method string, params, result any) err
 		if err != nil {
 			return fmt.Errorf("Codex %s: %w", method, err)
 		}
-		if method == "turn/start" && message.turnEvent() {
-			c.early = append(c.early, message)
+		if method == "turn/start" && (message.turnEvent() || message.Method == "item/started") {
+			c.early = append(c.early, earlyEvent{message, c.trackItem(message)})
+		} else {
+			c.track(message)
 		}
 		if message.Method != "" || string(message.ID) != id {
 			continue
@@ -64,10 +71,10 @@ func (c *agent) receive(ctx context.Context) (rpcMessage, error) {
 		if err != nil {
 			return message, err
 		}
-		c.track(message)
 		if len(message.ID) == 0 || message.Method == "" {
 			return message, nil
 		}
+		c.continueTurn(message.Params)
 		reply, err := c.reply(message)
 		if err != nil {
 			reply = map[string]any{"id": message.ID, "error": rpcError{Code: -32602, Message: "Invalid Codex server request"}}

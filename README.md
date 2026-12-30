@@ -50,7 +50,7 @@ Try delegating across models:
 
 > Ask Claude Code to review my uncommitted changes for bugs without editing any files.
 
-Press `F3` while tasks run to inspect live activity; results return to the same chat.
+The active model’s progress messages appear in chat as it works. Press `F3` to follow each delegated task’s messages and tool activity.
 
 ## Commands
 

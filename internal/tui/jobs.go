@@ -45,6 +45,7 @@ func (m *model) setJobs(jobs []JobView) {
 				ID:    safeText(act.ID),
 				Label: safeText(act.Label),
 				Done:  act.Done,
+				Text:  safeText(act.Text),
 			}
 		}
 		conflicts := make([]string, len(j.ConflictFiles))
@@ -52,14 +53,15 @@ func (m *model) setJobs(jobs []JobView) {
 			conflicts[k] = safeText(file)
 		}
 		sanitized[i] = JobView{
-			ID:       safeText(j.ID),
-			Target:   safeText(j.Target),
-			State:    safeText(j.State),
-			Observed: safeText(j.Observed),
-			Result:   safeText(j.Result),
-			Error:    safeText(j.Error),
-			Denied:   denied,
-			Activity: activity,
+			ID:          safeText(j.ID),
+			Target:      safeText(j.Target),
+			State:       safeText(j.State),
+			Observed:    safeText(j.Observed),
+			Result:      safeText(j.Result),
+			ReplyPrefix: safeText(j.ReplyPrefix),
+			Error:       safeText(j.Error),
+			Denied:      denied,
+			Activity:    activity,
 
 			Access:        safeText(j.Access),
 			ConflictFiles: conflicts,

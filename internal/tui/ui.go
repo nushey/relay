@@ -53,6 +53,7 @@ const (
 	RolePermission
 	RoleQuestion
 	RoleActivity
+	RoleCommentary
 )
 
 type Entry struct {
@@ -62,6 +63,7 @@ type Entry struct {
 	Action string
 	Text   string
 	Done   bool
+	Turn   int
 }
 
 type Status struct {
@@ -91,6 +93,7 @@ type JobActivity struct {
 	ID    string
 	Label string
 	Done  bool
+	Text  string
 }
 
 type JobView struct {
@@ -99,6 +102,7 @@ type JobView struct {
 	State         string
 	Observed      string
 	Result        string
+	ReplyPrefix   string
 	Error         string
 	Denied        []string
 	Activity      []JobActivity
@@ -157,8 +161,12 @@ type UI struct {
 }
 
 func (u UI) Entry(role Role, title, text string) {
+	u.Add(Entry{Role: role, Title: title, Text: text})
+}
+
+func (u UI) Add(e Entry) {
 	if u.Emit != nil {
-		u.Emit(Entry{Role: role, Title: title, Text: text})
+		u.Emit(e)
 	}
 }
 

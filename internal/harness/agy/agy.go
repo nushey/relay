@@ -58,6 +58,7 @@ type agent struct {
 
 	answerMu sync.Mutex
 	answer   *strings.Builder
+	shown    int
 	prompt   *sync.WaitGroup
 	prompted bool
 

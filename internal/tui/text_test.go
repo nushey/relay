@@ -31,3 +31,19 @@ func TestFrameBoxWideCharacters(t *testing.T) {
 		}
 	}
 }
+
+func TestUnshown(t *testing.T) {
+	for _, test := range []struct{ text, shown, want string }{
+		{"First\n", "First", ""},
+		{"First\n\nDone", "First", "Done"},
+		{"First\r\n \r\n    code\n\n  more\n", "First", "    code\n\n  more"},
+		{"Checking the files", "Checking", " the files"},
+		{"Done", "Other", "Done"},
+		{" \n\t", "", ""},
+		{"&#x07;", "", ""},
+	} {
+		if got := Unshown(test.text, test.shown); got != test.want {
+			t.Errorf("Unshown(%q, %q) = %q, want %q", test.text, test.shown, got, test.want)
+		}
+	}
+}

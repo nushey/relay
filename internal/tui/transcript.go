@@ -59,16 +59,35 @@ func (m *model) rows() []string {
 	hidden := m.pendingPermission()
 	previous := Role(-1)
 	previousStatus := false
+	named := 0
 	for idx, entry := range m.entries {
 		if idx == hidden {
 			continue
+		}
+		var body []string
+		spoken := entry.Role == RoleCommentary || entry.Role == RoleOrchestrator
+		if spoken && entry.Text != "" {
+			if body = m.markdown.render(entry.Text, bodyWidth); len(body) == 0 {
+				continue
+			}
 		}
 		status := entry.Role == RoleSubagent && entry.Text == ""
 		if previous >= 0 && !(entry.Role == RoleSystem && previous == RoleSystem) && !(entry.Role == RoleActivity && previous == RoleActivity) && !(status && previousStatus) {
 			rows = append(rows, "")
 		}
 		previous, previousStatus = entry.Role, status
+		if spoken && (entry.Turn == 0 || entry.Turn != named) {
+			name, model := speaker(entry.Title)
+			rows = append(rows, roleHeader(styleOrchLabel, name, model, width))
+			named = entry.Turn
+		}
 		switch entry.Role {
+		case RoleCommentary:
+			rows = append(rows, gutter(body)...)
+		case RoleOrchestrator:
+			for _, line := range body {
+				rows = append(rows, "  "+line)
+			}
 		case RoleActivity:
 			label := entry.Title
 			if label == "" {
@@ -129,14 +148,10 @@ func (m *model) rows() []string {
 			}
 		default:
 			labelStyle, label, bodyStyle := roleStyle(entry.Role)
-			title := entry.Title
-			if entry.Role == RoleOrchestrator {
-				label, title = speaker(title)
-			}
-			rows = append(rows, roleHeader(labelStyle, label, title, width))
+			rows = append(rows, roleHeader(labelStyle, label, entry.Title, width))
 			switch {
 			case entry.Text == "":
-			case entry.Role == RoleOrchestrator || entry.Role == RoleSubagent:
+			case entry.Role == RoleSubagent:
 				for _, line := range m.markdown.render(entry.Text, bodyWidth) {
 					rows = append(rows, "  "+line)
 				}
@@ -146,6 +161,14 @@ func (m *model) rows() []string {
 				}
 			}
 		}
+	}
+	return rows
+}
+
+func gutter(lines []string) []string {
+	var rows []string
+	for _, line := range lines {
+		rows = append(rows, styleOrchLabel.Render("▎ ")+line)
 	}
 	return rows
 }

@@ -115,6 +115,9 @@ var errContextTimeout = errors.New("context usage request timed out")
 type turnReader struct {
 	options     harness.Options
 	progress    harness.Tracker
+	pending     []string
+	messageID   string
+	replied     bool
 	initialized bool
 	rateLimited bool
 	turnError   string
@@ -182,7 +185,7 @@ func runTurn(ctx context.Context, command launcher, args []string, expected, tas
 					reader.rateLimited = true
 				}
 			case "user":
-				event.track(&reader.progress)
+				reader.track(event)
 			case "assistant":
 				reader.assistant(event)
 			case "result":
@@ -199,6 +202,9 @@ func runTurn(ctx context.Context, command launcher, args []string, expected, tas
 			}
 		}
 	}, effortInspection(options.Effort))
+	if !reader.replied {
+		reader.release()
+	}
 	if cause := context.Cause(streamCtx); cause != nil && ctx.Err() == nil {
 		switch {
 		case !errors.Is(cause, errContextTimeout):
@@ -272,7 +278,7 @@ func (r *turnReader) system(event frame) error {
 }
 
 func (r *turnReader) assistant(event frame) {
-	event.track(&r.progress)
+	r.track(event)
 	if event.ParentToolUseID != "" {
 		return
 	}
@@ -298,7 +304,7 @@ func (r *turnReader) result(event frame) error {
 	if event.IsError || event.Subtype != "success" || r.rateLimited {
 		return r.failure(event)
 	}
-	r.text = event.Result
+	r.text, r.replied = event.Result, true
 	return nil
 }
 
@@ -322,26 +328,49 @@ func (r *turnReader) failure(event frame) error {
 	return harness.NewError("claude", harness.KindProtocol, fmt.Sprintf("Claude Code turn failed (%s)", r.options.Redact(event.Subtype)), nil)
 }
 
-func (f frame) track(progress *harness.Tracker) {
+func (r *turnReader) track(f frame) {
 	var blocks []struct {
 		Type      string          `json:"type"`
+		Text      string          `json:"text"`
 		ID        string          `json:"id"`
 		ToolUseID string          `json:"tool_use_id"`
 		Name      string          `json:"name"`
 		Input     json.RawMessage `json:"input"`
+	}
+	topLevel := f.ParentToolUseID == ""
+	assistant := f.Type == "assistant" && topLevel && f.Error == "" && f.Message.Model != "<synthetic>"
+	if f.Type == "user" && topLevel || assistant && (f.Message.ID == "" || f.Message.ID != r.messageID) {
+		r.release()
+	}
+	if assistant {
+		r.messageID = f.Message.ID
 	}
 	if json.Unmarshal(f.Message.Content, &blocks) != nil {
 		return
 	}
 	for _, block := range blocks {
 		switch block.Type {
+		case "text":
+			if assistant {
+				r.pending = append(r.pending, block.Text)
+			}
 		case "tool_use":
+			if assistant {
+				r.release()
+			}
 			action, paths := toolEvidence(block.Name, block.Input)
-			progress.Start(block.ID, toolLabel(block.Name, block.Input), action, paths...)
+			r.progress.Start(block.ID, toolLabel(block.Name, block.Input), action, paths...)
 		case "tool_result":
-			progress.Finish(block.ToolUseID)
+			r.progress.Finish(block.ToolUseID)
 		}
 	}
+}
+
+func (r *turnReader) release() {
+	for _, text := range r.pending {
+		r.options.Message(harness.LiveMessage{Text: text})
+	}
+	r.pending = nil
 }
 
 func toolLabel(name string, input json.RawMessage) string {

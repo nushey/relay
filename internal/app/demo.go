@@ -136,6 +136,7 @@ func demoWait(ctx context.Context, d time.Duration) error {
 }
 
 func demoReply(ctx context.Context, agent *demoAgent, name, model string) (string, error) {
+	agent.host.Message(harness.LiveMessage{Text: "I’m checking which fields `Allow` updates together."})
 	agent.host.Activity(harness.ActivityEvent{ID: "r1", Action: harness.ActionRead, Label: "Inspecting limiter/bucket.go", Paths: []string{"limiter/bucket.go"}})
 	if err := demoWait(ctx, 450*time.Millisecond); err != nil {
 		return "", err

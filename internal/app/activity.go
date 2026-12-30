@@ -19,6 +19,8 @@ type activity struct {
 	jobMu       sync.Mutex
 	jobActivity map[string][]tui.JobActivity
 	principal   *attemptLog
+	replyPrefix map[string]string
+	turn        int
 	publishMu   sync.Mutex
 }
 
@@ -65,6 +67,7 @@ func (v *activity) record() *attemptLog {
 	v.jobMu.Lock()
 	defer v.jobMu.Unlock()
 	v.principal = &attemptLog{}
+	v.turn++
 	return v.principal
 }
 
@@ -74,10 +77,13 @@ func (v *activity) recording() *attemptLog {
 	return v.principal
 }
 
-func (v *activity) stopRecording() {
+func (v *activity) stopRecording() (prefix string, turn int) {
 	v.jobMu.Lock()
 	defer v.jobMu.Unlock()
+	prefix = v.replyPrefix[""]
+	delete(v.replyPrefix, "")
 	v.principal = nil
+	return prefix, v.turn
 }
 
 func (v *activity) setWork(w tui.Work) {
@@ -149,6 +155,36 @@ func (v *activity) report(jobID string, ev harness.ActivityEvent) {
 		v.ui.SetActivity(ev.ID, ev.Label, ev.Done)
 		return
 	}
+	v.reportJob(jobID, tui.JobActivity{ID: ev.ID, Label: ev.Label, Done: ev.Done})
+}
+
+func (v *activity) message(jobID, speaker string, m harness.LiveMessage) {
+	v.jobMu.Lock()
+	if m.ReplyPrefix != "" {
+		if v.replyPrefix == nil {
+			v.replyPrefix = make(map[string]string)
+		}
+		v.replyPrefix[jobID] = m.ReplyPrefix
+	}
+	turn := v.turn
+	v.jobMu.Unlock()
+	text := tui.Unshown(m.Text, "")
+	switch {
+	case text == "":
+	case jobID != "":
+		v.reportJob(jobID, tui.JobActivity{Text: text})
+	default:
+		v.ui.Add(tui.Entry{Role: tui.RoleCommentary, Title: speaker, Text: text, Turn: turn})
+	}
+}
+
+func (v *activity) startJob(id string) {
+	v.jobMu.Lock()
+	delete(v.replyPrefix, id)
+	v.jobMu.Unlock()
+}
+
+func (v *activity) reportJob(jobID string, ev tui.JobActivity) {
 	v.jobMu.Lock()
 	if v.jobActivity == nil {
 		v.jobActivity = map[string][]tui.JobActivity{}
@@ -163,8 +199,8 @@ func (v *activity) report(jobID string, ev harness.ActivityEvent) {
 		if ev.Label != "" {
 			list[i].Label = ev.Label
 		}
-	} else if ev.Label != "" {
-		v.jobActivity[jobID] = append(list, tui.JobActivity{ID: ev.ID, Label: ev.Label, Done: ev.Done})
+	} else if ev.Label != "" || ev.Text != "" {
+		v.jobActivity[jobID] = append(list, ev)
 	}
 	v.jobMu.Unlock()
 	v.publish()
@@ -183,6 +219,7 @@ func (v *activity) publish() {
 			State:         string(j.State),
 			Observed:      j.Observed,
 			Result:        j.Result,
+			ReplyPrefix:   v.replyPrefix[j.ID],
 			Error:         j.Error,
 			Denied:        slices.Clone(j.Denied),
 			Activity:      slices.Clone(v.jobActivity[j.ID]),
@@ -200,6 +237,7 @@ func (v *activity) publish() {
 func (v *activity) reset() {
 	v.jobMu.Lock()
 	v.jobActivity = nil
+	v.replyPrefix = nil
 	v.jobMu.Unlock()
 }
 

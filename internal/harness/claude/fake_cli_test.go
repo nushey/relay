@@ -279,6 +279,10 @@ func TestClaudeProcess(t *testing.T) {
 		}
 		finishTurn(decoder, scenario)
 		os.Exit(0)
+	case "held-success", "held-error", "held-cancel":
+		heldProcess(scenario)
+		finishTurn(decoder, scenario)
+		os.Exit(0)
 	case "question", "question-cancel", "question-secret":
 		questionProcess(decoder, scenario)
 		os.Exit(0)
@@ -492,6 +496,34 @@ func questionProcess(decoder *json.Decoder, scenario string) {
 	fmt.Println(`{"type":"system","subtype":"init","session_id":"question-id"}`)
 	fmt.Println(`{"type":"result","subtype":"success","result":"finished","session_id":"question-id"}`)
 	finishTurn(decoder, scenario)
+}
+
+func heldProcess(scenario string) {
+	text := func(id, value string) {
+		fmt.Printf(`{"type":"assistant","message":{"id":%q,"content":[{"type":"text","text":%q}]}}`+"\n", id, value)
+	}
+	hidden := func() {
+		fmt.Println(`{"type":"assistant","parent_tool_use_id":"child","message":{"id":"c","content":[{"type":"text","text":"nested"}]}}`)
+		fmt.Println(`{"type":"assistant","message":{"id":"s","model":"<synthetic>","content":[{"type":"text","text":"synthetic"}]}}`)
+		fmt.Println(`{"type":"assistant","error":"server_error","message":{"id":"e","content":[{"type":"text","text":"failure"}]}}`)
+		fmt.Println(`{"type":"user","parent_tool_use_id":"child","message":{"content":"child feedback"}}`)
+	}
+	fmt.Println(`{"type":"assistant","message":{"id":"m1","content":[{"type":"thinking","thinking":"private"}]}}`)
+	text("m1", "Found test-secret.")
+	hidden()
+	switch scenario {
+	case "held-error":
+		fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true}`)
+	case "held-cancel":
+		fmt.Println(`{"type":"control_request","request_id":"stop","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"file.txt"}}}`)
+	default:
+		fmt.Println(`{"type":"user","message":{"content":"Stop hook feedback"}}`)
+		text("m2", "The fix is in place.")
+		hidden()
+		text("m3", "Risks: none.")
+		text("m3", "Risks: none.")
+		fmt.Println(`{"type":"result","subtype":"success","result":"Risks: none."}`)
+	}
 }
 
 func runTestTurn(ctx context.Context, command launcher, args []string, expected, task string, options harness.Options, server string) (string, string, string, error) {
