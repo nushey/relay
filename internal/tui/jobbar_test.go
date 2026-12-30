@@ -58,11 +58,12 @@ func TestParallelJobMetadataAndWorkers(t *testing.T) {
 	m.Update(workMsg{Agent: "Subagent · fake/m", Tool: "Read x", Workers: 3, Cancel: func() {}})
 	m.Update(jobsMsg{{ID: "j1", Target: "fake/m", State: "completed", Access: "read", ConflictFiles: []string{"a b.txt"}, WorktreePath: "/wt/j1", PatchPath: "/patches/j1.patch"}})
 	view := m.View().Content
-	for _, want := range []string{"3 subagents running · Read x", "fake/m (read)"} {
+	for _, want := range []string{"3 subagents running", "fake/m (read)"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view missing %q:\n%s", want, view)
 		}
 	}
+	assertOmits(t, view, "Read x")
 	detail := strings.Join(m.renderJobDetail(m.jobs[0], 100), "\n")
 	for _, want := range []string{"read access", "a b.txt", "/wt/j1", "/patches/j1.patch"} {
 		if !strings.Contains(detail, want) {

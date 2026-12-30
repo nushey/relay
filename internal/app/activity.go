@@ -111,6 +111,8 @@ func (v *activity) setWorkers(count int, label string) {
 		}
 		if count > 0 {
 			v.work.Agent = label
+		} else if v.work.Workers > 0 {
+			v.work.Agent = "Orchestrator"
 		}
 		v.work.Workers = count
 		return true
@@ -175,9 +177,6 @@ func (v *activity) publish() {
 	v.jobMu.Lock()
 	var views []tui.JobView
 	for _, j := range jobs {
-		if !isActiveJob(j.State) {
-			continue
-		}
 		views = append(views, tui.JobView{
 			ID:            j.ID,
 			Target:        formatTarget(j.Harness, j.Model, ""),

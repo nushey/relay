@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -114,4 +115,76 @@ func TestWorktreeSetupFailure(t *testing.T) {
 		t.Fatal(launched.Load(), err)
 	}
 	r.expectWorktrees(t, 0)
+}
+
+func TestWorktreeProvisioningActivity(t *testing.T) {
+	for name, test := range map[string]struct {
+		setup  string
+		phases []string
+	}{
+		"without setup": {"", []string{"wt"}},
+		"setup":         {"echo ready", []string{"wt", "setup"}},
+		"failing setup": {"exit 3", []string{"wt", "setup"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := writerApp(t, func(context.Context, harness.Options, string) (string, error) {
+				return "done", nil
+			}, []string{"a", "b"})
+			r.modes.current = harness.ModeYolo
+			if test.setup != "" {
+				commitFiles(t, map[string]string{".relay/worktree.json": `{"setup":"` + test.setup + `"}`})
+			}
+			var events []harness.ActivityEvent
+			var tools []string
+			ui := r.ui
+			ui.Activity = func(id, label string, done bool) {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				events = append(events, harness.ActivityEvent{ID: id, Label: label, Done: done})
+			}
+			ui.Work = func(w tui.Work) {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				tools = append(tools, w.Tool)
+			}
+			r.setUI(ui)
+			r.run(t, "write")
+
+			labels := map[string]string{"wt": "Preparing worktrees…", "setup": "Running worktree setup…"}
+			for _, task := range []string{"a", "b"} {
+				id := r.job(t, task).ID
+				var got, want []harness.ActivityEvent
+				for _, ev := range events {
+					if strings.HasPrefix(ev.ID, "provision-") && strings.HasSuffix(ev.ID, "-"+id) {
+						got = append(got, ev)
+					}
+				}
+				for _, phase := range test.phases {
+					start := harness.ActivityEvent{ID: "provision-" + phase + "-" + id, Label: labels[phase]}
+					done := start
+					done.Done = true
+					want = append(want, start, done)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("job %s activity = %+v, want %+v\n%s", task, got, want, r.log())
+				}
+			}
+			if slices.ContainsFunc(tools, func(tool string) bool { return tool != "" }) {
+				t.Fatalf("provisioning reached the composer: %q", tools)
+			}
+			saved, _, err := r.store.List()
+			if err != nil || len(saved) != 1 {
+				t.Fatal(saved, err)
+			}
+			data, err := json.Marshal(saved[0].Entries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, label := range labels {
+				if strings.Contains(string(data), label) {
+					t.Fatalf("activity persisted: %s", data)
+				}
+			}
+		})
+	}
 }

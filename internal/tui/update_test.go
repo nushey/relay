@@ -10,7 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func TestWorkShowsAgentToolAndElapsedTime(t *testing.T) {
+func TestWorkShowsAgentAndElapsedTime(t *testing.T) {
 	m := &model{width: 80, height: 24}
 	cancel := func() {}
 	if _, cmd := m.Update(workMsg{Agent: "Orchestrator · claude/one", Cancel: cancel}); cmd == nil || !m.ticking {
@@ -19,11 +19,12 @@ func TestWorkShowsAgentToolAndElapsedTime(t *testing.T) {
 	m.Update(tickMsg(m.started.Add(65 * time.Second)))
 	m.Update(workMsg{Agent: "Subagent · codex/two", Tool: "Command: go test ./... " + strings.Repeat("long ", 40), Cancel: cancel})
 	view := m.View().Content
-	for _, want := range []string{"Working 1m5s", "Subagent · codex/two · Command: go test ./..."} {
+	for _, want := range []string{"Working 1m5s", "Subagent · codex/two"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q:\n%s", want, view)
 		}
 	}
+	assertOmits(t, view, "go test")
 	m.Update(workMsg{})
 	if _, cmd := m.Update(tickMsg(time.Now())); cmd != nil || m.ticking {
 		t.Fatal("clock kept running without work")

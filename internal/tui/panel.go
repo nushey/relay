@@ -185,11 +185,11 @@ func (m *model) composerChrome(width int, framed bool) (title, hints string, bor
 	}
 	if m.work.Cancel != nil {
 		title = m.work.Agent
-		if m.work.Workers > 1 {
+		switch {
+		case m.work.Workers > 1:
 			title = fmt.Sprintf("%d subagents running", m.work.Workers)
-		}
-		if m.work.Tool != "" {
-			title += " · " + m.work.Tool
+		case m.work.Workers == 1:
+			title = "1 subagent running"
 		}
 		if framed {
 			title = modeStyle.Render(mode) + styleDim.Render(strings.TrimPrefix(clip(mode+" · "+title, max(1, width-6)), mode))
