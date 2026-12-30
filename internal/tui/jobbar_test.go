@@ -205,22 +205,35 @@ func TestJobBarFitsEveryWidth(t *testing.T) {
 							lead = fmt.Sprintf("+%d ", skipped)
 						}
 						after := hidden - skipped
-						room := width - keep
+						lastRow := spans[len(spans)-1].row
+						rowLead := 0
+						if lastRow == 0 {
+							rowLead = cells(lead)
+						}
+						lastKeep := 0
+						for k := len(spans) - 1; k >= 0 && spans[k].row == lastRow; k-- {
+							idw := cells(spans[k].id)
+							if selected >= 0 && spans[k].id == m.selectedJobID {
+								idw = cells("▸ " + spans[k].id)
+							}
+							lastKeep = max(lastKeep, idw)
+						}
+						room := width - lastKeep
 						more := fmt.Sprintf("+%d more", after)
 						combined := fmt.Sprintf("+%d more", hidden)
 						switch {
-						case after > 0 && cells(lead)+jobChipGap+cells(more) <= room:
-							if skipped > 0 && !strings.HasPrefix(joined, lead) {
+						case after > 0 && rowLead+jobChipGap+cells(more) <= room:
+							if skipped > 0 && cells(lead) <= width-keep && !strings.HasPrefix(joined, lead) {
 								t.Fatalf("missing +%d lead at %s", skipped, where)
 							}
 							if !strings.HasSuffix(joined, more) {
 								t.Fatalf("missing +%d more at %s", after, where)
 							}
-						case after > 0 && skipped > 0 && jobChipGap+cells(combined) <= room:
+						case after > 0 && lastRow == 0 && skipped > 0 && jobChipGap+cells(combined) <= room:
 							if !strings.HasSuffix(joined, combined) {
 								t.Fatalf("missing combined +%d more at %s", hidden, where)
 							}
-						case skipped > 0 && cells(lead) <= room:
+						case skipped > 0 && cells(lead) <= width-keep:
 							if !strings.HasPrefix(joined, lead) {
 								t.Fatalf("missing +%d lead at %s", skipped, where)
 							}
@@ -248,6 +261,33 @@ func TestJobBarKeepsSelectedIDOverIndicators(t *testing.T) {
 	rows2, _, _ := m2.jobBarLayout(16, 10, 3)
 	if len(rows2) != 1 || lipgloss.Width(rows2[0]) > 16 || ansi.Strip(rows2[0]) != "job-100  +2 more" {
 		t.Fatalf("multi-digit rows = %q, want %q", ansi.Strip(strings.Join(rows2, "\n")), "job-100  +2 more")
+	}
+
+	m3 := &model{width: 16, height: 10, jobs: numberedJobs(10, "running"), selectedJobID: "job-2"}
+	rows3, _, _ := m3.jobBarLayout(16, 10, 3)
+	if len(rows3) != 1 || lipgloss.Width(rows3[0]) > 16 || ansi.Strip(rows3[0]) != "▸ job-2  +9 more" {
+		t.Fatalf("ten-job rows = %q, want %q", ansi.Strip(strings.Join(rows3, "\n")), "▸ job-2  +9 more")
+	}
+
+	wrappedMulti := make([]JobView, 6)
+	for i := range wrappedMulti {
+		wrappedMulti[i] = JobView{ID: fmt.Sprintf("job-%d", 100+i), Target: "claude/claude-sonnet-5-6", State: "running"}
+	}
+	m4 := &model{width: 16, height: 30, jobs: wrappedMulti, selectedJobID: "job-101"}
+	rows4, _, _ := m4.jobBarLayout(16, 30, 3)
+	if len(rows4) != 3 || !strings.HasPrefix(ansi.Strip(rows4[0]), "+1 ▸ job-101") || ansi.Strip(rows4[2]) != "job-103  +2 more" {
+		t.Fatalf("wrapped multi-digit rows = %q", ansi.Strip(strings.Join(rows4, "\n")))
+	}
+
+	mixedIDs := []JobView{
+		{ID: "job-999", Target: "claude/claude-sonnet-5-6", State: "running"},
+		{ID: "job-1000", Target: "claude/claude-sonnet-5-6", State: "running"},
+		{ID: "job-1001", Target: "claude/claude-sonnet-5-6", State: "running"},
+	}
+	m5 := &model{width: 16, height: 10, jobs: mixedIDs}
+	rows5, _, _ := m5.jobBarLayout(16, 10, 3)
+	if len(rows5) != 1 || lipgloss.Width(rows5[0]) > 16 || ansi.Strip(rows5[0]) != "job-999  +2 more" {
+		t.Fatalf("mixed-id rows = %q, want %q", ansi.Strip(strings.Join(rows5, "\n")), "job-999  +2 more")
 	}
 }
 

@@ -79,24 +79,29 @@ func (m *model) renderJobBar(width, maxRows int) ([]string, []jobSpan) {
 	first := 0
 	for ; ; first++ {
 		lead, more = "", ""
-		keep := idWidths[first]
-		for _, w := range idWidths[first:] {
-			keep = max(keep, w)
-		}
 		if first > 0 {
 			lead = fmt.Sprintf("+%d ", first)
 		}
-		if cells(lead) > width-keep {
+		if cells(lead) > width-idWidths[first] {
 			lead = ""
 		}
 		rest := sizes[first:]
 		spans = packChips(rest, width, maxRows, cells(lead), 0)
 		if len(spans) < len(rest) {
-			tail := jobChipGap + cells(fmt.Sprintf("+%d more", len(rest)))
-			room := width - keep
-			if cells(lead)+tail > room {
-				combined := jobChipGap + cells(fmt.Sprintf("+%d more", len(jobs)))
-				if first > 0 && combined <= room {
+			lastRow := spans[len(spans)-1].row
+			lastKeep := 0
+			for k := len(spans) - 1; k >= 0 && spans[k].row == lastRow; k-- {
+				lastKeep = max(lastKeep, idWidths[first+k])
+			}
+			rowLead := 0
+			if lastRow == 0 {
+				rowLead = cells(lead)
+			}
+			tail := jobChipGap + cells(fmt.Sprintf("+%d more", len(rest)-1))
+			room := width - lastKeep
+			if rowLead+tail > room {
+				combined := jobChipGap + cells(fmt.Sprintf("+%d more", len(jobs)-1))
+				if lastRow == 0 && first > 0 && combined <= room {
 					lead, tail = "", combined
 				} else {
 					tail = 0
