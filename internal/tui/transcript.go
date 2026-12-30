@@ -58,14 +58,16 @@ func (m *model) rows() []string {
 	var rows []string
 	hidden := m.pendingPermission()
 	previous := Role(-1)
+	previousStatus := false
 	for idx, entry := range m.entries {
 		if idx == hidden {
 			continue
 		}
-		if previous >= 0 && !(entry.Role == RoleSystem && previous == RoleSystem) && !(entry.Role == RoleActivity && previous == RoleActivity) {
+		status := entry.Role == RoleSubagent && entry.Text == ""
+		if previous >= 0 && !(entry.Role == RoleSystem && previous == RoleSystem) && !(entry.Role == RoleActivity && previous == RoleActivity) && !(status && previousStatus) {
 			rows = append(rows, "")
 		}
-		previous = entry.Role
+		previous, previousStatus = entry.Role, status
 		switch entry.Role {
 		case RoleActivity:
 			label := entry.Title

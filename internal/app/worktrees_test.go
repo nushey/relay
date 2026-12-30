@@ -156,3 +156,175 @@ func TestCleanKeepsOtherSessionsWorktrees(t *testing.T) {
 		t.Fatalf("job = %+v", r.conversation.history.Jobs[0])
 	}
 }
+
+func TestWorktreeAndPatchNamesAreScopedToTheSession(t *testing.T) {
+	r := writerApp(t, func(_ context.Context, options harness.Options, task string) (string, error) {
+		return "done", put(options.WorkDir, "base.txt", task+"\n")
+	}, []string{"a", "b"})
+	r.run(t, "write")
+	prefix := r.conversation.id()[:8] + "-"
+	a, b := r.job(t, "a"), r.job(t, "b")
+	if filepath.Base(a.PatchPath) != prefix+"job-1.patch" || filepath.Base(b.PatchPath) != prefix+"job-2.patch" {
+		t.Fatalf("patches = %q, %q", a.PatchPath, b.PatchPath)
+	}
+	if filepath.Base(b.WorktreePath) != r.conversation.id()+"-job-2" {
+		t.Fatalf("worktree = %q\n%s", b.WorktreePath, r.log())
+	}
+}
+
+func TestWorktreeSessionsSharingAJobID(t *testing.T) {
+	r := writerApp(t, nil)
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := strings.TrimSpace(testkit.Git(t, "rev-parse", "HEAD"))
+	if err := os.MkdirAll(r.store.WorktreesDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	create := func(sessionID string) (string, string) {
+		r.conversation.history = session.History{ID: sessionID}
+		wt, _, err := changes.PrepareWorktree(t.Context(), root, head, r.newWorktreeDir("job-1"), changes.WorktreeConfig{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		patch, err := r.savePatch("job-1", []byte(sessionID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wt.Dir, patch
+	}
+	crashed := func(sessionID string) session.History {
+		return session.History{ID: sessionID, Jobs: []session.Job{{ID: "job-1", State: session.StateIntegrating}}}
+	}
+	recovered := func(sessionID string) string {
+		h := crashed(sessionID)
+		r.recoverWorktrees(&h)
+		return h.Jobs[0].WorktreePath
+	}
+	const first, second = "aaaaaaaa-session-one", "aaaaaaaa-session-two"
+	dirA, patchA := create(first)
+	if got := recovered(second); got != "" {
+		t.Fatalf("adopted another session's worktree: %q", got)
+	}
+	dirB, patchB := create(second)
+	if filepath.Base(dirA) != first+"-job-1" || filepath.Base(dirB) != second+"-job-1" {
+		t.Fatalf("worktrees = %q, %q", dirA, dirB)
+	}
+	if filepath.Base(patchA) != "aaaaaaaa-job-1.patch" || filepath.Base(patchB) != "aaaaaaaa-job-1-2.patch" {
+		t.Fatalf("patches = %q, %q", patchA, patchB)
+	}
+	expectFile(t, patchA, first)
+	expectFile(t, patchB, second)
+	if a, b := recovered(first), recovered(second); a != dirA || b != dirB {
+		t.Fatalf("recovered = %q, %q", a, b)
+	}
+
+	other := crashed(first)
+	if err := r.store.Save(&other); err != nil {
+		t.Fatal(err)
+	}
+	r.conversation.history = session.History{ID: second, Jobs: []session.Job{{ID: "job-1", State: session.StateCompleted, WorktreePath: dirB}}}
+	if err := r.store.Save(&r.conversation.history); err != nil {
+		t.Fatal(err)
+	}
+	r.prepareWorktrees(t.Context())
+	for _, dir := range []string{dirA, dirB} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatal("pruned a preserved worktree", err, r.log())
+		}
+	}
+	if _, err := r.command(t.Context(), "/clean"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dirA); err != nil {
+		t.Fatal("removed another session's worktree", err, r.log())
+	}
+	if _, err := os.Stat(dirB); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("kept the current session's worktree", err, r.log())
+	}
+}
+
+func sessionWorktree(t *testing.T, r *parallelRun, sessionID string) string {
+	t.Helper()
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(r.store.WorktreesDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	head := strings.TrimSpace(testkit.Git(t, "rev-parse", "HEAD"))
+	r.conversation.history = session.History{ID: sessionID}
+	wt, _, err := changes.PrepareWorktree(t.Context(), root, head, r.newWorktreeDir("job-1"), changes.WorktreeConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wt.Dir
+}
+
+func TestPrepareWorktreesKeepsOtherLaunchDirectories(t *testing.T) {
+	r := writerApp(t, nil)
+	saved, orphan := sessionWorktree(t, r, "sub-session"), sessionWorktree(t, r, "orphan-session")
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir("sub")
+	sub, err := session.OpenStore(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	if err := sub.Save(&session.History{ID: "sub-session", Jobs: []session.Job{{ID: "job-1", State: session.StateIntegrating}}}); err != nil {
+		t.Fatal(err)
+	}
+	r.prepareWorktrees(t.Context())
+	if _, err := os.Stat(saved); err != nil {
+		t.Fatal("pruned another launch directory's worktree", err, r.log())
+	}
+	if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("orphan survived", err, r.log())
+	}
+}
+
+func TestPrepareWorktreesSkipsPruningWhenSessionsAreUnreadable(t *testing.T) {
+	r := writerApp(t, nil)
+	orphan := sessionWorktree(t, r, "orphan-session")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(r.store.WorktreesDir()), "broken.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r.prepareWorktrees(t.Context())
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatal("pruned with unreadable sessions", err, r.log())
+	}
+	if log := r.log(); !strings.Contains(log, "Warning: could not prune worktrees: ") || !strings.Contains(log, "broken.json") {
+		t.Fatalf("log = %q", log)
+	}
+}
+
+func TestRecoverWorktreesFallsBackToLegacyNames(t *testing.T) {
+	r := writerApp(t, nil)
+	dir := func(name string) string {
+		path := filepath.Join(r.store.WorktreesDir(), name)
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	legacy, scoped := dir("abcdefghijkl"), dir("cccccccc-session-mnopqrstuvwx")
+	dir("mnopqrstuvwx")
+	dir("job-1")
+	h := session.History{ID: "cccccccc-session", Jobs: []session.Job{
+		{ID: "abcdefghijklmnop", State: session.StateIntegrating},
+		{ID: "mnopqrstuvwxyz", State: session.StateIntegrating},
+		{ID: "job-1", State: session.StateIntegrating},
+	}}
+	r.recoverWorktrees(&h)
+	if h.Jobs[0].WorktreePath != legacy || h.Jobs[1].WorktreePath != scoped || h.Jobs[2].WorktreePath != "" {
+		t.Fatalf("jobs = %+v", h.Jobs)
+	}
+}

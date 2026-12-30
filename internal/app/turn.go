@@ -65,7 +65,7 @@ func (a *app) runTurn(ctx context.Context, r turnRequest) error {
 	turnCtx, cancel := a.modes.beginTurn(ctx)
 	defer a.modes.endTurn(ctx)
 	defer cancel()
-	a.activity.setWork(tui.Work{Agent: "Orchestrator · " + a.conversation.target(), Cancel: cancel})
+	a.activity.setWork(tui.Work{Agent: "Orchestrator", Cancel: cancel})
 	defer func() { a.activity.setWork(tui.Work{}) }()
 	a.coord.Hooks = batchHooks{a, ctx}
 	run := &turnRun{app: a, ctx: ctx, turnCtx: turnCtx}
@@ -182,7 +182,7 @@ func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
 		return "", session.ErrNoOrchestrator
 	}
 	t.limits.use(name)
-	t.activity.working("Orchestrator · " + t.conversation.target())
+	t.activity.working("Orchestrator")
 	log := t.activity.record()
 	mode := cmp.Or(t.admitted, t.conversation.workMode())
 	t.admitted = ""
@@ -242,8 +242,8 @@ func (t *turnRun) show(j session.Job) {
 		return
 	}
 	label := jobLabel(j)
-	t.conversation.addEntry(session.Entry{Role: session.RoleSubagent, Title: label, Text: j.Result, JobID: j.ID})
-	t.ui.Entry(tui.RoleSubagent, label, j.Result)
+	t.conversation.addEntry(session.Entry{Role: session.RoleSubagent, Title: label, JobID: j.ID})
+	t.ui.Entry(tui.RoleSubagent, label, "")
 	if j.Error != "" {
 		t.errorMessage(j.Error)
 	}

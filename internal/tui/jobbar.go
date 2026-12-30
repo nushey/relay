@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func jobStateStyle(state string) lipgloss.Style {
@@ -29,71 +31,167 @@ func chipTarget(j JobView) string {
 	return j.Target
 }
 
-func (m *model) renderJobBar(width int) string {
-	if len(m.jobs) == 0 {
-		m.jobSpans = nil
-		return ""
+const maxJobBarRows = 3
+
+const jobChipGap = 2
+
+func (m *model) jobBarLayout(width, height, panelRows int) (rows []string, spans []jobSpan, gap int) {
+	free := height - headerRows(height) - panelRows - 1
+	maxRows := maxJobBarRows
+	if height < 12 {
+		maxRows = 1
 	}
-	selectedIdx := m.selectedJobIdx()
-	start := 0
-	if selectedIdx >= 0 {
-		total := 2
-		for i, j := range m.jobs {
-			chipPlain := fmt.Sprintf("[%d] %s · %s", i+1, chipTarget(j), j.State)
-			total += cells(chipPlain) + 2
-			if i == selectedIdx && total > width {
-				start = selectedIdx
-				break
-			}
+	rows, spans = m.renderJobBar(width, min(maxRows, max(1, free-1)))
+	if len(rows) > 0 && free > len(rows)+1 {
+		gap = 1
+	}
+	return rows, spans, gap
+}
+
+func (m *model) renderJobBar(width, maxRows int) ([]string, []jobSpan) {
+	selected := m.selectedJobIdx()
+	var jobs []JobView
+	var chips []string
+	var sizes []int
+	var idWidths []int
+	for i, j := range m.jobs {
+		if selected < 0 && !j.active() {
+			continue
 		}
+		id := cmp.Or(j.ID, fmt.Sprintf("job-%d", i+1))
+		chip := fmt.Sprintf("%s · %s · %s", id, chipTarget(j), j.State)
+		idWidth := cells(id)
+		if i == selected {
+			chip = "▸ " + chip
+			idWidth = cells("▸ " + id)
+		}
+		jobs = append(jobs, j)
+		chips = append(chips, chip)
+		sizes = append(sizes, cells(chip))
+		idWidths = append(idWidths, idWidth)
 	}
-	var parts []string
+	if len(jobs) == 0 {
+		return nil, nil
+	}
+
 	var spans []jobSpan
-	col := 2
-	for i := start; i < len(m.jobs); i++ {
-		if i > start {
-			if col+2 >= width {
+	var lead, more string
+	first := 0
+	for ; ; first++ {
+		lead, more = "", ""
+		if first > 0 {
+			lead = fmt.Sprintf("+%d ", first)
+		}
+		if cells(lead) > width-idWidths[first] {
+			lead = ""
+		}
+		rest := sizes[first:]
+		spans = packChips(rest, width, maxRows, cells(lead), 0)
+		if len(spans) < len(rest) {
+			lastRow := spans[len(spans)-1].row
+			lastKeep := 0
+			for k := len(spans) - 1; k >= 0 && spans[k].row == lastRow; k-- {
+				lastKeep = max(lastKeep, idWidths[first+k])
+			}
+			rowLead := 0
+			if lastRow == 0 {
+				rowLead = cells(lead)
+			}
+			tail := jobChipGap + cells(fmt.Sprintf("+%d more", len(rest)-1))
+			room := width - lastKeep
+			if rowLead+tail > room {
+				combined := jobChipGap + cells(fmt.Sprintf("+%d more", len(jobs)-1))
+				if lastRow == 0 && first > 0 && combined <= room {
+					lead, tail = "", combined
+				} else {
+					tail = 0
+				}
+			}
+			spans = packChips(rest, width, maxRows, cells(lead), tail)
+			if tail > 0 {
+				hidden := len(rest) - len(spans)
+				if lead == "" {
+					hidden += first
+				}
+				more = fmt.Sprintf("+%d more", hidden)
+			}
+		}
+		if selected < 0 || first == selected {
+			break
+		}
+		if k := selected - first; k < len(spans) && spans[k].end-spans[k].start == sizes[selected] {
+			break
+		}
+	}
+
+	rows := make([]string, spans[len(spans)-1].row+1)
+	rows[0] = styleMuted.Render(lead)
+	col := cells(lead)
+	for k := range spans {
+		sp := &spans[k]
+		j := jobs[first+k]
+		if k > 0 && sp.row != spans[k-1].row {
+			col = 0
+		}
+		plain := chips[first+k]
+		if size := sp.end - sp.start; size < sizes[first+k] {
+			marker := "…"
+			if size == idWidths[first+k] {
+				marker = ""
+			}
+			plain = ansi.Truncate(plain, size, marker)
+		}
+		sp.end = sp.start + cells(plain)
+		sp.id = j.ID
+		rows[sp.row] += strings.Repeat(" ", sp.start-col) + styleChip(plain, j.State, first+k == selected)
+		col = sp.end
+	}
+	if more != "" {
+		rows[len(rows)-1] += strings.Repeat(" ", jobChipGap) + styleMuted.Render(more)
+	}
+	return rows, spans
+}
+
+func packChips(sizes []int, width, maxRows, lead, tail int) []jobSpan {
+	var spans []jobSpan
+	row, col, gap := 0, lead, 0
+	for _, size := range sizes {
+		reserve := 0
+		if row == maxRows-1 {
+			reserve = tail
+		}
+		if gap > 0 && col+gap+size+reserve > width {
+			if row == maxRows-1 {
 				break
 			}
-			parts = append(parts, "  ")
-			col += 2
-		}
-		j := m.jobs[i]
-		selected := i == selectedIdx
-		prefix := fmt.Sprintf("[%d] ", i+1)
-		if selected {
-			prefix = fmt.Sprintf("▸[%d] ", i+1)
-		}
-		target := chipTarget(j)
-		chipPlain := prefix + target + " · " + j.State
-		avail := width - col
-		if avail <= 0 {
-			break
-		}
-		if cells(chipPlain) > avail {
-			clipped := clip(chipPlain, avail)
-			if selected {
-				parts = append(parts, stylePickerActive.Render(clipped))
-			} else {
-				parts = append(parts, styleMuted.Render(clipped))
+			row, col, gap = row+1, 0, 0
+			if row == maxRows-1 {
+				reserve = tail
 			}
-			spans = append(spans, jobSpan{start: col, end: col + cells(clipped), id: j.ID})
-			col += cells(clipped)
-			break
 		}
-		var styled string
-		if selected {
-			styled = stylePickerActive.Render(prefix+target) + styleDim.Render(" · ") + jobStateStyle(j.State).Render(j.State)
-		} else {
-			styled = styleDim.Render(prefix) + styleMuted.Render(target) + styleDim.Render(" · ") + jobStateStyle(j.State).Render(j.State)
-		}
-		parts = append(parts, styled)
-		w := cells(chipPlain)
-		spans = append(spans, jobSpan{start: col, end: col + w, id: j.ID})
-		col += w
+		start := col + gap
+		col = start + min(size, width-reserve-start)
+		spans = append(spans, jobSpan{row: row, start: start, end: col})
+		gap = jobChipGap
 	}
-	m.jobSpans = spans
-	return "  " + strings.Join(parts, "")
+	return spans
+}
+
+func styleChip(chip, state string, selected bool) string {
+	labelStyle := styleMuted
+	if selected {
+		labelStyle = stylePickerActive
+	}
+	head, found := strings.CutSuffix(chip, " · "+state)
+	if !found {
+		return labelStyle.Render(chip)
+	}
+	id, target, _ := strings.Cut(head, " · ")
+	label := labelStyle.Render(head)
+	if !selected {
+		label = styleDim.Render(id+" · ") + styleMuted.Render(target)
+	}
+	return label + styleDim.Render(" · ") + jobStateStyle(state).Render(state)
 }
 
 func (m *model) renderJobDetail(job JobView, width int) []string {

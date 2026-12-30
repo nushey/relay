@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -172,5 +173,29 @@ func TestLiveActivityLifecycleAndSpacing(t *testing.T) {
 	}
 	if m.entries[3].Done || m.entries[3].ID != "t1" || m.entries[3].Title != "Running go test second time" {
 		t.Fatalf("new t1 entry wrong: %+v", m.entries[3])
+	}
+}
+
+func TestStatusOnlySubagentEntriesStack(t *testing.T) {
+	m := &model{width: 80, height: 24}
+	m.addEntry(Entry{Role: RoleSubagent, Title: "[job-1] running"})
+	m.addEntry(Entry{Role: RoleSubagent, Title: "[job-2] running"})
+	m.addEntry(Entry{Role: RoleSubagent, Title: "Jobs", Text: "report"})
+	m.addEntry(Entry{Role: RoleSubagent, Title: "[job-1] completed"})
+	got := strings.Split(ansi.Strip(strings.Join(m.rows(), "\n")), "\n")
+	want := []string{
+		"▎ Subagent · [job-1] running",
+		"▎ Subagent · [job-2] running",
+		"",
+		"▎ Subagent · Jobs",
+		"  report",
+		"",
+		"▎ Subagent · [job-1] completed",
+	}
+	for i := range got {
+		got[i] = strings.TrimRight(got[i], " ")
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("rows = %q", got)
 	}
 }
