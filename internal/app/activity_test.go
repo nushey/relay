@@ -98,8 +98,8 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 		t.Fatal("jobs were never published")
 	}
 	last := published[len(published)-1]
-	if len(last) != 0 {
-		t.Fatalf("completed job stayed in live job bar = %+v", last)
+	if len(last) != 1 || last[0].State != "completed" || last[0].Result != "done" {
+		t.Fatalf("completed job not published with its result = %+v", last)
 	}
 	sawLiveActivityAndDenial := slices.ContainsFunc(published, func(list []tui.JobView) bool {
 		return len(list) == 1 &&
@@ -133,12 +133,12 @@ func TestLiveActivityRepeatedIDAppendsNewJobRow(t *testing.T) {
 	}
 }
 
-func TestPublishJobsShowsOnlyActiveSubsessions(t *testing.T) {
+func TestPublishJobsShowsEverySessionJob(t *testing.T) {
 	store := tempStore(t, false)
 	var lastJobs []tui.JobView
 	a := fakeApp(t, store, session.History{
 		Jobs: []session.Job{
-			{ID: "done", Harness: "fake", Model: "m", State: session.StateCompleted},
+			{ID: "done", Harness: "fake", Model: "m", State: session.StateCompleted, Result: "report"},
 			{ID: "fail", Harness: "fake", Model: "m", State: session.StateFailed},
 			{ID: "cancel", Harness: "fake", Model: "m", State: session.StateCancelled},
 			{ID: "pause", Harness: "fake", Model: "m", State: session.StatePaused},
@@ -153,8 +153,9 @@ func TestPublishJobsShowsOnlyActiveSubsessions(t *testing.T) {
 	for _, j := range lastJobs {
 		got = append(got, j.ID+":"+j.State)
 	}
-	if !slices.Equal(got, []string{"q:queued", "run:running", "int:integrating"}) {
-		t.Fatalf("published live jobs = %v, want [q:queued run:running int:integrating]", got)
+	want := []string{"done:completed", "fail:failed", "cancel:cancelled", "pause:paused", "q:queued", "run:running", "int:integrating"}
+	if !slices.Equal(got, want) || lastJobs[0].Result != "report" {
+		t.Fatalf("published jobs = %+v, want %v", lastJobs, want)
 	}
 }
 

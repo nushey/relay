@@ -7,9 +7,18 @@ import (
 )
 
 type jobSpan struct {
+	row   int
 	start int
 	end   int
 	id    string
+}
+
+func (j JobView) active() bool {
+	switch j.State {
+	case "queued", "running", "integrating":
+		return true
+	}
+	return false
 }
 
 func cloneJobs(jobs []JobView) []JobView {
@@ -63,9 +72,7 @@ func (m *model) setJobs(jobs []JobView) {
 	if m.selectedJobID != "" && m.selectedJobIdx() < 0 {
 		m.clearJobSelection()
 	}
-	if m.selectedJobIdx() >= 0 {
-		m.clampScroll()
-	}
+	m.clampScroll()
 }
 
 func (m *model) selectedJobIdx() int {
@@ -94,7 +101,7 @@ func (m *model) cycleJob() {
 	if cur < 0 {
 		target := len(m.jobs) - 1
 		for i := len(m.jobs) - 1; i >= 0; i-- {
-			if m.jobs[i].State == "running" {
+			if m.jobs[i].active() {
 				target = i
 				break
 			}
@@ -117,9 +124,9 @@ func (m *model) cycleJob() {
 }
 
 func (m *model) click(msg tea.MouseClickMsg) {
-	if msg.Button == tea.MouseLeft && m.jobBarRow >= 0 && msg.Y == m.jobBarRow {
+	if msg.Button == tea.MouseLeft && m.jobBarRow >= 0 {
 		for _, sp := range m.jobSpans {
-			if msg.X >= sp.start && msg.X < sp.end {
+			if msg.Y == m.jobBarRow+sp.row && msg.X >= sp.start && msg.X < sp.end {
 				if m.selectedJobID == sp.id {
 					m.clearJobSelection()
 				} else {

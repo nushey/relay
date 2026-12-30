@@ -258,7 +258,7 @@ func TestResumeSessionSwitchCancelActiveAndFallback(t *testing.T) {
 	if !slices.Equal(opened, []string{"fake/m:native-1"}) {
 		t.Fatalf("opened = %v, want [fake/m:native-1]", opened)
 	}
-	if a.conversation.history.ID != s1.ID || a.conversation.history.Jobs[0].State != session.StateInterrupted || len(lastJobs) != 0 {
+	if a.conversation.history.ID != s1.ID || a.conversation.history.Jobs[0].State != session.StateInterrupted || len(lastJobs) != 1 || lastJobs[0].ID != "j1" || lastJobs[0].State != string(session.StateInterrupted) {
 		t.Fatalf("selected history/jobs not restored properly: %+v lastJobs=%+v", a.conversation.history, lastJobs)
 	}
 	if !strings.Contains(output.String(), "first session") || !strings.Contains(output.String(), "marked 1 running job(s) as interrupted") || !strings.Contains(output.String(), principalPaused) {

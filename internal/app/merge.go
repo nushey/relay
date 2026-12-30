@@ -52,11 +52,15 @@ func (a *app) savePatch(jobID string, patch []byte) (string, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, jobID+".patch")
+	name := jobID
+	if id := a.conversation.id(); id != "" {
+		name = id[:min(len(id), 8)] + "-" + jobID
+	}
+	path := filepath.Join(dir, name+".patch")
 	for i := 2; ; i++ {
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if errors.Is(err, os.ErrExist) {
-			path = filepath.Join(dir, fmt.Sprintf("%s-%d.patch", jobID, i))
+			path = filepath.Join(dir, fmt.Sprintf("%s-%d.patch", name, i))
 			continue
 		}
 		if err != nil {

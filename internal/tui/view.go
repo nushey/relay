@@ -25,7 +25,7 @@ func (m *model) View() tea.View {
 		}
 	} else {
 		if len(m.jobs) > 0 {
-			hints = "F3 Jobs · " + hints
+			hints = jobsHint + hintSeparator + hints
 		}
 		if m.scroll > 0 {
 			hints = "↑ Scrolled · " + hints
@@ -41,13 +41,8 @@ func (m *model) View() tea.View {
 		screen = append(screen, styleBorderDim.Render(strings.Repeat("─", width)))
 	}
 
-	jobBar := m.renderJobBar(width)
-	barLines := 0
-	if jobBar != "" {
-		barLines = 1
-	}
-
-	space := max(0, height-len(screen)-barLines-len(panel)-1)
+	jobBar, jobSpans, jobGap := m.jobBarLayout(width, height, len(panel))
+	space := max(0, height-len(screen)-jobGap-len(jobBar)-len(panel)-1)
 	if jobIdx >= 0 {
 		rows := m.renderJobDetail(m.jobs[jobIdx], width)
 		top := max(0, min(m.jobScroll, max(0, len(rows)-space)))
@@ -62,12 +57,11 @@ func (m *model) View() tea.View {
 		screen = appendPadded(screen, rows[top:bottom], space)
 	}
 
-	if jobBar != "" {
-		m.jobBarRow = len(screen)
-		screen = append(screen, jobBar)
-	} else {
-		m.jobBarRow = -1
-		m.jobSpans = nil
+	m.jobBarRow, m.jobSpans = -1, nil
+	if len(jobBar) > 0 {
+		screen = appendPadded(screen, nil, jobGap)
+		m.jobBarRow, m.jobSpans = len(screen), jobSpans
+		screen = append(screen, jobBar...)
 	}
 
 	panelTop := len(screen)
@@ -138,11 +132,16 @@ func (m *model) renderHeader(width int) string {
 
 const hintSeparator = " · "
 
+const jobsHint = "F3 Jobs"
+
 func (m *model) renderStatus(width int, hints string) string {
 	var notices, regular []string
+	jobs := false
 	for hint := range strings.SplitSeq(hints, hintSeparator) {
 		switch hint {
 		case "":
+		case jobsHint:
+			jobs = true
 		case "Press Ctrl+C again to quit", "↑ Scrolled", "Esc Cancel turn":
 			notices = append(notices, hint)
 		default:
@@ -154,6 +153,10 @@ func (m *model) renderStatus(width int, hints string) string {
 	margin := max(0, min(2, width-cells(mode)))
 	left := strings.Repeat(" ", margin) + modeStyled
 	leftWidth := margin + cells(mode)
+
+	if jobs && len(notices) == 0 && leftWidth+2+cells(jobsHint) <= width {
+		notices, jobs = []string{jobsHint}, false
+	}
 
 	notice := strings.Join(notices, hintSeparator)
 	reserved := 0
@@ -181,6 +184,10 @@ func (m *model) renderStatus(width int, hints string) string {
 		}
 	}
 	complete := strings.Count(ansi.Strip(figures), hintSeparator) == wanted
+	unclipped := notice == strings.Join(notices, hintSeparator)
+	if next := notice + hintSeparator + jobsHint; jobs && unclipped && notice != "" && leftWidth+figuresWidth+2+cells(next) <= width {
+		notices, notice, reserved = append(notices, jobsHint), next, 2+cells(next)
+	}
 
 	full := m.status.Repo
 	if full != "" && m.status.Branch != "" {
@@ -210,7 +217,7 @@ func (m *model) renderStatus(width int, hints string) string {
 	}
 
 	right := notice
-	if complete && notice == strings.Join(notices, hintSeparator) {
+	if complete && unclipped {
 		for _, hint := range regular {
 			next := hint
 			if right != "" {

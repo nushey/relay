@@ -108,7 +108,7 @@ func TestCancelledTurnReturnsToChat(t *testing.T) {
 	if err := a.chat(t.Context(), "delegate"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"Orchestrator · fake/m", "Subagent · fake/m", ""}; !reflect.DeepEqual(slices.Compact(agents)[4:], want) {
+	if want := []string{"Orchestrator", "Subagent · fake/m", "Orchestrator", ""}; !reflect.DeepEqual(slices.Compact(agents)[4:], want) {
 		t.Fatalf("work shown for %q", agents)
 	}
 	job := a.conversation.history.Jobs[0]
@@ -579,5 +579,68 @@ func TestHistoryReadsDuringTurnsAndPausesChangeNothing(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("delegations = %q, want %q", got, want)
+	}
+}
+
+func TestWorkLabelOmitsOrchestratorTarget(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, func(*app, string) (string, error) { return "reply", nil }, nil)
+	var labels []string
+	a.setUI(tui.UI{Work: func(w tui.Work) { labels = append(labels, w.Agent) }})
+	if err := a.chat(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Compact(labels); !slices.Equal(got, []string{"Orchestrator", ""}) {
+		t.Fatalf("work labels = %q", got)
+	}
+}
+
+func TestTurnShowsOnlySubagentStatusLines(t *testing.T) {
+	r := parallelApp(t, false, session.AccessRead, []string{"ok", "bad"}, func(_ context.Context, _ harness.Options, task string) (string, error) {
+		if taskName(task) == "bad" {
+			return "", errors.New("worker broke")
+		}
+		return "full report", nil
+	})
+	var views []tui.JobView
+	ui := r.ui
+	ui.Jobs = func(jobs []tui.JobView) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		views = jobs
+	}
+	r.setUI(ui)
+	r.run(t, "go")
+
+	ok, bad := r.job(t, "ok"), r.job(t, "bad")
+	if ok.Result != "full report" || !strings.Contains(bad.Error, "worker broke") {
+		t.Fatalf("jobs = %+v", r.conversation.history.Jobs)
+	}
+	lines := map[string]string{}
+	for _, e := range r.conversation.history.Entries {
+		if strings.Contains(e.Text, "full report") {
+			t.Fatalf("result leaked into history entry %+v", e)
+		}
+		if e.Role == session.RoleSubagent {
+			if e.Text != "" {
+				t.Fatalf("subagent entry has a body: %+v", e)
+			}
+			lines[e.JobID] = e.Title
+		}
+	}
+	if lines[ok.ID] != jobLabel(ok) || lines[bad.ID] != jobLabel(bad) || count(r.conversation.history.Entries, bad.Error) != 1 {
+		t.Fatalf("entries = %+v", r.conversation.history.Entries)
+	}
+	if strings.Contains(r.log(), "full report") || !strings.Contains(r.log(), jobLabel(ok)) || !strings.Contains(r.log(), bad.Error) {
+		t.Fatalf("live output:\n%s", r.log())
+	}
+	if looked, err := r.coord.Lookup(ok.ID); err != nil || looked.Result != "full report" {
+		t.Fatal(looked.Result, err)
+	}
+	if !slices.ContainsFunc(views, func(v tui.JobView) bool { return v.ID == ok.ID && v.Result == "full report" }) {
+		t.Fatalf("published jobs = %+v", views)
+	}
+	r.jobsCommand()
+	if !strings.Contains(r.log(), "full report") {
+		t.Fatalf("/jobs omitted the result:\n%s", r.log())
 	}
 }

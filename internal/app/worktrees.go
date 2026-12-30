@@ -13,8 +13,20 @@ import (
 	"github.com/nushey/relay/internal/session"
 )
 
-func worktreeName(jobID string) string {
-	return jobID[:min(len(jobID), 12)]
+func worktreeName(sessionID, jobID string) string {
+	name := jobID[:min(len(jobID), 12)]
+	if sessionID == "" {
+		return name
+	}
+	return sessionID + "-" + name
+}
+
+func integratingWorktreeNames(sessionID, jobID string) []string {
+	names := []string{worktreeName(sessionID, jobID)}
+	if !strings.HasPrefix(jobID, "job-") {
+		names = append(names, worktreeName("", jobID))
+	}
+	return names
 }
 
 func (a *app) prepareWorktrees(ctx context.Context) {
@@ -24,7 +36,7 @@ func (a *app) prepareWorktrees(ctx context.Context) {
 		return
 	}
 	a.coord.WorktreesSupported = changes.CheckMergeTreeSupport(ctx) == nil
-	sessions, _, err := a.store.List()
+	sessions, err := a.projectSessions()
 	if err != nil {
 		a.fail("Warning: could not prune worktrees: " + err.Error())
 		return
@@ -33,7 +45,7 @@ func (a *app) prepareWorktrees(ctx context.Context) {
 	for _, h := range append(sessions, a.conversation.snapshot()) {
 		for _, job := range h.Jobs {
 			if job.State == session.StateIntegrating {
-				keep = append(keep, worktreeName(job.ID))
+				keep = append(keep, integratingWorktreeNames(h.ID, job.ID)...)
 			}
 			if job.WorktreePath != "" {
 				keep = append(keep, filepath.Base(job.WorktreePath))
@@ -45,6 +57,14 @@ func (a *app) prepareWorktrees(ctx context.Context) {
 	}
 }
 
+func (a *app) projectSessions() ([]session.History, error) {
+	sessions, skipped, err := a.store.ListProject()
+	if err == nil && len(skipped) > 0 {
+		err = errors.New(strings.Join(skipped, ", "))
+	}
+	return sessions, err
+}
+
 func (a *app) recoverWorktrees(h *session.History) {
 	for i, job := range h.Jobs {
 		if job.State != session.StateIntegrating {
@@ -53,9 +73,12 @@ func (a *app) recoverWorktrees(h *session.History) {
 		if job.WorktreePath != "" {
 			continue
 		}
-		dir := filepath.Join(a.store.WorktreesDir(), worktreeName(job.ID))
-		if info, err := os.Lstat(dir); err == nil && info.IsDir() {
-			h.Jobs[i].WorktreePath = dir
+		for _, name := range integratingWorktreeNames(h.ID, job.ID) {
+			dir := filepath.Join(a.store.WorktreesDir(), name)
+			if info, err := os.Lstat(dir); err == nil && info.IsDir() {
+				h.Jobs[i].WorktreePath = dir
+				break
+			}
 		}
 	}
 }
@@ -75,13 +98,9 @@ func (a *app) preservedWorktrees() []string {
 }
 
 func (a *app) cleanableWorktrees() []string {
-	sessions, skipped, err := a.store.ListProject()
-	if err != nil || len(skipped) > 0 {
-		reason := strings.Join(skipped, ", ")
-		if err != nil {
-			reason = err.Error()
-		}
-		a.fail("Warning: kept orphaned worktrees because saved sessions could not be read: " + reason)
+	sessions, err := a.projectSessions()
+	if err != nil {
+		a.fail("Warning: kept orphaned worktrees because saved sessions could not be read: " + err.Error())
 		return a.sessionWorktrees()
 	}
 	activeID := a.conversation.id()
@@ -95,7 +114,7 @@ func (a *app) cleanableWorktrees() []string {
 				dirs = append(dirs, job.WorktreePath)
 			}
 			if job.State == session.StateIntegrating {
-				names = append(names, worktreeName(job.ID))
+				names = append(names, integratingWorktreeNames(h.ID, job.ID)...)
 			}
 		}
 	}

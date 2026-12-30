@@ -6,8 +6,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nushey/relay/internal/harness"
@@ -16,16 +14,9 @@ import (
 )
 
 func configureDemo(a *app) {
-	var jobSeq atomic.Int64
-	var initID sync.Once
 	a.discoverAll = demoDiscovery
 	a.usage = demoUsage
 	a.principal = func(_ context.Context, name, model, resume string) (harness.Agent, error) {
-		initID.Do(func() {
-			if a.coord != nil {
-				a.coord.NewID = func() string { return fmt.Sprintf("job-%d", jobSeq.Add(1)) }
-			}
-		})
 		if model == "" {
 			model = a.coord.Models()[name][0]
 		}

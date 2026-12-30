@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestMouseWheelAndArrowScrolling(t *testing.T) {
@@ -76,5 +78,33 @@ func TestMouseWheelAndArrowScrolling(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 	if m.scroll <= 1 {
 		t.Fatalf("pgup should scroll by page, got scroll=%d", m.scroll)
+	}
+}
+
+func TestPageStepMatchesViewportWithWrappedJobBar(t *testing.T) {
+	var lines []string
+	for i := range 60 {
+		lines = append(lines, fmt.Sprintf("row-%02d", i))
+	}
+	for _, height := range []int{9, 12, 14, 24} {
+		for _, selected := range []string{"", "job-8"} {
+			m := &model{width: 50, height: height, jobBarRow: -1}
+			m.Update(entryMsg{Role: RoleSystem, Text: strings.Join(lines, "\n")})
+			jobs := numberedJobs(8, "running")
+			jobs[7].Result = strings.Join(lines, "\n\n")
+			m.Update(jobsMsg(jobs))
+			m.selectedJobID = selected
+			view := strings.Split(ansi.Strip(m.View().Content), "\n")
+			if m.jobBarRow < 0 || len(view) != height {
+				t.Fatalf("height %d selected %q: bar row %d, %d lines", height, selected, m.jobBarRow, len(view))
+			}
+			space := m.jobBarRow - headerRows(height)
+			if view[m.jobBarRow-1] == "" {
+				space--
+			}
+			if got := m.pageStep(); got != max(1, space) {
+				t.Fatalf("height %d selected %q: pageStep = %d, viewport = %d\n%s", height, selected, got, space, strings.Join(view, "\n"))
+			}
+		}
 	}
 }

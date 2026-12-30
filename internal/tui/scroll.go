@@ -13,7 +13,7 @@ func (m *model) pageStep() int {
 	width := max(1, m.width)
 	height := max(1, m.height)
 	panel, _, _, _ := m.renderPanel(width, height)
-	header, barLines := chromeRows(height, len(m.jobs))
+	header, barLines := m.chromeRows(width, height, len(panel))
 	return max(1, height-header-barLines-len(panel)-1)
 }
 

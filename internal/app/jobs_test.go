@@ -54,3 +54,20 @@ func TestJobsCommandListsActiveAndFinishedJobs(t *testing.T) {
 		}
 	}
 }
+
+func TestJobTitle(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	job := session.Job{ID: "job-2", Harness: "fake", Model: "m"}
+	for _, c := range []struct {
+		batch []string
+		want  string
+	}{
+		{[]string{"job-2"}, "Subagent · fake/m"},
+		{[]string{"job-2", "job-3"}, "Subagent [job-2] · fake/m"},
+	} {
+		a.coord.Restore(&session.History{Batch: c.batch})
+		if got := a.jobTitle(job); got != c.want {
+			t.Fatalf("title for batch %v = %q, want %q", c.batch, got, c.want)
+		}
+	}
+}

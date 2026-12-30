@@ -279,6 +279,32 @@ func TestStatusLineKeepsPriorityNotices(t *testing.T) {
 	}
 }
 
+func TestStatusLineKeepsJobsHint(t *testing.T) {
+	m := figuresModel(Status{Repo: "relay", Branch: "feat/usage-visibility", Mode: "auto", Context: "ctx 42%", Quota: "5h 61% wk 87% left", QuotaShort: "5h 61% left"})
+	m.jobBarRow = -1
+	m.Update(jobsMsg(numberedJobs(2, "completed")))
+	for _, width := range []int{16, 80} {
+		m.width = width
+		lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+		if line := lines[len(lines)-1]; !strings.Contains(line, "F3 Jobs") || lipgloss.Width(line) > width {
+			t.Fatalf("status at width %d = %q", width, line)
+		}
+	}
+	for width := 8; width <= 160; width++ {
+		for _, hints := range []string{"F3 Jobs · Ctrl+C Quit", "↑ Scrolled · F3 Jobs · Esc Cancel turn", "Press Ctrl+C again to quit"} {
+			if line := m.renderStatus(width, hints); lipgloss.Width(line) > width {
+				t.Fatalf("status at width %d (%q) = %q", width, hints, ansi.Strip(line))
+			}
+		}
+		if line := ansi.Strip(m.renderStatus(width, "F3 Jobs · Ctrl+C Quit")); width >= 15 && !strings.Contains(line, "F3 Jobs") {
+			t.Fatalf("jobs hint dropped at width %d: %q", width, line)
+		}
+	}
+	if line := ansi.Strip(m.renderStatus(80, "F3 Jobs · Esc Cancel turn")); !strings.Contains(line, "Esc Cancel turn · F3 Jobs") {
+		t.Fatalf("jobs hint dropped beside a notice: %q", line)
+	}
+}
+
 func TestStatusLineFiguresFallBackAndHighlight(t *testing.T) {
 	status := Status{Mode: "ask", Context: "ctx 42%", Quota: "5h 61% wk 8% left", QuotaShort: "wk 8% left"}
 	for _, test := range []struct {
@@ -338,27 +364,43 @@ func TestComposerTitleColorsFollowWorkModeAndPause(t *testing.T) {
 }
 
 func TestWorkingTitleIsPrefixedByWorkModeAndClipped(t *testing.T) {
+	const tool = "Reading a/very/long/path/to/some/file.go"
 	for _, test := range []struct {
 		workMode, label string
 		style           lipgloss.Style
 	}{{"code", "Code", styleBrand}, {"plan", "Plan", styleOrchLabel}} {
-		workMode, label := test.workMode, test.label
-		m := &model{width: 80, height: 24, jobBarRow: -1}
-		m.Update(statusMsg{WorkMode: workMode})
-		m.Update(workMsg{Agent: "Orchestrator · claude/sonnet", Tool: "Reading a/very/long/path/to/some/file.go", Cancel: func() {}})
-		full := label + " · Orchestrator · claude/sonnet · Reading a/very/long/path/to/some/file.go"
-		styled := test.style.Render(label) + styleDim.Render(strings.TrimPrefix(clip(full, 74), label))
-		if view := m.View().Content; !strings.Contains(view, styled) {
-			t.Fatalf("%s: working title missing:\n%q", workMode, view)
-		}
-		for width := 16; width <= 120; width++ {
-			panel, _, _, _ := m.renderPanel(width, 24)
-			for _, row := range panel {
-				if lipgloss.Width(row) != width {
-					t.Fatalf("%s width %d: row %q", workMode, width, ansi.Strip(row))
-				}
+		for _, work := range []struct {
+			agent   string
+			workers int
+			role    string
+		}{
+			{"Orchestrator", 0, "Orchestrator"},
+			{"Subagent · fake/m", 1, "1 subagent running"},
+			{"Subagent · fake/m", 4, "4 subagents running"},
+		} {
+			m := &model{width: 80, height: 24, jobBarRow: -1}
+			m.Update(statusMsg{WorkMode: test.workMode})
+			m.Update(workMsg{Agent: work.agent, Tool: tool, Workers: work.workers, Cancel: func() {}})
+			full := test.label + " · " + work.role
+			styled := test.style.Render(test.label) + styleDim.Render(strings.TrimPrefix(full, test.label))
+			if view := m.View().Content; !strings.Contains(view, styled) {
+				t.Fatalf("%s: working title missing:\n%q", full, view)
 			}
-			assertContains(t, ansi.Strip(panel[0]), "╭─ "+clip(full, width-6)+" ")
+			for width := 16; width <= 120; width++ {
+				panel, _, _, _ := m.renderPanel(width, 24)
+				for _, row := range panel {
+					if lipgloss.Width(row) != width {
+						t.Fatalf("%s width %d: row %q", full, width, ansi.Strip(row))
+					}
+				}
+				top := ansi.Strip(panel[0])
+				assertContains(t, top, "╭─ "+clip(full, width-6)+" ")
+				assertOmits(t, top, "Reading", "fake/m")
+			}
+			_, hints, _, _ := m.renderPanel(80, 9)
+			if want := work.role + " · Esc Cancel turn · PgUp/PgDn Scroll · Ctrl+C Quit"; hints != want {
+				t.Fatalf("unframed hints = %q, want %q", hints, want)
+			}
 		}
 	}
 }
