@@ -318,17 +318,17 @@ func composerTop(border, title lipgloss.Style, label string, width int) string {
 func TestComposerTitleColorsFollowWorkModeAndPause(t *testing.T) {
 	for _, test := range []struct {
 		workMode, state, label string
-		border, title          lipgloss.Style
+		border, title, marker  lipgloss.Style
 	}{
-		{"", "", "Code", styleBorderIdle, styleBrand},
-		{"code", "", "Code", styleBorderIdle, styleBrand},
-		{"plan", "", "Plan", styleBorderIce, styleOrchLabel},
-		{"code", "Paused: quota", "Code", styleBorderAmber, styleAmberBold},
-		{"plan", "Paused: quota", "Plan", styleBorderAmber, styleAmberBold},
+		{"", "", "Code", styleBorderIdle, styleBrand, styleBrand},
+		{"code", "", "Code", styleBorderIdle, styleBrand, styleBrand},
+		{"plan", "", "Plan", styleBorderIce, styleOrchLabel, styleOrchLabel},
+		{"code", "Paused: quota", "Code", styleBorderAmber, styleBrand, styleAmberBold},
+		{"plan", "Paused: quota", "Plan", styleBorderAmber, styleOrchLabel, styleAmberBold},
 	} {
 		m := figuresModel(Status{WorkMode: test.workMode, State: test.state})
 		view := m.View().Content
-		for _, want := range []string{composerTop(test.border, test.title, test.label, 120), test.title.Render("› ")} {
+		for _, want := range []string{composerTop(test.border, test.title, test.label, 120), test.marker.Render("› ")} {
 			if !strings.Contains(view, want) {
 				t.Fatalf("%+v: missing %q in:\n%q", test, want, view)
 			}
@@ -338,12 +338,17 @@ func TestComposerTitleColorsFollowWorkModeAndPause(t *testing.T) {
 }
 
 func TestWorkingTitleIsPrefixedByWorkModeAndClipped(t *testing.T) {
-	for workMode, label := range map[string]string{"code": "Code", "plan": "Plan"} {
+	for _, test := range []struct {
+		workMode, label string
+		style           lipgloss.Style
+	}{{"code", "Code", styleBrand}, {"plan", "Plan", styleOrchLabel}} {
+		workMode, label := test.workMode, test.label
 		m := &model{width: 80, height: 24, jobBarRow: -1}
 		m.Update(statusMsg{WorkMode: workMode})
 		m.Update(workMsg{Agent: "Orchestrator · claude/sonnet", Tool: "Reading a/very/long/path/to/some/file.go", Cancel: func() {}})
 		full := label + " · Orchestrator · claude/sonnet · Reading a/very/long/path/to/some/file.go"
-		if view := m.View().Content; !strings.Contains(view, styleDim.Render(clip(full, 74))) {
+		styled := test.style.Render(label) + styleDim.Render(strings.TrimPrefix(clip(full, 74), label))
+		if view := m.View().Content; !strings.Contains(view, styled) {
 			t.Fatalf("%s: working title missing:\n%q", workMode, view)
 		}
 		for width := 16; width <= 120; width++ {

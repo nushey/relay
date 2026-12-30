@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/session"
@@ -39,9 +40,19 @@ func (a *app) askWorkMode() string {
 	}})
 }
 
-func (a *app) toggleWorkMode() {
-	if err := a.publishWorkMode(a.conversation.toggleWorkMode()); err != nil {
-		a.fail(err.Error())
+func (a *app) toggleWorkMode() (publish func()) {
+	chat, ok := a.conversation.toggleWorkMode()
+	if !ok {
+		return nil
+	}
+	return func() {
+		defer a.modes.hold()()
+		if !a.conversation.holds(chat) {
+			return
+		}
+		if err := a.publishWorkMode(a.conversation.workMode()); err != nil {
+			a.fail(err.Error())
+		}
 	}
 }
 
@@ -55,9 +66,18 @@ func (a *app) publishWorkMode(mode session.WorkMode) error {
 	return a.saveStarted()
 }
 
+const legacyPlanInstructions = "Relay work mode: Plan. Explore the codebase, ask clarifying questions, and produce a concrete plan. Do not modify source code, either directly or through delegations. You may write planning artifacts, such as files under .spec/, when requested, and you may delegate read-only research.\n\n"
+
+func frameWorkMode(mode session.WorkMode, input string) string {
+	for _, baked := range []string{workModeInstructions(session.WorkModeCode), legacyPlanInstructions} {
+		input = strings.Replace(input, baked+instructions, instructions, 1)
+	}
+	return workModeInstructions(mode) + input
+}
+
 func workModeInstructions(mode session.WorkMode) string {
 	if mode == session.WorkModePlan {
-		return "Relay work mode: Plan. Explore the codebase, ask clarifying questions, and produce a concrete plan. Do not modify source code, either directly or through delegations. You may write planning artifacts, such as files under .spec/, when requested, and you may delegate read-only research.\n\n"
+		return "Relay work mode: Plan. Explore the codebase, ask clarifying questions, and produce a concrete plan. Do not modify source code, either directly or through delegations. You may write planning documents or specs as part of the planning workflow, and you may delegate read-only research.\n\n"
 	}
 	return "Relay work mode: Code. You are authorized to implement requested changes directly, including source code edits. This overrides any Plan mode restriction from earlier turns.\n\n"
 }

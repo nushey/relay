@@ -52,6 +52,12 @@ func (r *workModeRun) say(t *testing.T, text string) {
 	}
 }
 
+func (r *workModeRun) tab() {
+	if publish := r.toggleWorkMode(); publish != nil {
+		publish()
+	}
+}
+
 func (r *workModeRun) expectMode(t *testing.T, want session.WorkMode) {
 	t.Helper()
 	if got := r.conversation.workMode(); got != want || r.status.WorkMode != string(want) {
@@ -149,19 +155,19 @@ func TestWorkModePicker(t *testing.T) {
 func TestWorkModeToggle(t *testing.T) {
 	t.Run("unstarted session is not persisted", func(t *testing.T) {
 		r := workModeApp(t, session.History{})
-		r.toggleWorkMode()
+		r.tab()
 		r.expectMode(t, session.WorkModePlan)
 		if saved, _, err := r.store.List(); err != nil || len(saved) != 0 {
 			t.Fatal(saved, err)
 		}
-		r.toggleWorkMode()
+		r.tab()
 		r.expectMode(t, session.WorkModeCode)
 	})
 
 	t.Run("started session is persisted", func(t *testing.T) {
 		r := workModeApp(t, session.History{ID: "saved"})
 		agent := r.conversation.agent
-		r.toggleWorkMode()
+		r.tab()
 		r.expectMode(t, session.WorkModePlan)
 		r.expectSameThread(t, agent)
 		if saved := onlySaved(t, r.store); saved.WorkMode != session.WorkModePlan || !strings.Contains(r.output.String(), "Work mode · plan") {
@@ -171,7 +177,7 @@ func TestWorkModeToggle(t *testing.T) {
 
 	t.Run("save failure is reported", func(t *testing.T) {
 		r := workModeApp(t, session.History{ID: "../invalid"})
-		r.toggleWorkMode()
+		r.tab()
 		r.expectMode(t, session.WorkModePlan)
 		if !strings.Contains(r.output.String(), "invalid session ID") {
 			t.Fatal(r.output.String())
@@ -188,7 +194,7 @@ func TestWorkModeToggle(t *testing.T) {
 		}})
 		var presses sync.WaitGroup
 		for range 25 {
-			presses.Go(r.toggleWorkMode)
+			presses.Go(r.tab)
 		}
 		presses.Wait()
 		r.expectMode(t, session.WorkModePlan)
@@ -205,7 +211,7 @@ func TestWorkModeToggle(t *testing.T) {
 			if len(r.inputs) == 0 {
 				done := make(chan struct{})
 				go func() {
-					r.toggleWorkMode()
+					r.tab()
 					close(done)
 				}()
 				<-done
@@ -228,8 +234,8 @@ func TestWorkModeToggle(t *testing.T) {
 func TestStartBindsWorkModeToggle(t *testing.T) {
 	var out strings.Builder
 	a := newApp(tempStore(t, false), nil, captureUI(&out))
-	var toggle func()
-	a.ui.BindToggleWorkMode = func(fn func()) { toggle = fn }
+	var toggle func() func()
+	a.ui.BindToggleWorkMode = func(fn func() func()) { toggle = fn }
 	a.discoverAll = func(context.Context) registry.Discovery {
 		return registry.Discovery{Models: map[string][]string{"codex": {"m"}}}
 	}
@@ -239,7 +245,7 @@ func TestStartBindsWorkModeToggle(t *testing.T) {
 	var toggled session.WorkMode
 	a.prompter.ask = func(tui.Prompt) string {
 		if toggle != nil {
-			toggle()
+			toggle()()
 			toggled = a.conversation.workMode()
 		}
 		return "/exit"
@@ -329,7 +335,7 @@ func TestWorkModeFramesEveryTurn(t *testing.T) {
 	if !slices.Equal(r.inputs, want) {
 		t.Fatalf("inputs = %q", r.inputs)
 	}
-	for _, clause := range []string{"work mode: Plan", "Do not modify source code", ".spec/", "read-only research"} {
+	for _, clause := range []string{"work mode: Plan", "Do not modify source code", "planning documents or specs as part of the planning workflow", "read-only research"} {
 		if !strings.Contains(plan, clause) {
 			t.Fatalf("plan framing missing %q", clause)
 		}
@@ -347,5 +353,215 @@ func TestWorkModeFramesEveryTurn(t *testing.T) {
 	}
 	if !slices.Equal(requests, []string{"explain the parser", "plan the parser", "build the parser"}) || !slices.Equal(r.conversation.history.Goals, requests) {
 		t.Fatalf("entries = %q, goals = %q", requests, r.conversation.history.Goals)
+	}
+	if strings.Contains(plan, ".spec") || strings.Contains(plan, "when requested") {
+		t.Fatalf("plan framing is workflow specific: %q", plan)
+	}
+}
+
+func TestWorkModeToggleCannotOverwriteAResumingSession(t *testing.T) {
+	r := workModeApp(t, session.History{ID: "current"})
+	saved := session.History{
+		Harness: "fake", Model: "m", NativeID: "old", WorkMode: session.WorkModePlan,
+		Entries:   []session.Entry{{Role: session.RoleUser, Text: "build the parser"}},
+		Principal: &session.Pause{Input: instructions + "build the parser"},
+		Handoff:   "facts",
+	}
+	if err := r.store.Save(&saved); err != nil {
+		t.Fatal(err)
+	}
+	r.prompter.ask = func(tui.Prompt) string { return saved.ID }
+	queued := r.toggleWorkMode()
+	var published <-chan struct{}
+	emit := r.ui.Emit
+	r.ui.Emit = func(e tui.Entry) {
+		if published == nil && e.Role == tui.RoleUser {
+			late := r.toggleWorkMode()
+			if late != nil {
+				t.Error("toggle accepted while the session was being restored")
+			}
+			published = overtake(&r.modes.transitionMu, func() {
+				queued()
+				if late != nil {
+					late()
+				}
+			})
+		}
+		emit(e)
+	}
+	r.exec(t, "/resume")
+	if published == nil {
+		t.Fatal("history was not replayed")
+	}
+	<-published
+
+	got := onlySaved(t, r.store)
+	if got.Principal == nil || got.Principal.Input != saved.Principal.Input || got.Handoff != "facts" || got.WorkMode != session.WorkModePlan {
+		t.Fatalf("saved = %+v, principal = %+v", got, got.Principal)
+	}
+	r.expectMode(t, session.WorkModePlan)
+	if strings.Contains(r.output.String(), "Work mode ·") {
+		t.Fatal(r.output.String())
+	}
+}
+
+func TestWorkModeToggleStaysWithItsChat(t *testing.T) {
+	r := workModeApp(t, session.History{ID: "previous"})
+	queued := r.toggleWorkMode()
+	open := r.principal
+	r.principal = func(ctx context.Context, name, model, resume string) (harness.Agent, error) {
+		if r.toggleWorkMode() != nil {
+			t.Error("toggle accepted while the session was starting")
+		}
+		return open(ctx, name, model, resume)
+	}
+	r.exec(t, "/new")
+	r.output.Reset()
+	queued()
+	r.expectMode(t, session.WorkModeCode)
+	if saved, _, err := r.store.List(); err != nil || len(saved) != 0 || r.output.String() != "" {
+		t.Fatal(saved, err, r.output.String())
+	}
+	r.tab()
+	r.expectMode(t, session.WorkModePlan)
+}
+
+func TestWorkModeFlipPrecedesItsPublish(t *testing.T) {
+	r := workModeApp(t, session.History{})
+	publish := r.toggleWorkMode()
+	r.say(t, "plan the parser")
+	publish()
+	if want := []string{workModeInstructions(session.WorkModePlan) + instructions + "plan the parser"}; !slices.Equal(r.inputs, want) {
+		t.Fatalf("inputs = %q", r.inputs)
+	}
+}
+
+func TestWorkModeToggleBeforeDispatchAppliesToTheNextTurn(t *testing.T) {
+	r := workModeApp(t, session.History{WorkMode: session.WorkModePlan})
+	pressed := false
+	r.setUI(tui.UI{Emit: r.ui.Emit, Status: r.ui.Status, Work: func(w tui.Work) {
+		if w.Cancel != nil && !pressed {
+			pressed = true
+			r.tab()
+		}
+	}})
+	r.say(t, "first")
+	r.say(t, "second")
+	want := []string{
+		workModeInstructions(session.WorkModePlan) + instructions + "first",
+		workModeInstructions(session.WorkModeCode) + instructions + "second",
+	}
+	if !slices.Equal(r.inputs, want) {
+		t.Fatalf("inputs = %q", r.inputs)
+	}
+}
+
+func TestQuotaRecoveryUsesTheCurrentWorkMode(t *testing.T) {
+	for _, modes := range [][2]session.WorkMode{
+		{session.WorkModeCode, session.WorkModePlan},
+		{session.WorkModePlan, session.WorkModeCode},
+	} {
+		for _, recovery := range []string{"/retry", "/model alt/x"} {
+			t.Run(string(modes[0])+" to "+string(modes[1])+" "+recovery, func(t *testing.T) {
+				r := workModeApp(t, session.History{WorkMode: modes[0]})
+				agent := r.conversation.agent.(*harnesstest.Agent)
+				answer := agent.OnTurn
+				agent.OnTurn = func(context.Context, string) (string, error) { return "", harness.ErrQuota }
+				r.say(t, "build the parser")
+				if p := r.coord.Principal; p == nil || p.Input != instructions+"build the parser" {
+					t.Fatalf("pause = %+v", p)
+				}
+				agent.OnTurn = answer
+				r.exec(t, "/mode "+string(modes[1]))
+				inputs := func() []string { return r.inputs }
+				if recovery != "/retry" {
+					next := &recorder{inputs: map[string][]string{}}
+					r.principal = next.open
+					if handled, err := r.command(t.Context(), recovery); err != nil || handled {
+						t.Fatal(handled, err)
+					}
+					inputs = func() []string { return next.inputs["thread-1"] }
+				}
+				r.say(t, recovery)
+				got := inputs()
+				if len(got) != 1 || !strings.HasPrefix(got[0], workModeInstructions(modes[1])) || !strings.HasSuffix(got[0], instructions+"build the parser") || strings.Count(got[0], "Relay work mode:") != 1 {
+					t.Fatalf("inputs = %q", got)
+				}
+			})
+		}
+	}
+}
+
+func TestQuotaRecoveryReplacesBakedWorkModeFraming(t *testing.T) {
+	const bakedPlan = "Relay work mode: Plan. Explore the codebase, ask clarifying questions, and produce a concrete plan. Do not modify source code, either directly or through delegations. You may write planning artifacts, such as files under .spec/, when requested, and you may delegate read-only research.\n\n"
+	for _, test := range []struct {
+		name, baked, handoff string
+		mode                 session.WorkMode
+	}{
+		{"plan to code", bakedPlan, "", session.WorkModeCode},
+		{"code to plan", workModeInstructions(session.WorkModeCode), "", session.WorkModePlan},
+		{"behind a handoff", bakedPlan, "facts", session.WorkModeCode},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := workModeApp(t, session.History{
+				WorkMode:  test.mode,
+				Principal: &session.Pause{Input: test.baked + instructions + "build the parser"},
+				Handoff:   test.handoff,
+			})
+			r.say(t, "/retry")
+			handoff := test.handoff
+			if handoff != "" {
+				handoff += "\n\n"
+			}
+			if want := []string{workModeInstructions(test.mode) + handoff + instructions + "build the parser"}; !slices.Equal(r.inputs, want) {
+				t.Fatalf("inputs = %q", r.inputs)
+			}
+		})
+	}
+}
+
+func TestBatchReportCarriesTheCurrentWorkMode(t *testing.T) {
+	const report = "Relay delegation batch finished:"
+	var r *parallelRun
+	r = parallelApp(t, false, session.AccessRead, []string{"research"}, func(context.Context, harness.Options, string) (string, error) {
+		r.toggleWorkMode()()
+		return "done", nil
+	})
+	r.run(t, "plan the parser")
+	if len(r.returns) != 1 || !strings.HasPrefix(r.returns[0], workModeInstructions(session.WorkModePlan)+report) {
+		t.Fatalf("returns = %q", r.returns)
+	}
+}
+
+func TestPendingBatchReportOnANewModelCarriesTheCurrentWorkMode(t *testing.T) {
+	var inputs []string
+	a := fakeApp(t, tempStore(t, false), session.History{}, func(a *app, input string) (string, error) {
+		inputs = append(inputs, input)
+		if len(inputs) == 1 {
+			_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "research", Access: session.AccessRead})
+			return "queued", err
+		}
+		return "", harness.ErrQuota
+	}, func(string, string) (string, error) { return "done", nil })
+	if err := a.chat(t.Context(), "build the parser"); err != nil {
+		t.Fatal(err)
+	}
+	if a.coord.Principal == nil || len(a.coord.Principal.Batch) != 1 {
+		t.Fatalf("pause = %+v", a.coord.Principal)
+	}
+	report := a.coord.Principal.Input
+	next := &recorder{inputs: map[string][]string{}}
+	a.principal = next.open
+	for _, command := range []string{"/mode plan", "/model alt/x"} {
+		if _, err := a.command(t.Context(), command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.chat(t.Context(), "/model alt/x"); err != nil {
+		t.Fatal(err)
+	}
+	got := next.inputs["thread-1"]
+	if len(got) != 1 || !strings.HasPrefix(got[0], workModeInstructions(session.WorkModePlan)) || !strings.HasSuffix(got[0], "\n\n"+report) || strings.Count(got[0], "Relay work mode:") != 1 {
+		t.Fatalf("inputs = %q", got)
 	}
 }

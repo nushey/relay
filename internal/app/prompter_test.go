@@ -83,7 +83,7 @@ func TestNativeQuestionsAndPermissions(t *testing.T) {
 func TestSessionGrantsAndDenials(t *testing.T) {
 	outside := t.TempDir()
 	a := fakeApp(t, tempStore(t, true), session.History{}, func(a *app, input string) (string, error) {
-		if strings.HasPrefix(input, "Relay delegation ") {
+		if strings.Contains(input, "Relay delegation ") {
 			return "reported", nil
 		}
 		_, err := a.coord.Delegate(session.Request{Task: "step", Model: "m"})

@@ -37,12 +37,22 @@ func (m *model) editorKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (m *model) cycleMode() tea.Cmd { return m.modeCommand(m.onCycleMode) }
+func (m *model) cycleMode() tea.Cmd {
+	if m.question() {
+		return nil
+	}
+	return command(m.onCycleMode)
+}
 
-func (m *model) toggleWorkMode() tea.Cmd { return m.modeCommand(m.onToggleWorkMode) }
+func (m *model) toggleWorkMode() tea.Cmd {
+	if m.onToggleWorkMode == nil || !m.chat() && (m.question() || m.work.Cancel == nil) {
+		return nil
+	}
+	return command(m.onToggleWorkMode())
+}
 
-func (m *model) modeCommand(fn func()) tea.Cmd {
-	if m.question() || fn == nil {
+func command(fn func()) tea.Cmd {
+	if fn == nil {
 		return nil
 	}
 	return func() tea.Msg {

@@ -46,6 +46,14 @@ func fakeApp(t *testing.T, store *session.Store, history session.History, princi
 	return a
 }
 
+func (a *app) framedInput(text string) string {
+	return workModeInstructions(a.conversation.workMode()) + instructions + text
+}
+
+func (a *app) framedHandoff(handoff, text string) string {
+	return workModeInstructions(a.conversation.workMode()) + handoff + "\n\n" + instructions + text
+}
+
 func count(entries []session.Entry, text string) int {
 	n := 0
 	for _, entry := range entries {

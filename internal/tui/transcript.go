@@ -195,7 +195,7 @@ func renderDetailBlock(text string, width int, border, bodyStyle lipgloss.Style)
 				wrapped = append(wrapped, bodyStyle.Render(line))
 			}
 		}
-		box := frameBox("", wrapped, width-2, border, border)
+		box := frameBox("", wrapped, width-2, border)
 		for i := range box {
 			box[i] = "  " + box[i]
 		}

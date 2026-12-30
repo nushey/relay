@@ -40,12 +40,12 @@ func configureDemo(a *app) {
 			effort: effort,
 			host:   orchestratorHost{a},
 			onTurn: func(ctx context.Context, agent *demoAgent, input string) (string, error) {
-				if strings.HasPrefix(input, "Relay delegation batch finished:") {
-					return demoBatchSummary(ctx, agent)
-				}
-				prompt := input
-				if _, request, framed := strings.Cut(input, instructions); framed {
-					prompt = request
+				_, prompt, request := strings.Cut(input, instructions)
+				if !request {
+					if strings.Contains(input, "Relay delegation batch finished:") {
+						return demoBatchSummary(ctx, agent)
+					}
+					prompt = input
 				}
 				lower := strings.ToLower(prompt)
 				if strings.Contains(lower, "delegate") {

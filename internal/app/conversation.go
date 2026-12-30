@@ -24,6 +24,7 @@ type conversation struct {
 	unproven  bool
 	measured  string
 	usage     harness.ContextUsage
+	switching bool
 }
 
 func (c *conversation) load(h session.History) {
@@ -139,15 +140,35 @@ func (c *conversation) setWorkMode(mode session.WorkMode) {
 	c.stateMu.Unlock()
 }
 
-func (c *conversation) toggleWorkMode() session.WorkMode {
+func (c *conversation) toggleWorkMode() (chat string, ok bool) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
+	if c.switching {
+		return "", false
+	}
 	next := session.WorkModePlan
 	if c.history.WorkMode == session.WorkModePlan {
 		next = session.WorkModeCode
 	}
 	c.history.WorkMode = next
-	return next
+	return c.chat, true
+}
+
+func (c *conversation) transition() (done func()) {
+	c.setSwitching(true)
+	return func() { c.setSwitching(false) }
+}
+
+func (c *conversation) setSwitching(switching bool) {
+	c.stateMu.Lock()
+	c.switching = switching
+	c.stateMu.Unlock()
+}
+
+func (c *conversation) holds(chat string) bool {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.chat == chat
 }
 
 func (c *conversation) effort() string {

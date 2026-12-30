@@ -151,7 +151,7 @@ type UI struct {
 	Activity           func(id, label string, done bool)
 	Jobs               func([]JobView)
 	BindCycle          func(func())
-	BindToggleWorkMode func(func())
+	BindToggleWorkMode func(func() (publish func()))
 	Reset              func()
 	OpenDiff           func(context.Context, DiffViewer)
 }
@@ -204,7 +204,7 @@ func (u UI) SetCycleMode(fn func()) {
 	}
 }
 
-func (u UI) SetToggleWorkMode(fn func()) {
+func (u UI) SetToggleWorkMode(fn func() (publish func())) {
 	if u.BindToggleWorkMode != nil {
 		u.BindToggleWorkMode(fn)
 	}

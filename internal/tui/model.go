@@ -21,7 +21,7 @@ type model struct {
 	config           Config
 	events           <-chan tea.Msg
 	onCycleMode      func()
-	onToggleWorkMode func()
+	onToggleWorkMode func() (publish func())
 	questions        []questionMsg
 	draft            input
 	reply            input

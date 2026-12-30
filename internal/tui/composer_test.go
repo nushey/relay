@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -111,26 +112,30 @@ func TestPromptHistory(t *testing.T) {
 }
 
 func TestTabTogglesWorkModeOnlyFromTheComposer(t *testing.T) {
-	toggled := 0
+	toggled, published := 0, 0
 	m := &model{config: testPickerConfig(), width: 80, height: 24}
-	UI{BindToggleWorkMode: func(fn func()) { m.onToggleWorkMode = fn }}.SetToggleWorkMode(func() { toggled++ })
+	UI{BindToggleWorkMode: func(fn func() func()) { m.onToggleWorkMode = fn }}.SetToggleWorkMode(func() func() {
+		toggled++
+		return func() { published++ }
+	})
 	tab := tea.KeyPressMsg{Code: tea.KeyTab}
 	toggles := func(state string) {
 		t.Helper()
-		before, draft := toggled, string(m.draft.text)
+		before, sent, draft := toggled, published, string(m.draft.text)
 		_, cmd := m.Update(tab)
-		if cmd == nil || toggled != before {
-			t.Fatalf("%s: toggle must run as an async command", state)
+		if cmd == nil || toggled != before+1 || published != sent {
+			t.Fatalf("%s: toggle must flip in Update and publish as a command", state)
 		}
 		cmd()
-		if toggled != before+1 || string(m.draft.text) != draft {
-			t.Fatalf("%s: toggled = %d, draft = %q", state, toggled, string(m.draft.text))
+		if published != sent+1 || string(m.draft.text) != draft {
+			t.Fatalf("%s: published = %d, draft = %q", state, published, string(m.draft.text))
 		}
 	}
 	ignores := func(state string) {
 		t.Helper()
-		if _, cmd := m.Update(tab); cmd != nil {
-			t.Fatalf("%s: tab returned a command", state)
+		before := toggled
+		if _, cmd := m.Update(tab); cmd != nil || toggled != before {
+			t.Fatalf("%s: tab toggled the work mode", state)
 		}
 	}
 	reply := make(chan string, 1)
@@ -141,6 +146,11 @@ func TestTabTogglesWorkModeOnlyFromTheComposer(t *testing.T) {
 		press(m, tea.KeyEscape)
 		<-reply
 	}
+
+	ignores("neither chat nor work")
+	m.Update(statusMsg{Loading: "Resuming session…"})
+	ignores("loading")
+	m.Update(statusMsg{})
 
 	m.Update(questionMsg{Prompt{Kind: Chat}, reply})
 	typeText(m, "draft")
@@ -168,7 +178,27 @@ func TestTabTogglesWorkModeOnlyFromTheComposer(t *testing.T) {
 	answer(Prompt{Kind: Question, Text: "Why?"})
 	answer(Prompt{Kind: Select, Text: "Pick", Options: []SelectOption{{Label: "One", Value: "1"}}})
 
+	m.onToggleWorkMode = func() func() { return nil }
+	ignores("refused")
 	m.onToggleWorkMode = nil
 	ignores("unbound")
-	UI{}.SetToggleWorkMode(func() {})
+	UI{}.SetToggleWorkMode(func() func() { return nil })
+}
+
+func TestTabFlipsWorkModeBeforeTheFollowingEnter(t *testing.T) {
+	var mode atomic.Value
+	mode.Store("code")
+	m := &model{width: 80, height: 24}
+	m.onToggleWorkMode = func() func() {
+		mode.Store("plan")
+		return func() {}
+	}
+	reply := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Chat}, reply})
+	typeText(m, "plan the parser")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-reply; got != "plan the parser" || mode.Load() != "plan" {
+		t.Fatalf("submitted %q in %v", got, mode.Load())
+	}
 }

@@ -52,6 +52,7 @@ func (a *app) resetSessionState() {
 
 func (a *app) startSession(ctx context.Context, renew bool) error {
 	defer a.modes.hold()()
+	defer a.conversation.transition()()
 	if err := a.coord.Idle(); err != nil {
 		return err
 	}
@@ -197,6 +198,7 @@ func (a *app) resumeSession(ctx context.Context) error {
 		return err
 	}
 	defer a.modes.hold()()
+	defer a.conversation.transition()()
 	if err := a.coord.Reset(); err != nil {
 		return err
 	}

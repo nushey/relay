@@ -348,7 +348,10 @@ func TestChatKeysUnchangedOutsideDiff(t *testing.T) {
 func TestDiffTabNeverTogglesWorkMode(t *testing.T) {
 	loads := 0
 	m, _ := editedViewer(t, &loads)
-	m.onToggleWorkMode = func() { t.Fatal("work mode toggled from the diff viewer") }
+	m.onToggleWorkMode = func() func() {
+		t.Fatal("work mode toggled from the diff viewer")
+		return nil
+	}
 	for _, key := range []rune{tea.KeyTab, tea.KeyEnter, tea.KeyDown, tea.KeyEnter, tea.KeyTab} {
 		if _, cmd := m.Update(tea.KeyPressMsg{Code: key}); cmd != nil {
 			t.Fatalf("diff viewer returned a command for %q", key)

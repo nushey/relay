@@ -98,7 +98,7 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 
 Relay separates **work mode** (what the model should do) from **permission mode** (how approvals are handled):
 
-- **Work modes (`Tab` or `/mode [code|plan]`):** Starts in `code` per session (preserved on `/resume` and `/renew`, reset on `/new`). `plan` frames turns for exploration and planning without modifying source code (while still allowing planning files like `.spec/` and read-only research); `code` authorizes direct implementation.
+- **Work modes (`Tab` or `/mode [code|plan]`):** Starts in `code` per session (preserved on `/resume` and `/renew`, reset on `/new`). `plan` frames turns for exploration and planning without modifying source code (while still allowing planning documents or specs and read-only research); `code` authorizes direct implementation.
 - **Permission modes (`Shift+Tab` or `/permission [ask|auto|yolo]`):** Defaults to `ask` and persists across all projects and sessions for both the active model and delegated tasks.
 
 | Permission | Behavior |

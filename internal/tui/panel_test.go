@@ -69,18 +69,18 @@ func TestInputBoxGrows(t *testing.T) {
 
 func TestUnframedComposerShowsInlineWorkMode(t *testing.T) {
 	for _, test := range []struct {
-		workMode, state, prefix string
-		style                   lipgloss.Style
+		workMode, state, label string
+		style, marker          lipgloss.Style
 	}{
-		{"", "", "Code › ", styleBrand},
-		{"plan", "", "Plan › ", styleOrchLabel},
-		{"plan", "Paused: quota", "Plan › ", styleAmberBold},
+		{"", "", "Code ", styleBrand, styleBrand},
+		{"plan", "", "Plan ", styleOrchLabel, styleOrchLabel},
+		{"plan", "Paused: quota", "Plan ", styleOrchLabel, styleAmberBold},
 	} {
 		m := figuresModel(Status{WorkMode: test.workMode, State: test.state})
 		m.width, m.height = 20, 9
 		typeText(m, strings.Repeat("a", 13)+"bc")
 		panel, _, cursorX, cursorRow := m.renderPanel(20, 9)
-		if len(panel) != 2 || !strings.HasPrefix(panel[0], test.style.Render(test.prefix)) {
+		if len(panel) != 2 || !strings.HasPrefix(panel[0], test.style.Render(test.label)+test.marker.Render("› ")) {
 			t.Fatalf("%+v: panel = %q", test, panel)
 		}
 		if got, want := ansi.Strip(panel[1]), "       bc"; got != want || cursorX != 9 || cursorRow != 1 {
@@ -90,6 +90,20 @@ func TestUnframedComposerShowsInlineWorkMode(t *testing.T) {
 		if _, _, x, row := m.renderPanel(20, 9); m.draft.pos != 2 || x != 9 || row != 0 {
 			t.Fatalf("%+v: pos = %d, cursor = %d,%d", test, m.draft.pos, x, row)
 		}
+	}
+}
+
+func TestScrolledUnframedComposerKeepsWorkMode(t *testing.T) {
+	m := figuresModel(Status{WorkMode: "plan"})
+	m.width, m.height = 20, 9
+	typeText(m, strings.Repeat("a", 50))
+	panel, _, cursorX, cursorRow := m.renderPanel(20, 9)
+	prefix := styleOrchLabel.Render("Plan ") + styleOrchLabel.Render("› ")
+	if len(panel) != 3 || !strings.HasPrefix(panel[0], prefix) || strings.Contains(ansi.Strip(panel[1]+panel[2]), "Plan") {
+		t.Fatalf("panel = %q", panel)
+	}
+	if cursorX != 18 || cursorRow != 2 {
+		t.Fatalf("cursor = %d,%d", cursorX, cursorRow)
 	}
 }
 
@@ -120,6 +134,9 @@ func TestComposerWorkModeFitsEveryWidth(t *testing.T) {
 			}
 			if cursorX >= width {
 				t.Fatalf("%dx%d: cursor column %d", width, height, cursorX)
+			}
+			if width >= 8 {
+				assertContains(t, ansi.Strip(strings.Join(panel, "\n")), "Plan")
 			}
 			m.draft = input{}
 			panel, _, _, _ = m.renderPanel(width, height)

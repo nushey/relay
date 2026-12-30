@@ -23,7 +23,7 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 	var cycleMu sync.Mutex
 	var cycleFn func()
 	var toggleMu sync.Mutex
-	var toggleFn func()
+	var toggleFn func() func()
 	done := make(chan error, 1)
 	go func() {
 		ask := func(prompt Prompt) string { return awaitAnswer(ctx, emit, prompt) }
@@ -40,7 +40,7 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 				cycleFn = fn
 				cycleMu.Unlock()
 			},
-			BindToggleWorkMode: func(fn func()) {
+			BindToggleWorkMode: func(fn func() func()) {
 				toggleMu.Lock()
 				toggleFn = fn
 				toggleMu.Unlock()
@@ -60,13 +60,14 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 			fn()
 		}
 	}
-	onToggle := func() {
+	onToggle := func() func() {
 		toggleMu.Lock()
 		fn := toggleFn
 		toggleMu.Unlock()
-		if fn != nil {
-			fn()
+		if fn == nil {
+			return nil
 		}
+		return fn()
 	}
 	root, _ := os.Getwd()
 	program := tea.NewProgram(&model{ctx: ctx, config: cfg, events: events, onCycleMode: onCycle, onToggleWorkMode: onToggle, width: 80, height: 24, jobBarRow: -1, markdown: markdownCache{root: root}}, tea.WithContext(ctx))

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,11 +22,12 @@ const turnCancelled = "Turn cancelled."
 const delegatePaused = "Delegation paused on quota. Use /recover to choose an action, choose a target with /retry CLI/model, or retry one job with /retry <job-id> CLI/model."
 
 type turnRequest struct {
-	text   string
-	resume bool
-	retry  bool
-	jobID  string
-	target string
+	text     string
+	resume   bool
+	retry    bool
+	jobID    string
+	target   string
+	workMode session.WorkMode
 }
 
 type turnRun struct {
@@ -34,6 +36,7 @@ type turnRun struct {
 	turnCtx    context.Context
 	persistErr error
 	dropped    map[string]string
+	admitted   session.WorkMode
 }
 
 func (a *app) chat(ctx context.Context, text string) error {
@@ -102,7 +105,7 @@ func (a *app) admit(text string) (r turnRequest, ok bool) {
 	c := a.coord
 	cmd, arg, _ := strings.Cut(text, " ")
 	arg = strings.TrimSpace(arg)
-	r = turnRequest{text: text, resume: cmd == "/model" || cmd == "/retry" && arg == "", retry: cmd == "/retry" && arg != "", target: arg}
+	r = turnRequest{text: text, resume: cmd == "/model" || cmd == "/retry" && arg == "", retry: cmd == "/retry" && arg != "", target: arg, workMode: a.conversation.workMode()}
 	switch {
 	case r.resume && c.Principal == nil:
 		a.system("Orchestrator is not paused. For a paused delegation use /retry CLI/model.")
@@ -140,13 +143,10 @@ func (t *turnRun) dispatch(r turnRequest) error {
 		_, err = t.coord.RetryJob(t.turnCtx, r.jobID, r.target, t.conversation.snapshot(), t.orchestrate, t.show)
 		t.refreshHandoff()
 	default:
-		_, err = t.coord.Chat(t.turnCtx, t.framedInput(r.text), t.orchestrate, t.show)
+		t.admitted = r.workMode
+		_, err = t.coord.Chat(t.turnCtx, instructions+r.text, t.orchestrate, t.show)
 	}
 	return err
-}
-
-func (a *app) framedInput(text string) string {
-	return workModeInstructions(a.conversation.workMode()) + instructions + text
 }
 
 func (a *app) refreshHandoff() {
@@ -180,7 +180,9 @@ func (t *turnRun) orchestrate(_ context.Context, input string) (string, error) {
 	t.limits.use(name)
 	t.activity.working("Orchestrator · " + t.conversation.target())
 	log := t.activity.record()
-	text, err := t.conversation.turn(t.turnCtx, agent, input)
+	mode := cmp.Or(t.admitted, t.conversation.workMode())
+	t.admitted = ""
+	text, err := t.conversation.turn(t.turnCtx, agent, frameWorkMode(mode, input))
 	actions := log.list()
 	t.activity.stopRecording()
 	t.observe()

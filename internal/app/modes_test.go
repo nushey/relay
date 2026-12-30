@@ -289,7 +289,7 @@ func TestCycleModePendingAndAutoApply(t *testing.T) {
 	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
 		openedPrincipal = append(openedPrincipal, a.modes.current)
 		return &harnesstest.Agent{NativeID: "p2", ModelName: model, OnTurn: func(_ context.Context, input string) (string, error) {
-			if strings.HasPrefix(input, "Relay delegation ") {
+			if strings.Contains(input, "Relay delegation ") {
 				return "reported", nil
 			}
 			_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "task"})
@@ -429,7 +429,7 @@ func TestCrossProviderSubagentModeRollback(t *testing.T) {
 			NativeID:  "p1",
 			ModelName: model,
 			OnTurn: func(_ context.Context, input string) (string, error) {
-				if strings.HasPrefix(input, "Relay delegation ") {
+				if strings.Contains(input, "Relay delegation ") {
 					return "resumed ok", nil
 				}
 				_, err := a.coord.Delegate(session.Request{Harness: "alt", Model: "x", Task: "work"})

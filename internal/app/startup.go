@@ -137,7 +137,7 @@ func (a *app) start(ctx context.Context, args []string) error {
 	a.announcePause()
 	a.warmQuota()
 	a.ui.SetCycleMode(func() { a.modes.cycle(ctx) })
-	a.ui.SetToggleWorkMode(func() { a.toggleWorkMode() })
+	a.ui.SetToggleWorkMode(a.toggleWorkMode)
 	return a.converse(ctx)
 }
 

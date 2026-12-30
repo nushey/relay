@@ -343,7 +343,7 @@ func TestShortcutsStillWorkAfterDismissal(t *testing.T) {
 		inputs := switchable(a, answered)
 		s := script(t, a, "/recover", "", "/model alt/x", "/exit")
 		s.converse(a)
-		if len(*old) != 1 || len(*inputs) != 1 || !strings.HasSuffix((*inputs)[0], (*old)[0]) || a.coord.Principal != nil {
+		if len(*old) != 1 || len(*inputs) != 1 || !strings.HasSuffix((*inputs)[0], "\n\n"+instructions+"build the parser") || a.coord.Principal != nil {
 			t.Fatal(*old, *inputs)
 		}
 	})
@@ -433,7 +433,7 @@ func TestMenuSwitchesTheOrchestratorOnce(t *testing.T) {
 	a, old := pausedPrincipal(t, tempStore(t, false))
 	inputs := switchable(a, answered)
 	recoverWith(t, a, recoverSwitch, "alt/x")
-	if len(*old) != 1 || len(*inputs) != 1 || !strings.Contains((*inputs)[0], "Relay handoff") || !strings.HasSuffix((*inputs)[0], (*old)[0]) {
+	if len(*old) != 1 || len(*inputs) != 1 || !strings.Contains((*inputs)[0], "Relay handoff") || !strings.HasSuffix((*inputs)[0], "\n\n"+instructions+"build the parser") {
 		t.Fatal(*old, *inputs)
 	}
 	if err := a.chat(t.Context(), "next"); err != nil {

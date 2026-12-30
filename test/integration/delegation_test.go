@@ -427,6 +427,7 @@ const (
 	delegatePrefix = "delegate: "
 	workerPrefix   = "survey-"
 	reportHeader   = "Relay delegation batch finished:"
+	codeModeCue    = "Relay work mode: Code."
 	handoffHeader  = "Relay handoff from a previous thread:"
 
 	codexTarget    = "codex/requested-model"
@@ -606,7 +607,7 @@ func TestRecoverSwitchDeliversPendingInputOnceAcrossProcesses(t *testing.T) {
 		t.Fatalf("turns = %+v, want the pending input and one follow-up\n%s", switched.turns, switched.output)
 	}
 	replacement, followUp := switched.turns[0], switched.turns[1]
-	if replacement.CLI != "claude" || !strings.HasPrefix(replacement.Input, handoffHeader+"\n") || strings.Count(replacement.Input, handoffHeader) != 1 {
+	if replacement.CLI != "claude" || !strings.HasPrefix(replacement.Input, codeModeCue) || !strings.Contains(replacement.Input, "\n\n"+handoffHeader+"\n") || strings.Count(replacement.Input, handoffHeader) != 1 {
 		t.Errorf("replacement turn = %+v, want one handoff", replacement)
 	}
 	if !strings.HasSuffix(replacement.Input, "\n\n"+pause.Input) || strings.Count(replacement.Input, pendingRequest) != 1 {
@@ -635,7 +636,7 @@ func TestPausedBatchReviewRetriesWithoutWorkersAcrossProcesses(t *testing.T) {
 			t.Errorf("recovery output lacks %q:\n%s", want, retried.output)
 		}
 	}
-	if len(retried.turns) != 1 || retried.turns[0].CLI != "codex" || retried.turns[0].Input != before.Principal.Input || strings.Count(retried.turns[0].Input, reportHeader) != 1 {
+	if len(retried.turns) != 1 || retried.turns[0].CLI != "codex" || !strings.HasPrefix(retried.turns[0].Input, codeModeCue) || !strings.HasSuffix(retried.turns[0].Input, "\n\n"+before.Principal.Input) || strings.Count(retried.turns[0].Input, reportHeader) != 1 {
 		t.Fatalf("turns = %+v, want only the saved report %q", retried.turns, before.Principal.Input)
 	}
 	after := r.saved()
