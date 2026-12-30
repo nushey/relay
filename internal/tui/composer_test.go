@@ -109,3 +109,66 @@ func TestPromptHistory(t *testing.T) {
 		t.Fatalf("edited recall lost: %q", got)
 	}
 }
+
+func TestTabTogglesWorkModeOnlyFromTheComposer(t *testing.T) {
+	toggled := 0
+	m := &model{config: testPickerConfig(), width: 80, height: 24}
+	UI{BindToggleWorkMode: func(fn func()) { m.onToggleWorkMode = fn }}.SetToggleWorkMode(func() { toggled++ })
+	tab := tea.KeyPressMsg{Code: tea.KeyTab}
+	toggles := func(state string) {
+		t.Helper()
+		before, draft := toggled, string(m.draft.text)
+		_, cmd := m.Update(tab)
+		if cmd == nil || toggled != before {
+			t.Fatalf("%s: toggle must run as an async command", state)
+		}
+		cmd()
+		if toggled != before+1 || string(m.draft.text) != draft {
+			t.Fatalf("%s: toggled = %d, draft = %q", state, toggled, string(m.draft.text))
+		}
+	}
+	ignores := func(state string) {
+		t.Helper()
+		if _, cmd := m.Update(tab); cmd != nil {
+			t.Fatalf("%s: tab returned a command", state)
+		}
+	}
+	reply := make(chan string, 1)
+	answer := func(prompt Prompt) {
+		t.Helper()
+		m.Update(questionMsg{prompt, reply})
+		ignores(prompt.Text)
+		press(m, tea.KeyEscape)
+		<-reply
+	}
+
+	m.Update(questionMsg{Prompt{Kind: Chat}, reply})
+	typeText(m, "draft")
+	toggles("idle chat")
+	m.draft = input{}
+	typeText(m, "/")
+	toggles("command popup")
+	m.draft = input{}
+
+	m.Update(modelsMsg{"claude/a", "codex/b"})
+	for _, open := range []func(){m.pick, m.pickDefault} {
+		open()
+		ignores("model picker")
+		press(m, tea.KeyEscape)
+	}
+	m.Update(skillsMsg{{Name: "plan"}})
+	m.pickSkill()
+	ignores("skill picker")
+	press(m, tea.KeyEscape)
+
+	m.questions = nil
+	m.Update(workMsg{Agent: "Orchestrator", Cancel: func() {}})
+	toggles("active turn")
+	answer(Prompt{Kind: Permission, Text: "Allow?"})
+	answer(Prompt{Kind: Question, Text: "Why?"})
+	answer(Prompt{Kind: Select, Text: "Pick", Options: []SelectOption{{Label: "One", Value: "1"}}})
+
+	m.onToggleWorkMode = nil
+	ignores("unbound")
+	UI{}.SetToggleWorkMode(func() {})
+}

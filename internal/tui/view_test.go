@@ -209,10 +209,10 @@ func TestIdleScreenKeepsLimeToBrandUserAndPrompt(t *testing.T) {
 	m := figuresModel(Status{Target: "claude/sonnet", Repo: "relay", Mode: "ask"})
 	m.Update(entryMsg{Role: RoleUser, Text: "Run checks"})
 	view := m.View().Content
-	if got, want := limeTexts(view), []string{"You", "› ", "⇄ Relay", "▎"}; !slices.Equal(got, want) {
+	if got, want := limeTexts(view), []string{"Code", "You", "› ", "⇄ Relay", "▎"}; !slices.Equal(got, want) {
 		t.Fatalf("lime text = %q, want %q", got, want)
 	}
-	for _, want := range []string{styleMuted.Render("● ready"), styleBorderIdle.Render("╭" + strings.Repeat("─", 118) + "╮")} {
+	for _, want := range []string{styleMuted.Render("● ready"), composerTop(styleBorderIdle, styleBrand, "Code", 120)} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in idle screen:\n%q", want, view)
 		}
@@ -309,4 +309,57 @@ func TestStatusLineFiguresFallBackAndHighlight(t *testing.T) {
 	if !strings.Contains(line, styleDim.Render("ctx 42%")) || !strings.Contains(line, styleAmberBold.Render("5h 61% wk 8% left")) {
 		t.Fatalf("quota highlight = %q", line)
 	}
+}
+
+func composerTop(border, title lipgloss.Style, label string, width int) string {
+	return border.Render("╭─ ") + title.Render(label) + border.Render(" "+strings.Repeat("─", width-2-cells(label)-3)+"╮")
+}
+
+func TestComposerTitleColorsFollowWorkModeAndPause(t *testing.T) {
+	for _, test := range []struct {
+		workMode, state, label string
+		border, title          lipgloss.Style
+	}{
+		{"", "", "Code", styleBorderIdle, styleBrand},
+		{"code", "", "Code", styleBorderIdle, styleBrand},
+		{"plan", "", "Plan", styleBorderIce, styleOrchLabel},
+		{"code", "Paused: quota", "Code", styleBorderAmber, styleAmberBold},
+		{"plan", "Paused: quota", "Plan", styleBorderAmber, styleAmberBold},
+	} {
+		m := figuresModel(Status{WorkMode: test.workMode, State: test.state})
+		view := m.View().Content
+		for _, want := range []string{composerTop(test.border, test.title, test.label, 120), test.title.Render("› ")} {
+			if !strings.Contains(view, want) {
+				t.Fatalf("%+v: missing %q in:\n%q", test, want, view)
+			}
+		}
+		assertContains(t, ansi.Strip(view), "Tab Mode · F2 Model")
+	}
+}
+
+func TestWorkingTitleIsPrefixedByWorkModeAndClipped(t *testing.T) {
+	for workMode, label := range map[string]string{"code": "Code", "plan": "Plan"} {
+		m := &model{width: 80, height: 24, jobBarRow: -1}
+		m.Update(statusMsg{WorkMode: workMode})
+		m.Update(workMsg{Agent: "Orchestrator · claude/sonnet", Tool: "Reading a/very/long/path/to/some/file.go", Cancel: func() {}})
+		full := label + " · Orchestrator · claude/sonnet · Reading a/very/long/path/to/some/file.go"
+		if view := m.View().Content; !strings.Contains(view, styleDim.Render(clip(full, 74))) {
+			t.Fatalf("%s: working title missing:\n%q", workMode, view)
+		}
+		for width := 16; width <= 120; width++ {
+			panel, _, _, _ := m.renderPanel(width, 24)
+			for _, row := range panel {
+				if lipgloss.Width(row) != width {
+					t.Fatalf("%s width %d: row %q", workMode, width, ansi.Strip(row))
+				}
+			}
+			assertContains(t, ansi.Strip(panel[0]), "╭─ "+clip(full, width-6)+" ")
+		}
+	}
+}
+
+func TestLoadingComposerStaysUntitled(t *testing.T) {
+	m := &model{width: 80, height: 24, jobBarRow: -1}
+	m.Update(statusMsg{Loading: "Starting…", WorkMode: "plan"})
+	assertOmits(t, screen(m), "Plan")
 }

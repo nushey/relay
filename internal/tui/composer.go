@@ -12,6 +12,8 @@ func (m *model) editorKey(key tea.KeyPressMsg) tea.Cmd {
 	switch key.String() {
 	case "shift+tab":
 		return m.cycleMode()
+	case "tab":
+		return m.toggleWorkMode()
 	case "esc":
 		m.escape(cmdMatches)
 	case "f3":
@@ -35,15 +37,18 @@ func (m *model) editorKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (m *model) cycleMode() tea.Cmd {
-	if !m.question() && m.onCycleMode != nil {
-		fn := m.onCycleMode
-		return func() tea.Msg {
-			fn()
-			return nil
-		}
+func (m *model) cycleMode() tea.Cmd { return m.modeCommand(m.onCycleMode) }
+
+func (m *model) toggleWorkMode() tea.Cmd { return m.modeCommand(m.onToggleWorkMode) }
+
+func (m *model) modeCommand(fn func()) tea.Cmd {
+	if m.question() || fn == nil {
+		return nil
 	}
-	return nil
+	return func() tea.Msg {
+		fn()
+		return nil
+	}
 }
 
 func (m *model) escape(cmdMatches []CommandHint) {

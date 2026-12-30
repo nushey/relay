@@ -17,44 +17,45 @@ const (
 )
 
 type model struct {
-	ctx           context.Context
-	config        Config
-	events        <-chan tea.Msg
-	onCycleMode   func()
-	questions     []questionMsg
-	draft         input
-	reply         input
-	consent       string
-	consentScroll int
-	entries       []Entry
-	status        Status
-	models        []string
-	skills        []Skill
-	work          Work
-	jobs          []JobView
-	selectedJobID string
-	jobCycleSteps int
-	jobScroll     int
-	jobBarRow     int
-	jobSpans      []jobSpan
-	stopping      bool
-	started       time.Time
-	now           time.Time
-	ticking       bool
-	picker        pickerMode
-	filter        input
-	selection     int
-	cmdSelection  int
-	cmdDismissed  bool
-	width         int
-	height        int
-	scroll        int
-	markdown      markdownCache
-	quitArmed     bool
-	history       []string
-	recalled      int
-	unsent        input
-	diff          *diffView
+	ctx              context.Context
+	config           Config
+	events           <-chan tea.Msg
+	onCycleMode      func()
+	onToggleWorkMode func()
+	questions        []questionMsg
+	draft            input
+	reply            input
+	consent          string
+	consentScroll    int
+	entries          []Entry
+	status           Status
+	models           []string
+	skills           []Skill
+	work             Work
+	jobs             []JobView
+	selectedJobID    string
+	jobCycleSteps    int
+	jobScroll        int
+	jobBarRow        int
+	jobSpans         []jobSpan
+	stopping         bool
+	started          time.Time
+	now              time.Time
+	ticking          bool
+	picker           pickerMode
+	filter           input
+	selection        int
+	cmdSelection     int
+	cmdDismissed     bool
+	width            int
+	height           int
+	scroll           int
+	markdown         markdownCache
+	quitArmed        bool
+	history          []string
+	recalled         int
+	unsent           input
+	diff             *diffView
 }
 
 func (m *model) elapsed() string {

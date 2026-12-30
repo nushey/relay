@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestSessionGrantIsOfferedOnlyWhenAvailable(t *testing.T) {
@@ -63,5 +64,72 @@ func TestInputBoxGrows(t *testing.T) {
 	panel, _, _, cursorRow := m.renderPanel(40, 30)
 	if len(panel) != 12 || cursorRow != 10 {
 		t.Fatalf("panel rows = %d, cursor row = %d", len(panel), cursorRow)
+	}
+}
+
+func TestUnframedComposerShowsInlineWorkMode(t *testing.T) {
+	for _, test := range []struct {
+		workMode, state, prefix string
+		style                   lipgloss.Style
+	}{
+		{"", "", "Code › ", styleBrand},
+		{"plan", "", "Plan › ", styleOrchLabel},
+		{"plan", "Paused: quota", "Plan › ", styleAmberBold},
+	} {
+		m := figuresModel(Status{WorkMode: test.workMode, State: test.state})
+		m.width, m.height = 20, 9
+		typeText(m, strings.Repeat("a", 13)+"bc")
+		panel, _, cursorX, cursorRow := m.renderPanel(20, 9)
+		if len(panel) != 2 || !strings.HasPrefix(panel[0], test.style.Render(test.prefix)) {
+			t.Fatalf("%+v: panel = %q", test, panel)
+		}
+		if got, want := ansi.Strip(panel[1]), "       bc"; got != want || cursorX != 9 || cursorRow != 1 {
+			t.Fatalf("%+v: row = %q, cursor = %d,%d", test, got, cursorX, cursorRow)
+		}
+		press(m, tea.KeyUp)
+		if _, _, x, row := m.renderPanel(20, 9); m.draft.pos != 2 || x != 9 || row != 0 {
+			t.Fatalf("%+v: pos = %d, cursor = %d,%d", test, m.draft.pos, x, row)
+		}
+	}
+}
+
+func TestQuestionReplyHasNoWorkModePrefix(t *testing.T) {
+	m := &model{width: 40, height: 9}
+	m.Update(statusMsg{WorkMode: "plan"})
+	m.Update(questionMsg{Prompt{Kind: Question, Text: "Why?"}, make(chan string, 1)})
+	typeText(m, "ok")
+	panel, _, cursorX, _ := m.renderPanel(40, 9)
+	assertContains(t, ansi.Strip(strings.Join(panel, "\n")), "› ok")
+	assertOmits(t, ansi.Strip(strings.Join(panel, "\n")), "Plan")
+	if cursorX != 4 {
+		t.Fatalf("cursor column = %d", cursorX)
+	}
+}
+
+func TestComposerWorkModeFitsEveryWidth(t *testing.T) {
+	for _, height := range []int{6, 9, 10, 24} {
+		for width := 3; width <= 100; width++ {
+			m := figuresModel(Status{WorkMode: "plan"})
+			m.width, m.height = width, height
+			typeText(m, strings.Repeat("word ", 12))
+			panel, _, cursorX, _ := m.renderPanel(width, height)
+			for _, row := range panel {
+				if lipgloss.Width(row) > width {
+					t.Fatalf("%dx%d: row %q", width, height, ansi.Strip(row))
+				}
+			}
+			if cursorX >= width {
+				t.Fatalf("%dx%d: cursor column %d", width, height, cursorX)
+			}
+			m.draft = input{}
+			panel, _, _, _ = m.renderPanel(width, height)
+			want := "› "
+			if width >= 16 && height >= 10 {
+				want = "╭─ Plan "
+			} else if width >= 8 {
+				want = "Plan › "
+			}
+			assertContains(t, ansi.Strip(strings.Join(panel, "\n")), want)
+		}
 	}
 }
