@@ -282,6 +282,58 @@ func TestCodexProcess(t *testing.T) {
 			os.Exit(2)
 		}
 		turnID := fmt.Sprintf("turn-%d", i)
+		if mode == "unphased" {
+			message := func(turn, phase, text string) {
+				notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": turn, "item": map[string]string{"type": "agentMessage", "phase": phase, "text": text}})
+			}
+			tool := func(method, id string) {
+				notify(method, map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"id": id, "type": "commandExecution", "command": id}})
+			}
+			approve := func(thread, turn, id string) {
+				write(map[string]any{"id": id, "method": "item/commandExecution/requestApproval", "params": map[string]string{"command": id, "threadId": thread, "turnId": turn}})
+				read("")
+			}
+			message("other-turn", "", "wrong turn")
+			message(turnID, "", "I will run bridge-secret tests first.")
+			tool("item/started", "c1")
+			approve("thread-1", turnID, "c1")
+			reply(start, map[string]any{"turn": map[string]string{"id": turnID}})
+			tool("item/completed", "c1")
+			message(turnID, "", "Tests failed, checking the lock.")
+			tool("item/started", "c2")
+			message(turnID, "", "I need permission.")
+			approve("other-thread", turnID, "other-thread")
+			approve("thread-1", "other-turn", "other-turn")
+			approve("thread-1", turnID, "c3")
+			message(turnID, "", "Permission noted.")
+			message(turnID, "commentary", "Checking more")
+			message(turnID, "", "Done")
+			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
+			os.Exit(0)
+		}
+		if mode == "messages" {
+			message := func(thread, turn, phase, text string) {
+				notify("item/completed", map[string]any{"threadId": thread, "turnId": turn, "item": map[string]string{"type": "agentMessage", "phase": phase, "text": text}})
+			}
+			message("other-thread", turnID, "commentary", "wrong thread")
+			message("thread-1", "other-turn", "commentary", "wrong turn")
+			message("thread-1", turnID, "commentary", "Checking bridge-secret")
+			item := map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]any{"id": "t", "type": "fileChange", "changes": []map[string]string{{"path": "a.go"}}}}
+			notify("item/started", item)
+			write(map[string]any{"id": "edit", "method": "item/fileChange/requestApproval", "params": map[string]string{"itemId": "t", "threadId": "thread-1", "turnId": turnID}})
+			read("")
+			notify("item/completed", item)
+			reply(start, map[string]any{"turn": map[string]string{"id": turnID}})
+			message("thread-1", turnID, "partial_answer", "First finding")
+			message("thread-1", turnID, "commentary", "Checking more")
+			write(map[string]any{"id": "permission", "method": "item/commandExecution/requestApproval", "params": map[string]string{
+				"command": "check the project", "threadId": "thread-1", "turnId": turnID,
+			}})
+			read("")
+			message("thread-1", turnID, "final_answer", "Done")
+			notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}})
+			os.Exit(0)
+		}
 		if mode == "early" || mode == "resume" {
 			item := map[string]any{"type": "commandExecution", "id": "c1", "command": "pwsh -Command 'go vet bridge-secret'", "commandActions": []map[string]string{{"type": "unknown", "command": "go vet bridge-secret"}}}
 			notify("item/started", map[string]any{"threadId": "other-thread", "turnId": turnID, "item": item})

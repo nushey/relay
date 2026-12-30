@@ -11,6 +11,8 @@ import (
 type turnItem struct {
 	ID      string `json:"id"`
 	Type    string `json:"type"`
+	Text    string `json:"text"`
+	Phase   string `json:"phase"`
 	Command string `json:"command"`
 	Actions []struct {
 		Type    string `json:"type"`
@@ -27,6 +29,14 @@ type turnItem struct {
 	Tool   string          `json:"tool"`
 	Query  string          `json:"query"`
 	Action json.RawMessage `json:"action"`
+}
+
+func (i turnItem) tool() bool {
+	switch i.Type {
+	case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration", "sleep":
+		return true
+	}
+	return false
 }
 
 func (i turnItem) command() string {
@@ -103,35 +113,50 @@ func (c *agent) track(message rpcMessage) {
 		c.trackUsage(message.Params)
 		return
 	}
+	c.reportItem(message.Method, c.trackItem(message))
+}
+
+func (c *agent) trackItem(message rpcMessage) *turnItem {
 	if message.Method != "item/started" && message.Method != "item/completed" {
-		return
+		return nil
 	}
 	var event struct {
 		ThreadID string   `json:"threadId"`
 		Item     turnItem `json:"item"`
 	}
 	if json.Unmarshal(message.Params, &event) != nil || event.ThreadID != c.threadID {
+		return nil
+	}
+	item := &event.Item
+	if message.Method == "item/completed" {
+		delete(c.edits, item.ID)
+	} else if item.Type == "fileChange" {
+		if c.edits == nil {
+			c.edits = map[string][]string{}
+		}
+		c.edits[item.ID] = item.paths()
+	}
+	return item
+}
+
+func (c *agent) reportItem(method string, item *turnItem) {
+	if item == nil {
 		return
 	}
-	item := event.Item
-	if message.Method == "item/completed" {
+	if method == "item/completed" {
 		label := ""
 		if item.Type == "webSearch" {
 			label = item.webLabel()
 		}
 		c.progress.FinishWithLabel(item.ID, label)
-		delete(c.edits, item.ID)
 		return
 	}
 	switch item.Type {
 	case "commandExecution":
 		c.progress.Start(item.ID, "Command: "+item.command(), harness.ActionCommand, item.readPaths()...)
 	case "fileChange":
-		if c.edits == nil {
-			c.edits = map[string][]string{}
-		}
-		c.edits[item.ID] = item.paths()
-		c.progress.Start(item.ID, "Edit: "+strings.Join(item.paths(), ", "), harness.ActionEdit, item.paths()...)
+		paths := item.paths()
+		c.progress.Start(item.ID, "Edit: "+strings.Join(paths, ", "), harness.ActionEdit, paths...)
 	case "mcpToolCall":
 		c.progress.Start(item.ID, "MCP: "+item.Server+"/"+item.Tool, harness.ActionTool)
 	case "webSearch":

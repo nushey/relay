@@ -9,6 +9,7 @@ type recordingHost struct {
 	permissions []Permission
 	questions   []Question
 	notices     []string
+	messages    []LiveMessage
 	progress    []string
 	activities  []ActivityEvent
 }
@@ -25,6 +26,8 @@ func (h *recordingHost) Ask(questions []Question) (map[string][]string, bool) {
 
 func (h *recordingHost) Notify(message string) { h.notices = append(h.notices, message) }
 
+func (h *recordingHost) Message(m LiveMessage) { h.messages = append(h.messages, m) }
+
 func (h *recordingHost) Progress(tool string) { h.progress = append(h.progress, tool) }
 
 func (h *recordingHost) Activity(e ActivityEvent) { h.activities = append(h.activities, e) }
@@ -37,6 +40,7 @@ func TestMissingHost(t *testing.T) {
 		t.Errorf("answers without a host = %v, %t", answers, ok)
 	}
 	Options{}.Notify("notice")
+	Options{}.Message(LiveMessage{Text: "working"})
 	var progress Tracker
 	progress.Start("t1", "go test", ActionTool)
 	progress.Finish("t1")
@@ -55,6 +59,10 @@ func TestOptionsReachHost(t *testing.T) {
 		t.Errorf("answers = %v, %t, questions = %+v", answers, ok, host.questions)
 	}
 	options.Notify("notice")
+	options.Message(LiveMessage{Text: "use hidden", ReplyPrefix: "use hidden"})
+	if !reflect.DeepEqual(host.messages, []LiveMessage{{Text: "use [redacted]", ReplyPrefix: "use [redacted]"}}) {
+		t.Errorf("messages = %+v", host.messages)
+	}
 	if !reflect.DeepEqual(host.notices, []string{"notice"}) {
 		t.Errorf("notices = %q", host.notices)
 	}
@@ -90,6 +98,8 @@ func (askHost) Approve(Permission) bool { return false }
 func (h askHost) Ask(questions []Question) (map[string][]string, bool) { return h(questions) }
 
 func (askHost) Notify(string) {}
+
+func (askHost) Message(LiveMessage) {}
 
 func (askHost) Progress(string) {}
 

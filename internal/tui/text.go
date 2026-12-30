@@ -7,6 +7,21 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func Unshown(text, shown string) string {
+	text = strings.TrimRight(strings.TrimPrefix(text, shown), " \t\r\n")
+	for {
+		line, rest, more := strings.Cut(text, "\n")
+		if !more || strings.TrimSpace(line) != "" {
+			break
+		}
+		text = rest
+	}
+	if strings.TrimSpace(safeText(dropControlEntities(text))) == "" {
+		return ""
+	}
+	return text
+}
+
 func safeText(text string) string {
 	return strings.ReplaceAll(safeInput(text), "\t", "    ")
 }

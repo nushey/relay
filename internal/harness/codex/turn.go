@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,14 @@ type turnState struct {
 		Info    json.RawMessage `json:"codexErrorInfo"`
 	} `json:"error"`
 }
+
+type spoken struct {
+	turnID string
+	answer []string
+	shown  int
+}
+
+func (s spoken) reply() string { return strings.Join(s.answer, "\n\n") }
 
 func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
@@ -43,6 +52,7 @@ func (c *agent) turn(ctx, wait context.Context, input string) (string, error) {
 		"input":    []map[string]string{{"type": "text", "text": input}},
 	}
 	effort := c.requestedEffort()
+	c.said = spoken{}
 	if effort != "" {
 		params["effort"] = effort
 	}
@@ -51,7 +61,7 @@ func (c *agent) turn(ctx, wait context.Context, input string) (string, error) {
 			c.settleEffort(effort, false)
 			return "", harness.NewError("codex", harness.KindEffortRejected, err.Error(), err)
 		}
-		return "", err
+		return c.said.reply(), err
 	}
 	if started.Turn.ID == "" {
 		return "", harness.NewError("codex", harness.KindProtocol, "Codex did not return a turn ID", nil)
@@ -66,34 +76,36 @@ func (c *agent) turn(ctx, wait context.Context, input string) (string, error) {
 		}})
 	})
 	defer stop()
-	var answer []string
+	c.said.turnID = started.Turn.ID
 	for {
 		var message rpcMessage
+		var item *turnItem
 		if len(c.early) != 0 {
-			message, c.early = c.early[0], c.early[1:]
+			early := c.early[0]
+			message, item, c.early = early.message, early.item, c.early[1:]
 		} else {
 			m, err := c.receive(wait)
 			if err != nil {
-				return strings.Join(answer, "\n\n"), fmt.Errorf("Codex turn ended without confirmation: %w", err)
-			}
-			if !m.turnEvent() {
-				continue
+				return c.said.reply(), fmt.Errorf("Codex turn ended without confirmation: %w", err)
 			}
 			message = m
+			if message.Method == "thread/tokenUsage/updated" {
+				c.trackUsage(message.Params)
+			}
+			item = c.trackItem(message)
+		}
+		c.follow(message, item, started.Turn.ID)
+		if !message.turnEvent() {
+			continue
 		}
 		var event struct {
 			ThreadID string    `json:"threadId"`
 			TurnID   string    `json:"turnId"`
 			Turn     turnState `json:"turn"`
 			ToModel  string    `json:"toModel"`
-			Item     struct {
-				Type  string `json:"type"`
-				Text  string `json:"text"`
-				Phase string `json:"phase"`
-			} `json:"item"`
 		}
 		if err := json.Unmarshal(message.Params, &event); err != nil {
-			return strings.Join(answer, "\n\n"), fmt.Errorf("decode Codex turn event: %w", err)
+			return c.said.reply(), fmt.Errorf("decode Codex turn event: %w", err)
 		}
 		if event.ThreadID != c.threadID {
 			continue
@@ -106,16 +118,12 @@ func (c *agent) turn(ctx, wait context.Context, input string) (string, error) {
 			continue
 		}
 		switch message.Method {
-		case "item/completed":
-			if event.Item.Type == "agentMessage" && event.Item.Phase != "commentary" && event.Item.Text != "" {
-				answer = append(answer, event.Item.Text)
-			}
 		case "model/rerouted":
 			if event.ToModel != "" {
 				c.model = event.ToModel
 			}
 		case "turn/completed":
-			text := strings.Join(answer, "\n\n")
+			text := c.said.reply()
 			if event.Turn.Status == "completed" {
 				return text, nil
 			}
@@ -130,6 +138,70 @@ func (c *agent) turn(ctx, wait context.Context, input string) (string, error) {
 			return text, harness.NewError("codex", harness.KindProtocol, fmt.Sprintf("Codex turn %s", event.Turn.Status), nil)
 		}
 	}
+}
+
+func (c *agent) follow(message rpcMessage, item *turnItem, turnID string) {
+	if item != nil && message.from(c.threadID, turnID) {
+		switch {
+		case message.Method == "item/started" && item.tool():
+			c.release()
+		case message.Method == "item/completed" && item.Type == "agentMessage" && item.Text != "":
+			c.hear(item.Text, item.Phase)
+		}
+	}
+	c.reportItem(message.Method, item)
+}
+
+func (c *agent) hear(text, phase string) {
+	if phase == "commentary" {
+		c.release()
+		c.options.Message(harness.LiveMessage{Text: text})
+		return
+	}
+	c.said.answer = append(c.said.answer, c.options.Redact(text))
+	if phase == "partial_answer" {
+		c.release()
+	}
+}
+
+func (c *agent) release() {
+	if c.said.shown == len(c.said.answer) {
+		return
+	}
+	c.options.Message(harness.LiveMessage{Text: strings.Join(c.said.answer[c.said.shown:], "\n\n"), ReplyPrefix: c.said.reply()})
+	c.said.shown = len(c.said.answer)
+}
+
+func (c *agent) continueTurn(params json.RawMessage) {
+	var request struct {
+		ThreadID string `json:"threadId"`
+		TurnID   string `json:"turnId"`
+	}
+	if json.Unmarshal(params, &request) != nil || request.ThreadID != c.threadID {
+		return
+	}
+	turnID := cmp.Or(request.TurnID, c.said.turnID)
+	if turnID == "" || c.said.turnID != "" && turnID != c.said.turnID {
+		return
+	}
+	early := c.early
+	c.early = nil
+	for _, event := range early {
+		if event.item != nil && event.message.from(c.threadID, turnID) {
+			c.follow(event.message, event.item, turnID)
+		} else {
+			c.early = append(c.early, event)
+		}
+	}
+	c.release()
+}
+
+func (m rpcMessage) from(threadID, turnID string) bool {
+	var scope struct {
+		ThreadID string `json:"threadId"`
+		TurnID   string `json:"turnId"`
+	}
+	return json.Unmarshal(m.Params, &scope) == nil && scope.ThreadID == threadID && scope.TurnID == turnID
 }
 
 func effortRejected(err error) bool {

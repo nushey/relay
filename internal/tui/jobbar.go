@@ -227,18 +227,24 @@ func (m *model) renderJobDetail(job JobView, width int) []string {
 		section("Saved patch", styleDim, []string{job.PatchPath})
 	}
 
-	if len(job.Activity) > 0 {
-		rows = append(rows, "")
-		rows = append(rows, styleDim.Render("Activity"))
-		for _, act := range job.Activity {
-			rows = append(rows, renderActivityLines(act.Label, act.Done, width)...)
+	var activity []string
+	for _, act := range job.Activity {
+		if act.Text != "" {
+			activity = append(activity, gutter(m.markdown.render(act.Text, bodyWidth))...)
+			continue
 		}
+		activity = append(activity, renderActivityLines(act.Label, act.Done, width)...)
 	}
-	if job.Result != "" {
-		rows = append(rows, "")
-		rows = append(rows, styleDim.Render("Result"))
-		for _, line := range m.markdown.render(job.Result, bodyWidth) {
-			rows = append(rows, "  "+line)
+	if len(activity) > 0 {
+		rows = append(rows, "", styleDim.Render("Activity"))
+		rows = append(rows, activity...)
+	}
+	if result := Unshown(job.Result, job.ReplyPrefix); result != "" {
+		if lines := m.markdown.render(result, bodyWidth); len(lines) > 0 {
+			rows = append(rows, "", styleDim.Render("Result"))
+			for _, line := range lines {
+				rows = append(rows, "  "+line)
+			}
 		}
 	}
 	if job.Error != "" {

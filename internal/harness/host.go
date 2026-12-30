@@ -9,6 +9,7 @@ type Host interface {
 	Approve(Permission) bool
 	Ask([]Question) (map[string][]string, bool)
 	Notify(string)
+	Message(LiveMessage)
 	Progress(string)
 	Activity(ActivityEvent)
 }
@@ -20,6 +21,8 @@ func (noHost) Approve(Permission) bool { return false }
 func (noHost) Ask([]Question) (map[string][]string, bool) { return nil, false }
 
 func (noHost) Notify(string) {}
+
+func (noHost) Message(LiveMessage) {}
 
 func (noHost) Progress(string) {}
 
@@ -88,3 +91,14 @@ func (o Options) Ask(questions []Question) (map[string][]string, bool) {
 }
 
 func (o Options) Notify(message string) { o.host().Notify(message) }
+
+type LiveMessage struct {
+	Text        string
+	ReplyPrefix string
+}
+
+func (o Options) Message(message LiveMessage) {
+	message.Text = o.Redact(message.Text)
+	message.ReplyPrefix = o.Redact(message.ReplyPrefix)
+	o.host().Message(message)
+}

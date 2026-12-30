@@ -50,8 +50,10 @@ func (a *app) errorMessage(line string) {
 	a.fail(line)
 }
 
-func (a *app) replyMessage(line string) {
+func (a *app) replyMessage(line, prefix string, turn int) {
 	target := a.conversation.target()
 	a.conversation.addEntry(session.Entry{Role: session.RoleOrchestrator, Title: target, Text: line})
-	a.ui.Entry(tui.RoleOrchestrator, target, line)
+	if remaining := tui.Unshown(line, prefix); remaining != "" {
+		a.ui.Add(tui.Entry{Role: tui.RoleOrchestrator, Title: target, Text: remaining, Turn: turn})
+	}
 }
