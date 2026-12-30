@@ -167,7 +167,7 @@ func TestWorktreeAndPatchNamesAreScopedToTheSession(t *testing.T) {
 	if filepath.Base(a.PatchPath) != prefix+"job-1.patch" || filepath.Base(b.PatchPath) != prefix+"job-2.patch" {
 		t.Fatalf("patches = %q, %q", a.PatchPath, b.PatchPath)
 	}
-	if filepath.Base(b.WorktreePath) != prefix+"job-2" {
+	if filepath.Base(b.WorktreePath) != r.conversation.id()+"-job-2" {
 		t.Fatalf("worktree = %q\n%s", b.WorktreePath, r.log())
 	}
 }
@@ -202,28 +202,29 @@ func TestWorktreeSessionsSharingAJobID(t *testing.T) {
 		r.recoverWorktrees(&h)
 		return h.Jobs[0].WorktreePath
 	}
-	dirA, patchA := create("aaaaaaaa-session")
-	if got := recovered("bbbbbbbb-session"); got != "" {
+	const first, second = "aaaaaaaa-session-one", "aaaaaaaa-session-two"
+	dirA, patchA := create(first)
+	if got := recovered(second); got != "" {
 		t.Fatalf("adopted another session's worktree: %q", got)
 	}
-	dirB, patchB := create("bbbbbbbb-session")
-	if filepath.Base(dirA) != "aaaaaaaa-job-1" || filepath.Base(dirB) != "bbbbbbbb-job-1" {
+	dirB, patchB := create(second)
+	if filepath.Base(dirA) != first+"-job-1" || filepath.Base(dirB) != second+"-job-1" {
 		t.Fatalf("worktrees = %q, %q", dirA, dirB)
 	}
-	if filepath.Base(patchA) != "aaaaaaaa-job-1.patch" || filepath.Base(patchB) != "bbbbbbbb-job-1.patch" {
+	if filepath.Base(patchA) != "aaaaaaaa-job-1.patch" || filepath.Base(patchB) != "aaaaaaaa-job-1-2.patch" {
 		t.Fatalf("patches = %q, %q", patchA, patchB)
 	}
-	expectFile(t, patchA, "aaaaaaaa-session")
-	expectFile(t, patchB, "bbbbbbbb-session")
-	if a, b := recovered("aaaaaaaa-session"), recovered("bbbbbbbb-session"); a != dirA || b != dirB {
+	expectFile(t, patchA, first)
+	expectFile(t, patchB, second)
+	if a, b := recovered(first), recovered(second); a != dirA || b != dirB {
 		t.Fatalf("recovered = %q, %q", a, b)
 	}
 
-	other := crashed("aaaaaaaa-session")
+	other := crashed(first)
 	if err := r.store.Save(&other); err != nil {
 		t.Fatal(err)
 	}
-	r.conversation.history = session.History{ID: "bbbbbbbb-session", Jobs: []session.Job{{ID: "job-1", State: session.StateCompleted, WorktreePath: dirB}}}
+	r.conversation.history = session.History{ID: second, Jobs: []session.Job{{ID: "job-1", State: session.StateCompleted, WorktreePath: dirB}}}
 	if err := r.store.Save(&r.conversation.history); err != nil {
 		t.Fatal(err)
 	}
@@ -244,6 +245,67 @@ func TestWorktreeSessionsSharingAJobID(t *testing.T) {
 	}
 }
 
+func sessionWorktree(t *testing.T, r *parallelRun, sessionID string) string {
+	t.Helper()
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(r.store.WorktreesDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	head := strings.TrimSpace(testkit.Git(t, "rev-parse", "HEAD"))
+	r.conversation.history = session.History{ID: sessionID}
+	wt, _, err := changes.PrepareWorktree(t.Context(), root, head, r.newWorktreeDir("job-1"), changes.WorktreeConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wt.Dir
+}
+
+func TestPrepareWorktreesKeepsOtherLaunchDirectories(t *testing.T) {
+	r := writerApp(t, nil)
+	saved, orphan := sessionWorktree(t, r, "sub-session"), sessionWorktree(t, r, "orphan-session")
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir("sub")
+	sub, err := session.OpenStore(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	if err := sub.Save(&session.History{ID: "sub-session", Jobs: []session.Job{{ID: "job-1", State: session.StateIntegrating}}}); err != nil {
+		t.Fatal(err)
+	}
+	r.prepareWorktrees(t.Context())
+	if _, err := os.Stat(saved); err != nil {
+		t.Fatal("pruned another launch directory's worktree", err, r.log())
+	}
+	if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("orphan survived", err, r.log())
+	}
+}
+
+func TestPrepareWorktreesSkipsPruningWhenSessionsAreUnreadable(t *testing.T) {
+	r := writerApp(t, nil)
+	orphan := sessionWorktree(t, r, "orphan-session")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(r.store.WorktreesDir()), "broken.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r.prepareWorktrees(t.Context())
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatal("pruned with unreadable sessions", err, r.log())
+	}
+	if log := r.log(); !strings.Contains(log, "Warning: could not prune worktrees: ") || !strings.Contains(log, "broken.json") {
+		t.Fatalf("log = %q", log)
+	}
+}
+
 func TestRecoverWorktreesFallsBackToLegacyNames(t *testing.T) {
 	r := writerApp(t, nil)
 	dir := func(name string) string {
@@ -253,7 +315,7 @@ func TestRecoverWorktreesFallsBackToLegacyNames(t *testing.T) {
 		}
 		return path
 	}
-	legacy, scoped := dir("abcdefghijkl"), dir("cccccccc-mnopqrstuvwx")
+	legacy, scoped := dir("abcdefghijkl"), dir("cccccccc-session-mnopqrstuvwx")
 	dir("mnopqrstuvwx")
 	dir("job-1")
 	h := session.History{ID: "cccccccc-session", Jobs: []session.Job{

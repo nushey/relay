@@ -18,7 +18,7 @@ func worktreeName(sessionID, jobID string) string {
 	if sessionID == "" {
 		return name
 	}
-	return sessionID[:min(len(sessionID), 8)] + "-" + name
+	return sessionID + "-" + name
 }
 
 func integratingWorktreeNames(sessionID, jobID string) []string {
@@ -36,7 +36,7 @@ func (a *app) prepareWorktrees(ctx context.Context) {
 		return
 	}
 	a.coord.WorktreesSupported = changes.CheckMergeTreeSupport(ctx) == nil
-	sessions, _, err := a.store.List()
+	sessions, err := a.projectSessions()
 	if err != nil {
 		a.fail("Warning: could not prune worktrees: " + err.Error())
 		return
@@ -55,6 +55,14 @@ func (a *app) prepareWorktrees(ctx context.Context) {
 	if err := changes.PruneWorktrees(ctx, root, a.store.WorktreesDir(), keep); err != nil {
 		a.fail("Warning: could not prune worktrees: " + err.Error())
 	}
+}
+
+func (a *app) projectSessions() ([]session.History, error) {
+	sessions, skipped, err := a.store.ListProject()
+	if err == nil && len(skipped) > 0 {
+		err = errors.New(strings.Join(skipped, ", "))
+	}
+	return sessions, err
 }
 
 func (a *app) recoverWorktrees(h *session.History) {
@@ -90,13 +98,9 @@ func (a *app) preservedWorktrees() []string {
 }
 
 func (a *app) cleanableWorktrees() []string {
-	sessions, skipped, err := a.store.ListProject()
-	if err != nil || len(skipped) > 0 {
-		reason := strings.Join(skipped, ", ")
-		if err != nil {
-			reason = err.Error()
-		}
-		a.fail("Warning: kept orphaned worktrees because saved sessions could not be read: " + reason)
+	sessions, err := a.projectSessions()
+	if err != nil {
+		a.fail("Warning: kept orphaned worktrees because saved sessions could not be read: " + err.Error())
 		return a.sessionWorktrees()
 	}
 	activeID := a.conversation.id()

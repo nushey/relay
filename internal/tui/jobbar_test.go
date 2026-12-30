@@ -150,7 +150,7 @@ func TestJobBarFitsEveryWidth(t *testing.T) {
 		if height < 12 {
 			limit = 1
 		}
-		for width := 16; width <= 160; width++ {
+		for width := cells("▸ job-1"); width <= 160; width++ {
 			for count := 1; count <= 8; count++ {
 				for selected := -1; selected < count; selected++ {
 					m := &model{width: width, height: height, jobs: numberedJobs(count, "running")}
@@ -175,27 +175,49 @@ func TestJobBarFitsEveryWidth(t *testing.T) {
 						}
 						chip := ansi.Cut(ansi.Strip(rows[sp.row]), sp.start, sp.end)
 						if selected >= 0 && sp.id == m.selectedJobID {
-							visible = strings.HasPrefix(chip, "▸ ")
+							visible = strings.HasPrefix(chip, "▸ "+sp.id)
 						}
 					}
 					if selected >= 0 && !visible {
 						t.Fatalf("selected chip hidden at %s", where)
 					}
 					joined := ansi.Strip(strings.Join(rows, "\n"))
+					keep := 1
+					if selected >= 0 {
+						keep = cells("▸ " + m.selectedJobID)
+					}
 					if hidden := count - len(spans); hidden > 0 {
 						first := 0
 						fmt.Sscanf(spans[0].id, "job-%d", &first)
 						skipped := first - 1
-						if skipped > 0 && !strings.HasPrefix(joined, fmt.Sprintf("+%d ", skipped)) {
+						lead := ""
+						if skipped > 0 {
+							lead = fmt.Sprintf("+%d ", skipped)
+						}
+						if cells(lead) <= width-keep && !strings.HasPrefix(joined, lead) {
 							t.Fatalf("missing +%d lead at %s", skipped, where)
 						}
-						if after := hidden - skipped; after > 0 && !strings.HasSuffix(joined, fmt.Sprintf("+%d more", after)) {
+						room := width - 1
+						if limit == 1 {
+							room = width - keep
+						}
+						after := hidden - skipped
+						more := fmt.Sprintf("+%d more", after)
+						if after > 0 && cells(lead)+jobChipGap+cells(more) <= room && !strings.HasSuffix(joined, more) {
 							t.Fatalf("missing +%d more at %s", after, where)
 						}
 					}
 				}
 			}
 		}
+	}
+}
+
+func TestJobBarKeepsSelectedIDOverIndicators(t *testing.T) {
+	m := &model{width: 16, height: 10, jobs: numberedJobs(3, "running"), selectedJobID: "job-2"}
+	rows, _, _ := m.jobBarLayout(16, 10, 3)
+	if len(rows) != 1 || lipgloss.Width(rows[0]) > 16 || !strings.Contains(ansi.Strip(rows[0]), "▸ job-2") {
+		t.Fatalf("rows = %q", ansi.Strip(strings.Join(rows, "\n")))
 	}
 }
 

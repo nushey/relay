@@ -25,7 +25,7 @@ func (m *model) View() tea.View {
 		}
 	} else {
 		if len(m.jobs) > 0 {
-			hints = "F3 Jobs · " + hints
+			hints = jobsHint + hintSeparator + hints
 		}
 		if m.scroll > 0 {
 			hints = "↑ Scrolled · " + hints
@@ -132,11 +132,16 @@ func (m *model) renderHeader(width int) string {
 
 const hintSeparator = " · "
 
+const jobsHint = "F3 Jobs"
+
 func (m *model) renderStatus(width int, hints string) string {
 	var notices, regular []string
+	jobs := false
 	for hint := range strings.SplitSeq(hints, hintSeparator) {
 		switch hint {
 		case "":
+		case jobsHint:
+			jobs = true
 		case "Press Ctrl+C again to quit", "↑ Scrolled", "Esc Cancel turn":
 			notices = append(notices, hint)
 		default:
@@ -148,6 +153,10 @@ func (m *model) renderStatus(width int, hints string) string {
 	margin := max(0, min(2, width-cells(mode)))
 	left := strings.Repeat(" ", margin) + modeStyled
 	leftWidth := margin + cells(mode)
+
+	if jobs && len(notices) == 0 && leftWidth+2+cells(jobsHint) <= width {
+		notices, jobs = []string{jobsHint}, false
+	}
 
 	notice := strings.Join(notices, hintSeparator)
 	reserved := 0
@@ -175,6 +184,10 @@ func (m *model) renderStatus(width int, hints string) string {
 		}
 	}
 	complete := strings.Count(ansi.Strip(figures), hintSeparator) == wanted
+	unclipped := notice == strings.Join(notices, hintSeparator)
+	if next := notice + hintSeparator + jobsHint; jobs && unclipped && notice != "" && leftWidth+figuresWidth+2+cells(next) <= width {
+		notices, notice, reserved = append(notices, jobsHint), next, 2+cells(next)
+	}
 
 	full := m.status.Repo
 	if full != "" && m.status.Branch != "" {
@@ -204,7 +217,7 @@ func (m *model) renderStatus(width int, hints string) string {
 	}
 
 	right := notice
-	if complete && notice == strings.Join(notices, hintSeparator) {
+	if complete && unclipped {
 		for _, hint := range regular {
 			next := hint
 			if right != "" {

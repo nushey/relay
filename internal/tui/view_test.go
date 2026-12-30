@@ -279,6 +279,32 @@ func TestStatusLineKeepsPriorityNotices(t *testing.T) {
 	}
 }
 
+func TestStatusLineKeepsJobsHint(t *testing.T) {
+	m := figuresModel(Status{Repo: "relay", Branch: "feat/usage-visibility", Mode: "auto", Context: "ctx 42%", Quota: "5h 61% wk 87% left", QuotaShort: "5h 61% left"})
+	m.jobBarRow = -1
+	m.Update(jobsMsg(numberedJobs(2, "completed")))
+	for _, width := range []int{16, 80} {
+		m.width = width
+		lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+		if line := lines[len(lines)-1]; !strings.Contains(line, "F3 Jobs") || lipgloss.Width(line) > width {
+			t.Fatalf("status at width %d = %q", width, line)
+		}
+	}
+	for width := 8; width <= 160; width++ {
+		for _, hints := range []string{"F3 Jobs · Ctrl+C Quit", "↑ Scrolled · F3 Jobs · Esc Cancel turn", "Press Ctrl+C again to quit"} {
+			if line := m.renderStatus(width, hints); lipgloss.Width(line) > width {
+				t.Fatalf("status at width %d (%q) = %q", width, hints, ansi.Strip(line))
+			}
+		}
+		if line := ansi.Strip(m.renderStatus(width, "F3 Jobs · Ctrl+C Quit")); width >= 15 && !strings.Contains(line, "F3 Jobs") {
+			t.Fatalf("jobs hint dropped at width %d: %q", width, line)
+		}
+	}
+	if line := ansi.Strip(m.renderStatus(80, "F3 Jobs · Esc Cancel turn")); !strings.Contains(line, "Esc Cancel turn · F3 Jobs") {
+		t.Fatalf("jobs hint dropped beside a notice: %q", line)
+	}
+}
+
 func TestStatusLineFiguresFallBackAndHighlight(t *testing.T) {
 	status := Status{Mode: "ask", Context: "ctx 42%", Quota: "5h 61% wk 8% left", QuotaShort: "wk 8% left"}
 	for _, test := range []struct {

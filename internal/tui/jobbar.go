@@ -53,13 +53,16 @@ func (m *model) renderJobBar(width, maxRows int) ([]string, []jobSpan) {
 	var jobs []JobView
 	var chips []string
 	var sizes []int
+	keep := 1
 	for i, j := range m.jobs {
 		if selected < 0 && !j.active() {
 			continue
 		}
-		chip := fmt.Sprintf("%s · %s · %s", cmp.Or(j.ID, fmt.Sprintf("job-%d", i+1)), chipTarget(j), j.State)
+		id := cmp.Or(j.ID, fmt.Sprintf("job-%d", i+1))
+		chip := fmt.Sprintf("%s · %s · %s", id, chipTarget(j), j.State)
 		if i == selected {
 			chip = "▸ " + chip
+			keep = cells("▸ " + id)
 		}
 		jobs = append(jobs, j)
 		chips = append(chips, chip)
@@ -77,14 +80,18 @@ func (m *model) renderJobBar(width, maxRows int) ([]string, []jobSpan) {
 		if first > 0 {
 			lead = fmt.Sprintf("+%d ", first)
 		}
-		if cells(lead) >= width {
+		if cells(lead) > width-keep {
 			lead = ""
 		}
 		rest := sizes[first:]
 		spans = packChips(rest, width, maxRows, cells(lead), 0)
 		if len(spans) < len(rest) {
 			tail := jobChipGap + cells(fmt.Sprintf("+%d more", len(rest)))
-			if cells(lead)+tail >= width {
+			room := width - 1
+			if maxRows == 1 {
+				room = width - keep
+			}
+			if cells(lead)+tail > room {
 				tail = 0
 			}
 			spans = packChips(rest, width, maxRows, cells(lead), tail)
@@ -111,7 +118,11 @@ func (m *model) renderJobBar(width, maxRows int) ([]string, []jobSpan) {
 		}
 		plain := chips[first+k]
 		if size := sp.end - sp.start; size < sizes[first+k] {
-			plain = ansi.Truncate(plain, size, "…")
+			marker := "…"
+			if first+k == selected && size == keep {
+				marker = ""
+			}
+			plain = ansi.Truncate(plain, size, marker)
 		}
 		sp.end = sp.start + cells(plain)
 		sp.id = j.ID
