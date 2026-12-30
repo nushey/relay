@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -298,6 +299,40 @@ func TestCarriedContextSavedAndOptional(t *testing.T) {
 	}
 	if carried["new"] != "earlier" || carried["old"] != "" {
 		t.Fatal(carried)
+	}
+}
+
+func TestWorkModeSavedAndOptional(t *testing.T) {
+	s, err := openStore(t.TempDir(), "one", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []WorkMode{WorkModeCode, WorkModePlan} {
+		if err := s.Save(&History{ID: string(mode), WorkMode: mode}); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(s.dir, string(mode)+".json"))
+		if err != nil || !strings.Contains(string(data), `"work_mode":"`+string(mode)+`"`) {
+			t.Fatal(string(data), err)
+		}
+		if h, err := s.Load(string(mode)); err != nil || h.WorkMode != mode {
+			t.Fatal(h.WorkMode, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, "old.json"), []byte(`{"ID":"old"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.Load("old")
+	if err != nil || h.WorkMode != "" || NormalizeWorkMode(string(h.WorkMode)) != WorkModeCode {
+		t.Fatal(h.WorkMode, err)
+	}
+}
+
+func TestNormalizeWorkMode(t *testing.T) {
+	for value, want := range map[string]WorkMode{"code": WorkModeCode, "plan": WorkModePlan, "": WorkModeCode, "ask": WorkModeCode, "Plan": WorkModeCode} {
+		if got := NormalizeWorkMode(value); got != want || WorkMode(value).Valid() != (value == string(want)) {
+			t.Errorf("%q = %q, valid = %t", value, got, WorkMode(value).Valid())
+		}
 	}
 }
 

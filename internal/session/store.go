@@ -41,6 +41,22 @@ func (e Entry) Request() bool {
 	return e.Role == RoleUser && command != "/model" && command != "/retry"
 }
 
+type WorkMode string
+
+const (
+	WorkModeCode WorkMode = "code"
+	WorkModePlan WorkMode = "plan"
+)
+
+func (m WorkMode) Valid() bool { return m == WorkModeCode || m == WorkModePlan }
+
+func NormalizeWorkMode(value string) WorkMode {
+	if mode := WorkMode(value); mode.Valid() {
+		return mode
+	}
+	return WorkModeCode
+}
+
 type Renewal struct {
 	Previous  string `json:"previous"`
 	Entries   int    `json:"entries"`
@@ -63,6 +79,7 @@ type History struct {
 	Handoff                  string
 	Carried                  string   `json:",omitempty"`
 	Renewal                  *Renewal `json:",omitempty"`
+	WorkMode                 WorkMode `json:"work_mode,omitempty"`
 }
 
 type Store struct {
