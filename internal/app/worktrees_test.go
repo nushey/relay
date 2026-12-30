@@ -167,7 +167,7 @@ func TestWorktreeAndPatchNamesAreScopedToTheSession(t *testing.T) {
 	if filepath.Base(a.PatchPath) != prefix+"job-1.patch" || filepath.Base(b.PatchPath) != prefix+"job-2.patch" {
 		t.Fatalf("patches = %q, %q", a.PatchPath, b.PatchPath)
 	}
-	if filepath.Base(b.WorktreePath) != r.conversation.id()+"-job-2" {
+	if base := filepath.Base(b.WorktreePath); base != worktreeName(r.conversation.id(), "job-2") || len(base) != 12+1+len("job-2") {
 		t.Fatalf("worktree = %q\n%s", b.WorktreePath, r.log())
 	}
 }
@@ -208,7 +208,7 @@ func TestWorktreeSessionsSharingAJobID(t *testing.T) {
 		t.Fatalf("adopted another session's worktree: %q", got)
 	}
 	dirB, patchB := create(second)
-	if filepath.Base(dirA) != first+"-job-1" || filepath.Base(dirB) != second+"-job-1" {
+	if filepath.Base(dirA) != worktreeName(first, "job-1") || filepath.Base(dirB) != worktreeName(second, "job-1") || dirA == dirB {
 		t.Fatalf("worktrees = %q, %q", dirA, dirB)
 	}
 	if filepath.Base(patchA) != "aaaaaaaa-job-1.patch" || filepath.Base(patchB) != "aaaaaaaa-job-1-2.patch" {
@@ -315,16 +315,17 @@ func TestRecoverWorktreesFallsBackToLegacyNames(t *testing.T) {
 		}
 		return path
 	}
-	legacy, scoped := dir("abcdefghijkl"), dir("cccccccc-session-mnopqrstuvwx")
+	legacy, scoped, fullID := dir("abcdefghijkl"), dir(worktreeName("cccccccc-session", "mnopqrstuvwxyz")), dir("cccccccc-session-job-2")
 	dir("mnopqrstuvwx")
 	dir("job-1")
 	h := session.History{ID: "cccccccc-session", Jobs: []session.Job{
 		{ID: "abcdefghijklmnop", State: session.StateIntegrating},
 		{ID: "mnopqrstuvwxyz", State: session.StateIntegrating},
 		{ID: "job-1", State: session.StateIntegrating},
+		{ID: "job-2", State: session.StateIntegrating},
 	}}
 	r.recoverWorktrees(&h)
-	if h.Jobs[0].WorktreePath != legacy || h.Jobs[1].WorktreePath != scoped || h.Jobs[2].WorktreePath != "" {
+	if h.Jobs[0].WorktreePath != legacy || h.Jobs[1].WorktreePath != scoped || h.Jobs[2].WorktreePath != "" || h.Jobs[3].WorktreePath != fullID {
 		t.Fatalf("jobs = %+v", h.Jobs)
 	}
 }

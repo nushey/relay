@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -18,13 +19,17 @@ func worktreeName(sessionID, jobID string) string {
 	if sessionID == "" {
 		return name
 	}
-	return sessionID + "-" + name
+	sum := sha256.Sum256([]byte(sessionID))
+	return fmt.Sprintf("%x-%s", sum[:6], name)
 }
 
 func integratingWorktreeNames(sessionID, jobID string) []string {
 	names := []string{worktreeName(sessionID, jobID)}
-	if !strings.HasPrefix(jobID, "job-") {
-		names = append(names, worktreeName("", jobID))
+	if sessionID != "" {
+		names = append(names, sessionID+"-"+jobID[:min(len(jobID), 12)])
+		if !strings.HasPrefix(jobID, "job-") {
+			names = append(names, worktreeName("", jobID))
+		}
 	}
 	return names
 }
