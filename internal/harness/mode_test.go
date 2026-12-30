@@ -16,7 +16,7 @@ func TestModeValid(t *testing.T) {
 func TestModeRejected(t *testing.T) {
 	for mode, want := range map[Mode]string{
 		ModeAsk:  `Codex did not apply the ask mode (reported "never")`,
-		ModeAuto: `Codex did not apply the auto mode (reported "never"). Use /mode ask`,
+		ModeAuto: `Codex did not apply the auto mode (reported "never"). Use /permission ask`,
 	} {
 		if err := mode.Rejected("codex", "Codex", "never"); !errors.Is(err, ErrModeRejected) || err.Error() != want {
 			t.Errorf("%s rejection = %v", mode, err)

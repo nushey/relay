@@ -69,7 +69,7 @@ func TestModeReopensThreadAndPersists(t *testing.T) {
 	if err := a.open(t.Context(), "fake", "m", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := run("/mode yolo"); err != nil || status.Mode != "yolo" {
+	if err := run("/permission yolo"); err != nil || status.Mode != "yolo" {
 		t.Fatal(err, status)
 	}
 	if mode, err := store.Mode(); err != nil || mode != "yolo" {
@@ -78,14 +78,14 @@ func TestModeReopensThreadAndPersists(t *testing.T) {
 	if err := a.chat(t.Context(), "hello"); err != nil {
 		t.Fatal(err)
 	}
-	if err := run("/mode ask"); err != nil || status.Mode != "ask" {
+	if err := run("/permission ask"); err != nil || status.Mode != "ask" {
 		t.Fatal(err, status)
 	}
 	if mode, err := store.Mode(); err != nil || mode != "ask" {
 		t.Fatal(mode, err)
 	}
 	reject = harness.ModeAuto
-	if err := run("/mode auto"); err == nil || !strings.Contains(err.Error(), "mode is still ask") || a.modes.current != harness.ModeAsk {
+	if err := run("/permission auto"); err == nil || !strings.Contains(err.Error(), "mode is still ask") || a.modes.current != harness.ModeAsk {
 		t.Fatal(err, a.modes.current)
 	}
 	if mode, err := store.Mode(); err != nil || mode != "ask" {
@@ -97,7 +97,7 @@ func TestModeReopensThreadAndPersists(t *testing.T) {
 	if want := []string{"ask ", "yolo ", "ask thread-2", "auto thread-2", "ask thread-2"}; !slices.Equal(opened, want) || count(a.conversation.history.Entries, "reply") != 2 {
 		t.Fatalf("opened = %q, entries = %+v", opened, a.conversation.history.Entries)
 	}
-	if err := run("/mode fast"); err == nil || !strings.Contains(err.Error(), "usage: /mode") {
+	if err := run("/permission fast"); err == nil || !strings.Contains(err.Error(), "usage: /permission") {
 		t.Fatal(err)
 	}
 }
@@ -124,7 +124,7 @@ func TestModeAfterCancelledFirstTurnStartsNewThread(t *testing.T) {
 	if err := a.chat(context.Background(), "hello"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.command(context.Background(), "/mode yolo"); err != nil {
+	if _, err := a.command(context.Background(), "/permission yolo"); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(resumed, []string{"", "native", ""}) || a.modes.current != harness.ModeYolo {
@@ -289,7 +289,7 @@ func TestCycleModePendingAndAutoApply(t *testing.T) {
 	a.principal = func(_ context.Context, _, model, resume string) (harness.Agent, error) {
 		openedPrincipal = append(openedPrincipal, a.modes.current)
 		return &harnesstest.Agent{NativeID: "p2", ModelName: model, OnTurn: func(_ context.Context, input string) (string, error) {
-			if strings.HasPrefix(input, "Relay delegation ") {
+			if strings.Contains(input, "Relay delegation ") {
 				return "reported", nil
 			}
 			_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "task"})
@@ -429,7 +429,7 @@ func TestCrossProviderSubagentModeRollback(t *testing.T) {
 			NativeID:  "p1",
 			ModelName: model,
 			OnTurn: func(_ context.Context, input string) (string, error) {
-				if strings.HasPrefix(input, "Relay delegation ") {
+				if strings.Contains(input, "Relay delegation ") {
 					return "resumed ok", nil
 				}
 				_, err := a.coord.Delegate(session.Request{Harness: "alt", Model: "x", Task: "work"})
@@ -693,7 +693,7 @@ func TestFailedSwitchToStricterModeKeepsIt(t *testing.T) {
 		change   func(t *testing.T, r *relaunchRun)
 	}{
 		"command": {harness.ModeAuto, harness.ModeAsk, func(t *testing.T, r *relaunchRun) {
-			if _, err := r.command(t.Context(), "/mode ask"); err == nil || !strings.Contains(err.Error(), "mode is now ask:") {
+			if _, err := r.command(t.Context(), "/permission ask"); err == nil || !strings.Contains(err.Error(), "mode is now ask:") {
 				t.Fatal(err)
 			}
 		}},
@@ -731,7 +731,7 @@ func TestSessionSaveErrorAfterRelaunchKeepsAppliedMode(t *testing.T) {
 	t.Run("command", func(t *testing.T) {
 		r := relaunchApp(t, harness.ModeYolo, nil)
 		r.conversation.history.ID = "invalid/id"
-		if _, err := r.command(t.Context(), "/mode ask"); err == nil || !strings.Contains(err.Error(), "invalid session ID") {
+		if _, err := r.command(t.Context(), "/permission ask"); err == nil || !strings.Contains(err.Error(), "invalid session ID") {
 			t.Fatal(err)
 		}
 		r.expectMode(t, harness.ModeAsk)

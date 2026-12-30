@@ -79,6 +79,7 @@ type Status struct {
 	QuotaShort    string
 	QuotaLow      bool
 	Effort        string
+	WorkMode      string
 }
 
 type Skill struct {
@@ -142,16 +143,17 @@ type DiffViewer struct {
 }
 
 type UI struct {
-	Emit      func(Entry)
-	Status    func(Status)
-	Models    func([]string)
-	Skills    func([]Skill)
-	Work      func(Work)
-	Activity  func(id, label string, done bool)
-	Jobs      func([]JobView)
-	BindCycle func(func())
-	Reset     func()
-	OpenDiff  func(context.Context, DiffViewer)
+	Emit               func(Entry)
+	Status             func(Status)
+	Models             func([]string)
+	Skills             func([]Skill)
+	Work               func(Work)
+	Activity           func(id, label string, done bool)
+	Jobs               func([]JobView)
+	BindCycle          func(func())
+	BindToggleWorkMode func(func() (publish func()))
+	Reset              func()
+	OpenDiff           func(context.Context, DiffViewer)
 }
 
 func (u UI) Entry(role Role, title, text string) {
@@ -199,6 +201,12 @@ func (u UI) SetJobs(jobs []JobView) {
 func (u UI) SetCycleMode(fn func()) {
 	if u.BindCycle != nil {
 		u.BindCycle(fn)
+	}
+}
+
+func (u UI) SetToggleWorkMode(fn func() (publish func())) {
+	if u.BindToggleWorkMode != nil {
+		u.BindToggleWorkMode(fn)
 	}
 }
 

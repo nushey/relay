@@ -131,8 +131,7 @@ func TestModelSwitchDeliversHandoffOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := r.inputs["thread-1"]
-			pending := instructions + "build the parser"
-			if len(*old) != 1 || len(got) != 2 || got[0] != handoff+"\n\n"+pending || strings.Count(got[0], "build the parser") != 1 || strings.Contains(got[1], "Relay handoff") {
+			if len(*old) != 1 || len(got) != 2 || got[0] != a.framedHandoff(handoff, "build the parser") || strings.Count(got[0], "build the parser") != 1 || strings.Contains(got[1], "Relay handoff") {
 				t.Fatal(*old, got)
 			}
 			name, model, err := a.coord.Target(target)

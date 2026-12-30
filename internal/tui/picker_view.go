@@ -48,7 +48,7 @@ func (m *model) renderOptionPicker(title string, items []pickerItem, emptyText s
 	if !framed {
 		return rows, hints, min(width-1, 7+column), 0
 	}
-	return frameBox(title, rows, width, styleBorderIdle, styleMuted), hints, min(width-2, 9+column), 1
+	return frameBox(styleMuted.Render(title), rows, width, styleBorderIdle), hints, min(width-2, 9+column), 1
 }
 
 func (m *model) selectPanel(width, height, innerWidth int, framed bool) ([]string, string, int, int) {
@@ -145,5 +145,5 @@ func (m *model) skillPanel(width, height, innerWidth int, framed bool) ([]string
 	if !framed {
 		return rows, hints, min(width-1, 7+column), 0
 	}
-	return frameBox(title, rows, width, styleBorderIdle, styleMuted), hints, min(width-2, 9+column), 1
+	return frameBox(styleMuted.Render(title), rows, width, styleBorderIdle), hints, min(width-2, 9+column), 1
 }

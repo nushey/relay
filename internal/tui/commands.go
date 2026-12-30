@@ -68,5 +68,5 @@ func (m *model) renderCommandPopup(matches []CommandHint, width, height int) []s
 	if len(matches) > limit {
 		title = fmt.Sprintf("Commands (%d/%d)", sel+1, len(matches))
 	}
-	return frameBox(title, rows, width, styleBorderDim, styleMuted)
+	return frameBox(styleMuted.Render(title), rows, width, styleBorderDim)
 }

@@ -104,7 +104,7 @@ func (m *modes) set(ctx context.Context, mode harness.Mode) error {
 
 func (m *modes) switchLocked(ctx context.Context, mode, fallback harness.Mode) error {
 	if !mode.Valid() {
-		return errors.New("usage: /mode [ask|auto|yolo]")
+		return errors.New("usage: /permission [ask|auto|yolo]")
 	}
 	m.setState(mode, "")
 	if m.conversation.stop() {
@@ -124,7 +124,7 @@ func (m *modes) switchLocked(ctx context.Context, mode, fallback harness.Mode) e
 		}
 	}
 	m.status()
-	m.system("Mode · " + string(mode) + " · " + map[harness.Mode]string{
+	m.system("Permission · " + string(mode) + " · " + map[harness.Mode]string{
 		harness.ModeAsk:  "commands and file edits need your approval",
 		harness.ModeAuto: "each CLI decides what needs your approval",
 		harness.ModeYolo: "commands and file edits run without approval",
@@ -301,14 +301,14 @@ func (m *modes) clearPendingLocked() {
 	current, _ := m.state()
 	m.setState(current, "")
 	m.status()
-	m.system("Mode · " + string(current) + " (pending change cleared)")
+	m.system("Permission · " + string(current) + " (pending change cleared)")
 }
 
 func (m *modes) postponeLocked(mode harness.Mode) {
 	current, _ := m.state()
 	m.setState(current, mode)
 	m.status()
-	m.system("Mode · " + string(mode) + " (pending for next turn)")
+	m.system("Permission · " + string(mode) + " (pending for next turn)")
 }
 
 func (m *modes) applyLiveLocked(mode harness.Mode) {
@@ -317,7 +317,7 @@ func (m *modes) applyLiveLocked(mode harness.Mode) {
 	if err := m.store.SaveMode(string(mode)); err != nil {
 		m.fail(err.Error())
 	}
-	m.system("Mode · " + string(mode) + " (applied live)")
+	m.system("Permission · " + string(mode) + " (applied live)")
 }
 
 func setAgentMode(ctx context.Context, agent harness.Agent, mode harness.Mode) error {

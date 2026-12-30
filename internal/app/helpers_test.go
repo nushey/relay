@@ -46,6 +46,14 @@ func fakeApp(t *testing.T, store *session.Store, history session.History, princi
 	return a
 }
 
+func (a *app) framedInput(text string) string {
+	return workModeInstructions(a.conversation.workMode()) + instructions + text
+}
+
+func (a *app) framedHandoff(handoff, text string) string {
+	return workModeInstructions(a.conversation.workMode()) + handoff + "\n\n" + instructions + text
+}
+
 func count(entries []session.Entry, text string) int {
 	n := 0
 	for _, entry := range entries {
@@ -222,7 +230,7 @@ func writerApp(t *testing.T, work func(ctx context.Context, options harness.Opti
 	r := &parallelRun{}
 	turns := 0
 	r.app = fakeApp(t, tempStore(t, true), session.History{}, func(a *app, input string) (string, error) {
-		if !strings.HasPrefix(input, instructions) {
+		if !strings.HasPrefix(input, a.framedInput("")) {
 			r.returns = append(r.returns, input)
 			return "reported", nil
 		}

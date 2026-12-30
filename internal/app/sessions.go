@@ -52,6 +52,7 @@ func (a *app) resetSessionState() {
 
 func (a *app) startSession(ctx context.Context, renew bool) error {
 	defer a.modes.hold()()
+	defer a.conversation.transition()()
 	if err := a.coord.Idle(); err != nil {
 		return err
 	}
@@ -82,7 +83,7 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 	clearLoading := sync.OnceFunc(func() { a.setLoading("") })
 	defer clearLoading()
 	dirs := a.sessionWorktrees()
-	if renew || len(dirs) > 0 {
+	if renew || len(dirs) > 0 || a.conversation.workModeDirty() {
 		save := a.saveStarted
 		if renew {
 			save = a.save
@@ -107,11 +108,13 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 		a.failAll(warnings)
 		return err
 	}
+	var workMode session.WorkMode
 	if renew {
+		workMode = h.WorkMode
 		renewal = &session.Renewal{Previous: h.ID, Entries: len(h.Entries), Truncated: truncated}
 	}
 	a.conversation.close()
-	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model, Effort: h.Effort, Carried: carried, Renewal: renewal})
+	a.conversation.load(session.History{Harness: h.Harness, Model: h.Model, Effort: h.Effort, Carried: carried, Renewal: renewal, WorkMode: workMode})
 	a.coord.SetHandoff(handoff)
 	a.updateStatus()
 	a.resetSessionState()
@@ -195,6 +198,12 @@ func (a *app) resumeSession(ctx context.Context) error {
 		return err
 	}
 	defer a.modes.hold()()
+	defer a.conversation.transition()()
+	if a.conversation.workModeDirty() {
+		if err := a.saveStarted(); err != nil {
+			return err
+		}
+	}
 	if err := a.coord.Reset(); err != nil {
 		return err
 	}
@@ -203,6 +212,7 @@ func (a *app) resumeSession(ctx context.Context) error {
 	a.setLoading("Resuming session…")
 	a.ui.Clear()
 	a.conversation.load(selected)
+	a.updateStatus()
 	a.replayHistory(selected.Entries, interrupted)
 	a.coord.Restore(&selected)
 	a.conversation.setEffort(a.supportedEffort(selected.Harness, cmp.Or(selected.Model, selected.Observed), selected.Effort))

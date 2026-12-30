@@ -30,7 +30,7 @@ func TestStructuredStatusAndModelsCallback(t *testing.T) {
 		t.Fatalf("published models = %v", models)
 	}
 	a.updateStatus()
-	if len(statuses) != 1 || statuses[0] != (tui.Status{Target: "fake/m", Repo: "demo-repo", State: "Paused: quota"}) {
+	if len(statuses) != 1 || statuses[0] != (tui.Status{Target: "fake/m", Repo: "demo-repo", State: "Paused: quota", WorkMode: "code"}) {
 		t.Fatalf("status = %+v", statuses)
 	}
 }
