@@ -12,23 +12,28 @@ import (
 )
 
 type conversation struct {
-	saveMu    sync.Mutex
-	stateMu   sync.Mutex
-	history   session.History
-	chat      string
-	agent     harness.Agent
-	prompts   context.Context
-	release   context.CancelFunc
-	agentMode harness.Mode
-	fresh     bool
-	unproven  bool
-	measured  string
-	usage     harness.ContextUsage
+	saveMu       sync.Mutex
+	stateMu      sync.Mutex
+	history      session.History
+	chat         string
+	agent        harness.Agent
+	prompts      context.Context
+	release      context.CancelFunc
+	agentMode    harness.Mode
+	fresh        bool
+	unproven     bool
+	measured     string
+	usage        harness.ContextUsage
+	switching    bool
+	workModeRev  int
+	savedModeRev int
 }
 
 func (c *conversation) load(h session.History) {
+	h.WorkMode = session.NormalizeWorkMode(string(h.WorkMode))
 	c.stateMu.Lock()
 	c.history, c.chat = h, rand.Text()
+	c.workModeRev, c.savedModeRev = 0, 0
 	c.stateMu.Unlock()
 }
 
@@ -92,14 +97,20 @@ func (c *conversation) save(store *session.Store, coord *session.Coordinator) er
 	}
 	c.history.Paused, c.history.PausedJobs, c.history.Batch = state.Paused, state.PausedJobs, state.Batch
 	c.history.Principal, c.history.Handoff = state.Principal, state.Handoff
-	saved := c.snapshotLocked()
+	saved, rev := c.snapshotLocked(), c.workModeRev
 	c.stateMu.Unlock()
 	for i, job := range saved.Jobs {
 		if current, ok := state.Jobs[job.ID]; ok {
 			saved.Jobs[i] = current
 		}
 	}
-	return store.Save(&saved)
+	if err := store.Save(&saved); err != nil {
+		return err
+	}
+	c.stateMu.Lock()
+	c.savedModeRev = rev
+	c.stateMu.Unlock()
+	return nil
 }
 
 func (c *conversation) id() string {
@@ -124,6 +135,57 @@ func (c *conversation) setTarget(name, model string) {
 	c.stateMu.Lock()
 	c.history.Harness, c.history.Model = name, model
 	c.stateMu.Unlock()
+}
+
+func (c *conversation) workMode() session.WorkMode {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return session.NormalizeWorkMode(string(c.history.WorkMode))
+}
+
+func (c *conversation) setWorkMode(mode session.WorkMode) {
+	c.stateMu.Lock()
+	c.history.WorkMode = mode
+	c.workModeRev++
+	c.stateMu.Unlock()
+}
+
+func (c *conversation) workModeDirty() bool {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.workModeRev != c.savedModeRev
+}
+
+func (c *conversation) toggleWorkMode() (chat string, ok bool) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if c.switching {
+		return "", false
+	}
+	next := session.WorkModePlan
+	if c.history.WorkMode == session.WorkModePlan {
+		next = session.WorkModeCode
+	}
+	c.history.WorkMode = next
+	c.workModeRev++
+	return c.chat, true
+}
+
+func (c *conversation) transition() (done func()) {
+	c.setSwitching(true)
+	return func() { c.setSwitching(false) }
+}
+
+func (c *conversation) setSwitching(switching bool) {
+	c.stateMu.Lock()
+	c.switching = switching
+	c.stateMu.Unlock()
+}
+
+func (c *conversation) holds(chat string) bool {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.chat == chat
 }
 
 func (c *conversation) effort() string {

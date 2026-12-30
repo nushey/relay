@@ -37,7 +37,7 @@ func TestAgyModes(t *testing.T) {
 			t.Fatalf("%s arguments = %q", mode, args)
 		}
 	}
-	if _, err := start("worker", harness.ModeAuto); !errors.Is(err, harness.ErrModeRejected) || !strings.Contains(err.Error(), "did not apply the auto mode") || !strings.Contains(err.Error(), "/mode ask") {
+	if _, err := start("worker", harness.ModeAuto); !errors.Is(err, harness.ErrModeRejected) || !strings.Contains(err.Error(), "did not apply the auto mode") || !strings.Contains(err.Error(), "/permission ask") {
 		t.Fatalf("unavailable mode error = %v", err)
 	}
 	if _, err := start("mode:reject-set", harness.ModeAuto); !errors.Is(err, harness.ErrModeRejected) || !strings.Contains(err.Error(), "mode denied") {

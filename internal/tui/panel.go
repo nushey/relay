@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -89,7 +90,7 @@ func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]stri
 		footer = append(footer, pillRow)
 	}
 	rows = append(rows, m.consentDetail(height, innerWidth, len(rows)+len(footer)+2)...)
-	return frameBox(title, append(rows, footer...), width, styleBorderAmber, styleAmberBold), hints, 0, -1
+	return frameBox(styleAmberBold.Render(title), append(rows, footer...), width, styleBorderAmber), hints, 0, -1
 }
 
 func (m *model) consentDetail(height, width, used int) []string {
@@ -138,23 +139,24 @@ func (m *model) composerPanel(width, height, innerWidth int, framed bool) ([]str
 	if m.question() && m.questions[0].prompt.Secret {
 		shown = []rune(strings.Repeat("•", len(in.text)))
 	}
-	bodyWidth := max(1, innerWidth-2)
+	prefix := m.promptPrefix(width, framed)
+	bodyWidth := max(1, innerWidth-cells(prefix))
 	wrapped, curRow, curCol := wrapInput(shown, in.pos, bodyWidth)
 	maxRows := max(3, height/3)
 	start := max(0, curRow-maxRows+1)
 	end := min(len(wrapped), start+maxRows)
 	rows := append([]string{}, promptRows...)
 	for i := start; i < end; i++ {
-		prefix := "  "
-		if i == 0 {
-			prefix = "› "
+		lead := promptStyle.Render(strings.Repeat(" ", cells(prefix)))
+		if i == 0 || i == start && !framed {
+			lead = m.styledPrefix(prefix, promptStyle)
 		}
 		text := wrapped[i]
 		styledText := styleBright.Render(text)
 		if len(shown) == 0 && i == 0 && m.chat() {
 			styledText = styleDim.Render(clip("Message Relay… (F2 switch model)", bodyWidth))
 		}
-		rows = append(rows, promptStyle.Render(prefix)+styledText)
+		rows = append(rows, lead+styledText)
 	}
 
 	cmdMatches := m.commandMatches()
@@ -166,9 +168,9 @@ func (m *model) composerPanel(width, height, innerWidth int, framed bool) ([]str
 
 	if !framed {
 		out := append(popup, rows...)
-		return out, hints, min(width-1, 2+curCol), len(popup) + len(promptRows) + (curRow - start)
+		return out, hints, min(width-1, cells(prefix)+curCol), len(popup) + len(promptRows) + (curRow - start)
 	}
-	box := frameBox(title, rows, width, borderStyle, promptStyle)
+	box := frameBox(title, rows, width, borderStyle)
 	out := append(popup, box...)
 	return out, hints, min(width-2, 4+curCol), len(popup) + 1 + len(promptRows) + (curRow - start)
 }
@@ -177,6 +179,7 @@ func (m *model) composerChrome(width int, framed bool) (title, hints string, bor
 	hints = "PgUp/PgDn Scroll · Ctrl+C Quit"
 	borderStyle = styleBorderDim
 	promptStyle = styleDim
+	mode, modeStyle, modeBorder := m.workModeChrome()
 	if m.cancellable() {
 		hints = "Esc Cancel turn · " + hints
 	}
@@ -189,27 +192,56 @@ func (m *model) composerChrome(width int, framed bool) (title, hints string, bor
 			title += " · " + m.work.Tool
 		}
 		if framed {
-			title = clip(title, max(1, width-6))
+			title = modeStyle.Render(mode) + styleDim.Render(strings.TrimPrefix(clip(mode+" · "+title, max(1, width-6)), mode))
 		} else {
 			hints = title + " · " + hints
 		}
 	}
 	if m.chat() {
-		hints = "F2 Model · /help Commands · PgUp/PgDn Scroll · Ctrl+C Quit"
+		hints = "Tab Mode · F2 Model · /help Commands · PgUp/PgDn Scroll · Ctrl+C Quit"
+		title = cmp.Or(title, modeStyle.Render(mode))
 		if m.status.State != "" {
 			borderStyle = styleBorderAmber
 			promptStyle = styleAmberBold
 		} else {
-			borderStyle = styleBorderIdle
-			promptStyle = styleBrand
+			borderStyle = modeBorder
+			promptStyle = modeStyle
 		}
 	} else if len(m.questions) != 0 {
-		title = "Answer"
+		title = styleAmberBold.Render("Answer")
 		hints = "Enter Submit · Esc Cancel · PgUp/PgDn Scroll · Ctrl+C Quit"
 		borderStyle = styleBorderAmber
 		promptStyle = styleAmberBold
 	}
 	return title, hints, borderStyle, promptStyle
+}
+
+func (m *model) workModeChrome() (label string, prompt, border lipgloss.Style) {
+	if m.status.WorkMode == "plan" {
+		return "Plan", styleOrchLabel, styleBorderIce
+	}
+	return "Code", styleBrand, styleBorderIdle
+}
+
+func (m *model) promptPrefix(width int, framed bool) string {
+	const marker = "› "
+	if framed || m.question() {
+		return marker
+	}
+	label, _, _ := m.workModeChrome()
+	if prefix := label + " " + marker; cells(prefix) < width {
+		return prefix
+	}
+	return marker
+}
+
+func (m *model) styledPrefix(prefix string, marker lipgloss.Style) string {
+	label, modeStyle, _ := m.workModeChrome()
+	rest, labelled := strings.CutPrefix(prefix, label+" ")
+	if !labelled || !m.chat() && m.work.Cancel == nil {
+		return marker.Render(prefix)
+	}
+	return modeStyle.Render(label+" ") + marker.Render(rest)
 }
 
 func (m *model) questionRows(height, innerWidth int) []string {
@@ -230,14 +262,14 @@ func (m *model) questionRows(height, innerWidth int) []string {
 	return promptRows
 }
 
-func frameBox(title string, body []string, width int, border, titleStyle lipgloss.Style) []string {
+func frameBox(title string, body []string, width int, border lipgloss.Style) []string {
 	inner := max(1, width-2)
 	var top string
 	if title == "" || inner < cells(title)+4 {
 		top = border.Render("╭" + strings.Repeat("─", inner) + "╮")
 	} else {
 		rest := max(0, inner-cells(title)-3)
-		top = border.Render("╭─ ") + titleStyle.Render(title) + border.Render(" "+strings.Repeat("─", rest)+"╮")
+		top = border.Render("╭─ ") + title + border.Render(" "+strings.Repeat("─", rest)+"╮")
 	}
 	contentWidth := max(1, width-4)
 	lines := make([]string, 0, len(body)+2)
@@ -252,6 +284,7 @@ func frameBox(title string, body []string, width int, border, titleStyle lipglos
 }
 
 func (m *model) editorBodyWidth() int {
-	innerWidth, _ := panelFrame(max(1, m.width), max(1, m.height))
-	return max(1, innerWidth-2)
+	width := max(1, m.width)
+	innerWidth, framed := panelFrame(width, max(1, m.height))
+	return max(1, innerWidth-cells(m.promptPrefix(width, framed)))
 }

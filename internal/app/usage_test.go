@@ -515,7 +515,7 @@ func TestOnlyTheOrchestratorReportsContext(t *testing.T) {
 		subagents = append(subagents, options.ReportContext)
 		return &harnesstest.Agent{NativeID: "s1", ModelName: model, OnTurn: func(context.Context, string) (string, error) { return "seen", nil }}, nil
 	}
-	inputs := []string{"go", "/mode yolo", "again", "/exit"}
+	inputs := []string{"go", "/permission yolo", "again", "/exit"}
 	a.prompter.ask = func(tui.Prompt) string {
 		if !a.options.ReportContext {
 			t.Errorf("orchestrator options before %q do not report context", inputs[0])

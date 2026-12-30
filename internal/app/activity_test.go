@@ -49,7 +49,7 @@ func TestLiveActivityRoutingAndNoPersistence(t *testing.T) {
 	a = fakeApp(t, store, session.History{}, func(a *app, input string) (string, error) {
 		a.activity.report("", harness.ActivityEvent{ID: "o1", Label: "go test ./...", Done: false})
 		a.activity.report("", harness.ActivityEvent{ID: "o1", Label: "go test ./...", Done: true})
-		if strings.HasPrefix(input, "Relay delegation ") {
+		if strings.Contains(input, "Relay delegation ") {
 			return "reported", nil
 		}
 		_, err := a.coord.Delegate(session.Request{Harness: "fake", Model: "m", Task: "subtask"})
