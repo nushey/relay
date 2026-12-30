@@ -19,7 +19,7 @@ import (
 const setupTimeout = 10 * time.Minute
 
 func (a *app) newWorktreeDir(jobID string) string {
-	name := filepath.Join(a.store.WorktreesDir(), worktreeName(jobID))
+	name := filepath.Join(a.store.WorktreesDir(), worktreeName(a.conversation.id(), jobID))
 	dir := name
 	for i := 2; ; i++ {
 		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {

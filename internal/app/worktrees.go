@@ -13,8 +13,20 @@ import (
 	"github.com/nushey/relay/internal/session"
 )
 
-func worktreeName(jobID string) string {
-	return jobID[:min(len(jobID), 12)]
+func worktreeName(sessionID, jobID string) string {
+	name := jobID[:min(len(jobID), 12)]
+	if sessionID == "" {
+		return name
+	}
+	return sessionID[:min(len(sessionID), 8)] + "-" + name
+}
+
+func integratingWorktreeNames(sessionID, jobID string) []string {
+	names := []string{worktreeName(sessionID, jobID)}
+	if !strings.HasPrefix(jobID, "job-") {
+		names = append(names, worktreeName("", jobID))
+	}
+	return names
 }
 
 func (a *app) prepareWorktrees(ctx context.Context) {
@@ -33,7 +45,7 @@ func (a *app) prepareWorktrees(ctx context.Context) {
 	for _, h := range append(sessions, a.conversation.snapshot()) {
 		for _, job := range h.Jobs {
 			if job.State == session.StateIntegrating {
-				keep = append(keep, worktreeName(job.ID))
+				keep = append(keep, integratingWorktreeNames(h.ID, job.ID)...)
 			}
 			if job.WorktreePath != "" {
 				keep = append(keep, filepath.Base(job.WorktreePath))
@@ -53,9 +65,12 @@ func (a *app) recoverWorktrees(h *session.History) {
 		if job.WorktreePath != "" {
 			continue
 		}
-		dir := filepath.Join(a.store.WorktreesDir(), worktreeName(job.ID))
-		if info, err := os.Lstat(dir); err == nil && info.IsDir() {
-			h.Jobs[i].WorktreePath = dir
+		for _, name := range integratingWorktreeNames(h.ID, job.ID) {
+			dir := filepath.Join(a.store.WorktreesDir(), name)
+			if info, err := os.Lstat(dir); err == nil && info.IsDir() {
+				h.Jobs[i].WorktreePath = dir
+				break
+			}
 		}
 	}
 }
@@ -95,7 +110,7 @@ func (a *app) cleanableWorktrees() []string {
 				dirs = append(dirs, job.WorktreePath)
 			}
 			if job.State == session.StateIntegrating {
-				names = append(names, worktreeName(job.ID))
+				names = append(names, integratingWorktreeNames(h.ID, job.ID)...)
 			}
 		}
 	}

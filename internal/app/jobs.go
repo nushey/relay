@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/nushey/relay/internal/session"
@@ -14,8 +13,7 @@ func (a *app) jobTitle(job session.Job) string {
 	if len(a.coord.Snapshot().Batch) < 2 {
 		return "Subagent · " + target
 	}
-	number := slices.IndexFunc(a.conversation.jobs(), func(j session.Job) bool { return j.ID == job.ID }) + 1
-	return fmt.Sprintf("Subagent [%d] · %s", number, target)
+	return fmt.Sprintf("Subagent [%s] · %s", job.ID, target)
 }
 
 func jobLabel(j session.Job) string {
