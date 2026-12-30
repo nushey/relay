@@ -53,20 +53,22 @@ func (m *model) renderJobBar(width, maxRows int) ([]string, []jobSpan) {
 	var jobs []JobView
 	var chips []string
 	var sizes []int
-	keep := 1
+	var idWidths []int
 	for i, j := range m.jobs {
 		if selected < 0 && !j.active() {
 			continue
 		}
 		id := cmp.Or(j.ID, fmt.Sprintf("job-%d", i+1))
 		chip := fmt.Sprintf("%s · %s · %s", id, chipTarget(j), j.State)
+		idWidth := cells(id)
 		if i == selected {
 			chip = "▸ " + chip
-			keep = cells("▸ " + id)
+			idWidth = cells("▸ " + id)
 		}
 		jobs = append(jobs, j)
 		chips = append(chips, chip)
 		sizes = append(sizes, cells(chip))
+		idWidths = append(idWidths, idWidth)
 	}
 	if len(jobs) == 0 {
 		return nil, nil
@@ -77,6 +79,10 @@ func (m *model) renderJobBar(width, maxRows int) ([]string, []jobSpan) {
 	first := 0
 	for ; ; first++ {
 		lead, more = "", ""
+		keep := idWidths[first]
+		for _, w := range idWidths[first:] {
+			keep = max(keep, w)
+		}
 		if first > 0 {
 			lead = fmt.Sprintf("+%d ", first)
 		}
@@ -87,16 +93,22 @@ func (m *model) renderJobBar(width, maxRows int) ([]string, []jobSpan) {
 		spans = packChips(rest, width, maxRows, cells(lead), 0)
 		if len(spans) < len(rest) {
 			tail := jobChipGap + cells(fmt.Sprintf("+%d more", len(rest)))
-			room := width - 1
-			if maxRows == 1 {
-				room = width - keep
-			}
+			room := width - keep
 			if cells(lead)+tail > room {
-				tail = 0
+				combined := jobChipGap + cells(fmt.Sprintf("+%d more", len(jobs)))
+				if first > 0 && combined <= room {
+					lead, tail = "", combined
+				} else {
+					tail = 0
+				}
 			}
 			spans = packChips(rest, width, maxRows, cells(lead), tail)
 			if tail > 0 {
-				more = fmt.Sprintf("+%d more", len(rest)-len(spans))
+				hidden := len(rest) - len(spans)
+				if lead == "" {
+					hidden += first
+				}
+				more = fmt.Sprintf("+%d more", hidden)
 			}
 		}
 		if selected < 0 || first == selected {
@@ -119,7 +131,7 @@ func (m *model) renderJobBar(width, maxRows int) ([]string, []jobSpan) {
 		plain := chips[first+k]
 		if size := sp.end - sp.start; size < sizes[first+k] {
 			marker := "…"
-			if first+k == selected && size == keep {
+			if size == idWidths[first+k] {
 				marker = ""
 			}
 			plain = ansi.Truncate(plain, size, marker)

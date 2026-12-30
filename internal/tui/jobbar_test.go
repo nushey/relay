@@ -182,9 +182,19 @@ func TestJobBarFitsEveryWidth(t *testing.T) {
 						t.Fatalf("selected chip hidden at %s", where)
 					}
 					joined := ansi.Strip(strings.Join(rows, "\n"))
-					keep := 1
+					keep := cells("job-1")
 					if selected >= 0 {
 						keep = cells("▸ " + m.selectedJobID)
+					}
+					for _, sp := range spans {
+						chip := ansi.Cut(ansi.Strip(rows[sp.row]), sp.start, sp.end)
+						wantPrefix := sp.id
+						if selected >= 0 && sp.id == m.selectedJobID {
+							wantPrefix = "▸ " + sp.id
+						}
+						if !strings.HasPrefix(chip, wantPrefix) {
+							t.Fatalf("chip %q truncated ID %q at %s", chip, wantPrefix, where)
+						}
 					}
 					if hidden := count - len(spans); hidden > 0 {
 						first := 0
@@ -194,17 +204,26 @@ func TestJobBarFitsEveryWidth(t *testing.T) {
 						if skipped > 0 {
 							lead = fmt.Sprintf("+%d ", skipped)
 						}
-						if cells(lead) <= width-keep && !strings.HasPrefix(joined, lead) {
-							t.Fatalf("missing +%d lead at %s", skipped, where)
-						}
-						room := width - 1
-						if limit == 1 {
-							room = width - keep
-						}
 						after := hidden - skipped
+						room := width - keep
 						more := fmt.Sprintf("+%d more", after)
-						if after > 0 && cells(lead)+jobChipGap+cells(more) <= room && !strings.HasSuffix(joined, more) {
-							t.Fatalf("missing +%d more at %s", after, where)
+						combined := fmt.Sprintf("+%d more", hidden)
+						switch {
+						case after > 0 && cells(lead)+jobChipGap+cells(more) <= room:
+							if skipped > 0 && !strings.HasPrefix(joined, lead) {
+								t.Fatalf("missing +%d lead at %s", skipped, where)
+							}
+							if !strings.HasSuffix(joined, more) {
+								t.Fatalf("missing +%d more at %s", after, where)
+							}
+						case after > 0 && skipped > 0 && jobChipGap+cells(combined) <= room:
+							if !strings.HasSuffix(joined, combined) {
+								t.Fatalf("missing combined +%d more at %s", hidden, where)
+							}
+						case skipped > 0 && cells(lead) <= room:
+							if !strings.HasPrefix(joined, lead) {
+								t.Fatalf("missing +%d lead at %s", skipped, where)
+							}
 						}
 					}
 				}
@@ -216,8 +235,19 @@ func TestJobBarFitsEveryWidth(t *testing.T) {
 func TestJobBarKeepsSelectedIDOverIndicators(t *testing.T) {
 	m := &model{width: 16, height: 10, jobs: numberedJobs(3, "running"), selectedJobID: "job-2"}
 	rows, _, _ := m.jobBarLayout(16, 10, 3)
-	if len(rows) != 1 || lipgloss.Width(rows[0]) > 16 || !strings.Contains(ansi.Strip(rows[0]), "▸ job-2") {
-		t.Fatalf("rows = %q", ansi.Strip(strings.Join(rows, "\n")))
+	if len(rows) != 1 || lipgloss.Width(rows[0]) > 16 || ansi.Strip(rows[0]) != "▸ job-2  +2 more" {
+		t.Fatalf("rows = %q, want %q", ansi.Strip(strings.Join(rows, "\n")), "▸ job-2  +2 more")
+	}
+
+	multiDigit := []JobView{
+		{ID: "job-100", Target: "claude/claude-sonnet-5-6", State: "running"},
+		{ID: "job-101", Target: "claude/claude-sonnet-5-6", State: "running"},
+		{ID: "job-102", Target: "claude/claude-sonnet-5-6", State: "running"},
+	}
+	m2 := &model{width: 16, height: 10, jobs: multiDigit}
+	rows2, _, _ := m2.jobBarLayout(16, 10, 3)
+	if len(rows2) != 1 || lipgloss.Width(rows2[0]) > 16 || ansi.Strip(rows2[0]) != "job-100  +2 more" {
+		t.Fatalf("multi-digit rows = %q, want %q", ansi.Strip(strings.Join(rows2, "\n")), "job-100  +2 more")
 	}
 }
 
