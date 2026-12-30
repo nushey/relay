@@ -6,19 +6,20 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
 func TestJobBarAndDetailView(t *testing.T) {
 	m := &model{width: 80, height: 18, jobBarRow: -1}
-	if bar := m.renderJobBar(80); bar != "" {
+	if bar, _ := m.renderJobBar(80, maxJobBarRows); bar != nil {
 		t.Fatalf("job bar should be hidden when no jobs exist, got %q", bar)
 	}
 
 	m.Update(jobsMsg(finishedAndRunningJobs()))
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "[1] codex/gpt · completed") || !strings.Contains(view, "[2] claude/sonnet · running") {
-		t.Fatalf("job bar missing jobs:\n%s", view)
+	if !strings.Contains(view, "j2 · claude/sonnet · running") || strings.Contains(view, "j1 · codex/gpt") {
+		t.Fatalf("chat job bar should list only active jobs:\n%s", view)
 	}
 
 	m.Update(tea.KeyPressMsg{Code: tea.KeyF3})
@@ -26,6 +27,12 @@ func TestJobBarAndDetailView(t *testing.T) {
 	for _, want := range []string{"Job j2 · claude/sonnet · running", "◌ Editing dialog.go", "partial warning"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("missing %q in j2 detail view:\n%s", want, detail)
+		}
+	}
+
+	for _, want := range []string{"j1 · codex/gpt · completed", "▸ j2 · claude/sonnet · running"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("missing %q in detail job bar:\n%s", want, detail)
 		}
 	}
 
@@ -42,10 +49,12 @@ func TestJobBarAndDetailView(t *testing.T) {
 		t.Fatalf("mouse wheel down should scroll job detail independently: jobScroll=%d scroll=%d", m.jobScroll, m.scroll)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	detail = ansi.Strip(m.View().Content)
 	if !strings.Contains(detail, "run a command: rm -rf /") {
 		t.Fatalf("scrolling down j1 did not reveal denied actions:\n%s", detail)
 	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
 	if m.jobScroll != 0 {
@@ -56,7 +65,7 @@ func TestJobBarAndDetailView(t *testing.T) {
 func TestParallelJobMetadataAndWorkers(t *testing.T) {
 	m := &model{ctx: t.Context(), width: 100, height: 40, jobBarRow: -1}
 	m.Update(workMsg{Agent: "Subagent · fake/m", Tool: "Read x", Workers: 3, Cancel: func() {}})
-	m.Update(jobsMsg{{ID: "j1", Target: "fake/m", State: "completed", Access: "read", ConflictFiles: []string{"a b.txt"}, WorktreePath: "/wt/j1", PatchPath: "/patches/j1.patch"}})
+	m.Update(jobsMsg{{ID: "j1", Target: "fake/m", State: "running", Access: "read", ConflictFiles: []string{"a b.txt"}, WorktreePath: "/wt/j1", PatchPath: "/patches/j1.patch"}})
 	view := m.View().Content
 	for _, want := range []string{"3 subagents running", "fake/m (read)"} {
 		if !strings.Contains(view, want) {
@@ -94,31 +103,170 @@ func TestJobDetailShowsEffortOnlyWhenSet(t *testing.T) {
 	}
 }
 
-func TestJobBarSpansStartAtColumnTwo(t *testing.T) {
+func TestJobBarSpansStartAtColumnZero(t *testing.T) {
 	m := &model{width: 80, height: 18, jobBarRow: -1}
-	m.Update(jobsMsg(finishedAndRunningJobs()))
+	jobs := finishedAndRunningJobs()
+	jobs[0].State = "queued"
+	m.Update(jobsMsg(jobs))
 	view := strings.Split(ansi.Strip(m.View().Content), "\n")
 	bar := view[m.jobBarRow]
-	if !strings.HasPrefix(bar, "  [1] ") || len(m.jobSpans) != 2 {
+	if !strings.HasPrefix(bar, "j1 · ") || len(m.jobSpans) != 2 || m.jobSpans[0].start != 0 {
 		t.Fatalf("bar = %q, spans = %+v", bar, m.jobSpans)
 	}
-	for i, span := range m.jobSpans {
-		if chip := ansi.Cut(bar, span.start, span.end); !strings.HasPrefix(chip, fmt.Sprintf("[%d] ", i+1)) {
+	for _, span := range m.jobSpans {
+		if chip := ansi.Cut(bar, span.start, span.end); !strings.HasPrefix(chip, span.id+" · ") {
 			t.Fatalf("span %+v covers %q in %q", span, chip, bar)
 		}
 	}
 	first := m.jobSpans[0]
-	for _, x := range []int{first.start - 1, first.end} {
-		m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: m.jobBarRow})
-		if m.selectedJobID != "" {
-			t.Fatalf("click at %d selected %q", x, m.selectedJobID)
-		}
+	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: first.end, Y: m.jobBarRow})
+	if m.selectedJobID != "" {
+		t.Fatalf("click in the gap selected %q", m.selectedJobID)
 	}
 	for _, x := range []int{first.start, first.end - 1} {
 		m.selectedJobID = ""
+		m.View()
 		m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: m.jobBarRow})
 		if m.selectedJobID != first.id {
 			t.Fatalf("click at %d selected %q, want %q", x, m.selectedJobID, first.id)
 		}
+	}
+}
+
+func numberedJobs(count int, state string) []JobView {
+	jobs := make([]JobView, count)
+	for i := range jobs {
+		jobs[i] = JobView{ID: fmt.Sprintf("job-%d", i+1), Target: "claude/claude-sonnet-5-6", State: state}
+		if i%2 == 1 {
+			jobs[i].Access = "read"
+		}
+	}
+	return jobs
+}
+
+func TestJobBarFitsEveryWidth(t *testing.T) {
+	for _, height := range []int{10, 30} {
+		limit := maxJobBarRows
+		if height < 12 {
+			limit = 1
+		}
+		for width := 16; width <= 160; width++ {
+			for count := 1; count <= 8; count++ {
+				for selected := -1; selected < count; selected++ {
+					m := &model{width: width, height: height, jobs: numberedJobs(count, "running")}
+					if selected >= 0 {
+						m.selectedJobID = m.jobs[selected].ID
+					}
+					rows, spans, _ := m.jobBarLayout(width, height, 3)
+					where := fmt.Sprintf("width %d height %d jobs %d selected %d: %q", width, height, count, selected, ansi.Strip(strings.Join(rows, "\n")))
+					if len(rows) == 0 || len(rows) > limit {
+						t.Fatalf("%d rows at %s", len(rows), where)
+					}
+					for i, row := range rows {
+						plain := ansi.Strip(row)
+						if lipgloss.Width(row) > width || strings.HasPrefix(plain, " ") {
+							t.Fatalf("row %d overflows or is indented at %s", i, where)
+						}
+					}
+					visible := false
+					for _, sp := range spans {
+						if sp.start < 0 || sp.end <= sp.start || sp.end > width {
+							t.Fatalf("span %+v out of range at %s", sp, where)
+						}
+						chip := ansi.Cut(ansi.Strip(rows[sp.row]), sp.start, sp.end)
+						if selected >= 0 && sp.id == m.selectedJobID {
+							visible = strings.HasPrefix(chip, "▸ ")
+						}
+					}
+					if selected >= 0 && !visible {
+						t.Fatalf("selected chip hidden at %s", where)
+					}
+					joined := ansi.Strip(strings.Join(rows, "\n"))
+					if hidden := count - len(spans); hidden > 0 {
+						first := 0
+						fmt.Sscanf(spans[0].id, "job-%d", &first)
+						skipped := first - 1
+						if skipped > 0 && !strings.HasPrefix(joined, fmt.Sprintf("+%d ", skipped)) {
+							t.Fatalf("missing +%d lead at %s", skipped, where)
+						}
+						if after := hidden - skipped; after > 0 && !strings.HasSuffix(joined, fmt.Sprintf("+%d more", after)) {
+							t.Fatalf("missing +%d more at %s", after, where)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestJobBarWrapsAndOverflows(t *testing.T) {
+	m := &model{jobs: numberedJobs(8, "running")}
+	rows, _ := m.renderJobBar(100, maxJobBarRows)
+	plain := strings.Split(ansi.Strip(strings.Join(rows, "\n")), "\n")
+	want := []string{
+		"job-1 · claude/claude-sonnet-5-6 · running",
+		"job-2 · claude/claude-sonnet-5-6 (read) · running",
+		"job-3 · claude/claude-sonnet-5-6 · running",
+	}
+	if len(plain) != 3 || plain[0] != want[0]+"  "+want[1] || !strings.HasPrefix(plain[1], want[2]+"  job-4 · ") || !strings.HasSuffix(plain[2], "  +3 more") {
+		t.Fatalf("rows = %q", plain)
+	}
+	m.selectedJobID = "job-8"
+	rows, _ = m.renderJobBar(100, maxJobBarRows)
+	joined := ansi.Strip(strings.Join(rows, "\n"))
+	if !strings.HasPrefix(joined, "+") || !strings.Contains(joined, "▸ job-8 · claude/claude-sonnet-5-6 (read) · running") || strings.Contains(joined, "more") {
+		t.Fatalf("rows = %q", joined)
+	}
+}
+
+func TestJobBarClicksOnEveryRow(t *testing.T) {
+	m := &model{width: 50, height: 30, jobBarRow: -1}
+	m.Update(jobsMsg(numberedJobs(3, "running")))
+	view := strings.Split(ansi.Strip(m.View().Content), "\n")
+	if len(m.jobSpans) != 3 || view[m.jobBarRow-1] != "" {
+		t.Fatalf("spans = %+v:\n%s", m.jobSpans, strings.Join(view, "\n"))
+	}
+	for i, sp := range m.jobSpans {
+		if sp.row != i || !strings.HasPrefix(view[m.jobBarRow+i], sp.id+" · ") {
+			t.Fatalf("chip %d is not on its own row: %+v:\n%s", i, sp, strings.Join(view, "\n"))
+		}
+		m.clearJobSelection()
+		m.View()
+		m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: sp.start + 1, Y: m.jobBarRow + sp.row})
+		if m.selectedJobID != sp.id {
+			t.Fatalf("click on row %d selected %q, want %q", sp.row, m.selectedJobID, sp.id)
+		}
+	}
+	m.clearJobSelection()
+	m.View()
+	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 1, Y: m.jobBarRow - 1})
+	if m.selectedJobID != "" {
+		t.Fatalf("click on the separator selected %q", m.selectedJobID)
+	}
+}
+
+func TestFinishedJobsStayOutOfChatButOpenWithF3(t *testing.T) {
+	m := &model{width: 80, height: 24, jobBarRow: -1}
+	m.Update(jobsMsg(numberedJobs(3, "completed")))
+	view := ansi.Strip(m.View().Content)
+	if strings.Contains(view, "job-1") || m.jobBarRow != -1 || m.jobSpans != nil || !strings.Contains(view, "F3 Jobs") {
+		t.Fatalf("finished jobs should only leave the F3 hint:\n%s", view)
+	}
+
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF3})
+	view = ansi.Strip(m.View().Content)
+	if m.selectedJobID != "job-3" || len(m.jobSpans) != 3 || !strings.Contains(view, "▸ job-3 · ") {
+		t.Fatalf("F3 should open the newest job with every chip: selected=%q spans=%+v\n%s", m.selectedJobID, m.jobSpans, view)
+	}
+
+	target := m.jobSpans[0]
+	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: target.start, Y: m.jobBarRow + target.row})
+	if view = ansi.Strip(m.View().Content); m.selectedJobID != "job-1" || !strings.Contains(view, "Job job-1 · ") {
+		t.Fatalf("click should switch to job-1: selected=%q\n%s", m.selectedJobID, view)
+	}
+
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if view = ansi.Strip(m.View().Content); m.selectedJobID != "" || m.jobBarRow != -1 || strings.Contains(view, "job-1") {
+		t.Fatalf("Esc should hide the bar:\n%s", view)
 	}
 }

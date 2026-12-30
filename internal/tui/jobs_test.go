@@ -33,7 +33,8 @@ func TestJobNavigation(t *testing.T) {
 	chat := make(chan string, 1)
 	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
 	m.Update(entryMsg{Role: RoleOrchestrator, Title: "claude/sonnet", Text: "Main chat message"})
-	m.Update(jobsMsg(finishedAndRunningJobs()))
+	jobs := finishedAndRunningJobs()
+	m.Update(jobsMsg(jobs))
 
 	m.Update(tea.KeyPressMsg{Code: tea.KeyF3})
 	if m.selectedJobID != "j2" {
@@ -48,6 +49,8 @@ func TestJobNavigation(t *testing.T) {
 		t.Fatalf("third F3 should close job view, got %q", m.selectedJobID)
 	}
 
+	jobs[0].State = "queued"
+	m.Update(jobsMsg(jobs))
 	m.View()
 	if m.jobBarRow < 0 || len(m.jobSpans) != 2 {
 		t.Fatalf("job bar layout not recorded: row=%d spans=%+v", m.jobBarRow, m.jobSpans)
@@ -78,5 +81,18 @@ func TestJobNavigation(t *testing.T) {
 	m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: first.start + 1, Y: m.jobBarRow})
 	if m.selectedJobID != "" {
 		t.Fatalf("clicking selected job should toggle off, got %q", m.selectedJobID)
+	}
+}
+
+func TestF3OpensNewestActiveJob(t *testing.T) {
+	for _, state := range []string{"queued", "running", "integrating"} {
+		m := &model{width: 80, height: 24, jobBarRow: -1}
+		m.Update(jobsMsg{{ID: "job-1", State: "failed"}, {ID: "job-2", State: state}, {ID: "job-3", State: "completed"}})
+		for _, want := range []string{"job-2", "job-3", "job-1", ""} {
+			m.Update(tea.KeyPressMsg{Code: tea.KeyF3})
+			if m.selectedJobID != want {
+				t.Fatalf("%s: F3 selected %q, want %q", state, m.selectedJobID, want)
+			}
+		}
 	}
 }

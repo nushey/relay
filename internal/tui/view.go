@@ -41,13 +41,8 @@ func (m *model) View() tea.View {
 		screen = append(screen, styleBorderDim.Render(strings.Repeat("─", width)))
 	}
 
-	jobBar := m.renderJobBar(width)
-	barLines := 0
-	if jobBar != "" {
-		barLines = 1
-	}
-
-	space := max(0, height-len(screen)-barLines-len(panel)-1)
+	jobBar, jobSpans, jobGap := m.jobBarLayout(width, height, len(panel))
+	space := max(0, height-len(screen)-jobGap-len(jobBar)-len(panel)-1)
 	if jobIdx >= 0 {
 		rows := m.renderJobDetail(m.jobs[jobIdx], width)
 		top := max(0, min(m.jobScroll, max(0, len(rows)-space)))
@@ -62,12 +57,11 @@ func (m *model) View() tea.View {
 		screen = appendPadded(screen, rows[top:bottom], space)
 	}
 
-	if jobBar != "" {
-		m.jobBarRow = len(screen)
-		screen = append(screen, jobBar)
-	} else {
-		m.jobBarRow = -1
-		m.jobSpans = nil
+	m.jobBarRow, m.jobSpans = -1, nil
+	if len(jobBar) > 0 {
+		screen = appendPadded(screen, nil, jobGap)
+		m.jobBarRow, m.jobSpans = len(screen), jobSpans
+		screen = append(screen, jobBar...)
 	}
 
 	panelTop := len(screen)

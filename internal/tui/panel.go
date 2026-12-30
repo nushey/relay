@@ -34,12 +34,16 @@ func panelFrame(width, height int) (innerWidth int, framed bool) {
 	return width, false
 }
 
-func chromeRows(height, jobCount int) (header, jobBar int) {
-	header = 1
+func headerRows(height int) int {
 	if height >= 6 {
-		header = 2
+		return 2
 	}
-	return header, min(1, jobCount)
+	return 1
+}
+
+func (m *model) chromeRows(width, height, panelRows int) (header, jobBar int) {
+	rows, _, gap := m.jobBarLayout(width, height, panelRows)
+	return headerRows(height), len(rows) + gap
 }
 
 func (m *model) consentPanel(width, height, innerWidth int, framed bool) ([]string, string, int, int) {
@@ -100,7 +104,7 @@ func (m *model) consentDetail(height, width, used int) []string {
 		return nil
 	}
 	lines := wrapWords(formatDetailText(detail), width)
-	header, bar := chromeRows(height, len(m.jobs))
+	header, bar := m.chromeRows(max(1, m.width), height, used)
 	window := max(1, height-header-bar-1-used-height/4)
 	overflow := len(lines) > window
 	if overflow {
