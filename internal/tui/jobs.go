@@ -126,7 +126,18 @@ func (m *model) cycleJob() {
 }
 
 func (m *model) click(msg tea.MouseClickMsg) {
-	if msg.Button == tea.MouseLeft && m.jobBarRow >= 0 {
+	if msg.Button != tea.MouseLeft {
+		return
+	}
+	if m.sidebarColumn(msg.X) {
+		m.sidebarClick(msg)
+		return
+	}
+	if msg.X >= m.mainWidth() {
+		return
+	}
+	m.unfocusSidebar()
+	if m.jobBarRow >= 0 {
 		for _, sp := range m.jobSpans {
 			if msg.Y == m.jobBarRow+sp.row && msg.X >= sp.start && msg.X < sp.end {
 				if m.selectedJobID == sp.id {

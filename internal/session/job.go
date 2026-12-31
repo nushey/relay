@@ -41,22 +41,23 @@ const (
 )
 
 type Job struct {
-	ID            string   `json:"id"`
-	Harness       string   `json:"harness"`
-	Model         string   `json:"model,omitempty"`
-	Effort        string   `json:"effort,omitempty"`
-	Observed      string   `json:"observed_model,omitempty"`
-	State         JobState `json:"state"`
-	Result        string   `json:"result,omitempty"`
-	Error         string   `json:"error,omitempty"`
-	Task          string   `json:"task,omitempty"`
-	TaskLength    int      `json:"task_length,omitempty"`
-	Native        string   `json:"native_id,omitempty"`
-	Denied        []string `json:"denied_actions,omitempty"`
-	Access        Access   `json:"access,omitempty"`
-	ConflictFiles []string `json:"conflict_files,omitempty"`
-	WorktreePath  string   `json:"worktree_path,omitempty"`
-	PatchPath     string   `json:"patch_path,omitempty"`
+	Role          RouteRole `json:"role,omitempty"`
+	ID            string    `json:"id"`
+	Harness       string    `json:"harness"`
+	Model         string    `json:"model,omitempty"`
+	Effort        string    `json:"effort,omitempty"`
+	Observed      string    `json:"observed_model,omitempty"`
+	State         JobState  `json:"state"`
+	Result        string    `json:"result,omitempty"`
+	Error         string    `json:"error,omitempty"`
+	Task          string    `json:"task,omitempty"`
+	TaskLength    int       `json:"task_length,omitempty"`
+	Native        string    `json:"native_id,omitempty"`
+	Denied        []string  `json:"denied_actions,omitempty"`
+	Access        Access    `json:"access,omitempty"`
+	ConflictFiles []string  `json:"conflict_files,omitempty"`
+	WorktreePath  string    `json:"worktree_path,omitempty"`
+	PatchPath     string    `json:"patch_path,omitempty"`
 }
 
 type Activity struct {

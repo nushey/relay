@@ -140,3 +140,33 @@ func TestRejectionSeparatesUnverifiedAlternatives(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDisplayNameIndexesModelIDsAndAliases(t *testing.T) {
+	c := New(nil)
+	c.SetModelSpecs(map[string][]ModelSpec{
+		"a": {
+			{ID: "one", Aliases: []string{"short", "two"}, DisplayName: "Model One"},
+			{ID: "two", DisplayName: "Model Two"},
+			{ID: "plain", Aliases: []string{"plain-alias"}},
+		},
+		"b": {{ID: "one", DisplayName: "Other Model"}},
+	})
+	for _, tt := range []struct{ harness, model, want string }{
+		{"a", "one", "Model One"},
+		{"a", "short", "Model One"},
+		{"a", "two", "Model Two"},
+		{"a", "plain", ""},
+		{"a", "plain-alias", ""},
+		{"a", "unknown", ""},
+		{"b", "one", "Other Model"},
+		{"missing", "one", ""},
+	} {
+		if got := c.DisplayName(tt.harness, tt.model); got != tt.want {
+			t.Errorf("DisplayName(%q, %q) = %q, want %q", tt.harness, tt.model, got, tt.want)
+		}
+	}
+	c.SetModelSpecs(nil)
+	if got := c.DisplayName("a", "short"); got != "" {
+		t.Fatalf("removed alias display name = %q", got)
+	}
+}

@@ -20,9 +20,10 @@ type EffortSpec struct {
 }
 
 type ModelSpec struct {
-	ID      string
-	Aliases []string
-	Effort  EffortSpec
+	ID          string
+	DisplayName string
+	Aliases     []string
+	Effort      EffortSpec
 }
 
 type Models struct {

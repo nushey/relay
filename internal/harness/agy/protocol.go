@@ -34,6 +34,7 @@ type acpFrame struct {
 }
 
 type acpModelOption struct {
+	Name    string           `json:"name"`
 	Value   string           `json:"value"`
 	Options []acpModelOption `json:"options"`
 }
@@ -43,7 +44,8 @@ type acpModelState struct {
 	Models    struct {
 		Current   string `json:"currentModelId"`
 		Available []struct {
-			ID string `json:"modelId"`
+			ID   string `json:"modelId"`
+			Name string `json:"name"`
 		} `json:"availableModels"`
 	} `json:"models"`
 	Modes struct {
@@ -60,17 +62,17 @@ type acpModelState struct {
 	} `json:"configOptions"`
 }
 
-func (s acpModelState) selectOption(category string) (config, current string, values []string) {
+func (s acpModelState) selectOption(category string) (config, current string, values []acpModelOption) {
 	for _, option := range s.Config {
 		if option.Category == category && option.Type == "select" {
 			_ = json.Unmarshal(option.Current, &current)
 			for _, item := range option.Options {
 				if item.Value != "" {
-					values = append(values, item.Value)
+					values = append(values, item)
 				}
 				for _, nested := range item.Options {
 					if nested.Value != "" {
-						values = append(values, nested.Value)
+						values = append(values, nested)
 					}
 				}
 			}
@@ -80,20 +82,27 @@ func (s acpModelState) selectOption(category string) (config, current string, va
 	return "", "", nil
 }
 
-func (s acpModelState) modelOptions() (config, current string, ids []string) {
-	if config, current, ids = s.selectOption("model"); config != "" {
-		return config, current, ids
+func (s acpModelState) modelOptions() (config, current string, models []harness.ModelSpec) {
+	if config, current, options := s.selectOption("model"); config != "" {
+		for _, item := range options {
+			models = append(models, harness.ModelSpec{ID: item.Value, DisplayName: item.Name})
+		}
+		return config, current, models
 	}
 	for _, item := range s.Models.Available {
 		if item.ID != "" {
-			ids = append(ids, item.ID)
+			models = append(models, harness.ModelSpec{ID: item.ID, DisplayName: item.Name})
 		}
 	}
-	return "", s.Models.Current, ids
+	return "", s.Models.Current, models
 }
 
 func (s acpModelState) thoughtLevelOptions() (configID, current string, levels []string) {
-	return s.selectOption("thought_level")
+	configID, current, options := s.selectOption("thought_level")
+	for _, item := range options {
+		levels = append(levels, item.Value)
+	}
+	return configID, current, levels
 }
 
 func (a *agent) dispatch() {

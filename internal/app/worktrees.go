@@ -162,6 +162,7 @@ func (a *app) removeWorktrees(ctx context.Context, dirs []string) (int, []string
 func (a *app) cleanCommand(ctx context.Context) error {
 	removed, warnings := a.removeWorktrees(ctx, a.cleanableWorktrees())
 	a.failAll(warnings)
+	a.syncWorkspace(ctx)
 	if removed == 0 {
 		a.system("No preserved worktrees to clean.")
 		return nil

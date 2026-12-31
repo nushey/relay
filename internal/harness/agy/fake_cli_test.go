@@ -214,7 +214,7 @@ func TestAgyProcess(t *testing.T) {
 	if selected == "default" || selected == "auto" || selected == "reject-set" || strings.HasPrefix(mode, "live-mode") {
 		sessionID += `"modes":{"currentModeId":"plan","availableModes":[{"id":"default"},{"id":"auto"}]},`
 	}
-	reply(session, `{`+sessionID+`"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"default","options":[{"value":"default"},{"group":"favorites","options":[{"value":"chosen"}]}]}]}`)
+	reply(session, `{`+sessionID+`"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"default","options":[{"value":"default"},{"group":"favorites","options":[{"value":"chosen","name":"Chosen Model"}]}]}]}`)
 	if mode == "commands" {
 		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"plan","description":"Plan\n  task"},{"name":"build","description":"Build\tapp"},{"name":"build","description":"Duplicate"},{"name":"","description":"Empty"}]}}`)})
 	}
@@ -467,7 +467,7 @@ func serveEffort(mode string, session acpFrame, in *json.Decoder, send func(map[
 		result := map[string]any{"sessionId": "native-session", "configOptions": config}
 		if mode == "effort-nomodel" {
 			result = map[string]any{"sessionId": "native-session", "models": map[string]any{
-				"currentModelId": "default", "availableModels": []map[string]string{{"modelId": "default"}, {"modelId": "chosen"}},
+				"currentModelId": "default", "availableModels": []map[string]string{{"modelId": "default"}, {"modelId": "chosen", "name": "Chosen Model"}},
 			}}
 		}
 		data, _ := json.Marshal(result)

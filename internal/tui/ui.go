@@ -68,6 +68,50 @@ type Entry struct {
 	Turn   int
 }
 
+type ContextStatus struct {
+	Used   int
+	Window int
+	High   bool
+}
+
+type QuotaWindow struct {
+	Label       string
+	LeftPercent int
+	Resets      string
+	ResetsShort string
+	Low         bool
+}
+
+type QuotaGroup struct {
+	Name    string
+	Windows []QuotaWindow
+}
+
+type ChangeItem struct {
+	Path       string
+	Status     string
+	Added      int
+	Removed    int
+	Binary     bool
+	Unmeasured bool
+}
+
+type ChangesStatus struct {
+	Files   int
+	Added   int
+	Removed int
+	Partial bool
+	Entries []ChangeItem
+}
+
+type RouteStatus struct {
+	DisplayName string
+	Active      bool
+	Role        string
+	Target      string
+	Effort      string
+}
+
 type Status struct {
 	Target        string
 	DefaultTarget string
@@ -77,11 +121,10 @@ type Status struct {
 	Loading       string
 	Mode          string
 	PendingMode   string
-	Context       string
-	ContextHigh   bool
-	Quota         string
-	QuotaShort    string
-	QuotaLow      bool
+	Context       ContextStatus
+	Quota         []QuotaGroup
+	Changes       ChangesStatus
+	Routes        []RouteStatus
 	Effort        string
 	WorkMode      string
 }

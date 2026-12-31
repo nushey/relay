@@ -160,6 +160,33 @@ func TestJobBarSpansStartAtColumnZero(t *testing.T) {
 	}
 }
 
+func TestJobChipsLabelReadAndWriteAccess(t *testing.T) {
+	m := &model{jobs: []JobView{
+		{ID: "j1", Target: "fake/m", State: "running", Access: "read"},
+		{ID: "j2", Target: "fake/m", State: "running", Access: "write"},
+		{ID: "j3", Target: "fake/m", State: "running"},
+	}}
+	rows, spans := m.renderJobBar(160, maxJobBarRows)
+	want := "j1 · fake/m (read) · running  j2 · fake/m (write) · running  j3 · fake/m · running"
+	if got := ansi.Strip(strings.Join(rows, "\n")); got != want || len(spans) != 3 {
+		t.Fatalf("rows = %q, spans = %+v", got, spans)
+	}
+}
+
+func TestJobChipTruncationKeepsAccess(t *testing.T) {
+	target := "claude/" + strings.Repeat("very-long-model-", 6)
+	for _, access := range []string{"read", "write"} {
+		m := &model{jobs: []JobView{{ID: "j1", Target: target, State: "running", Access: access}}}
+		for width := cells("j1 (" + access + ")"); width <= cells("j1 · "+target+" ("+access+")"); width++ {
+			rows, _ := m.renderJobBar(width, 1)
+			plain := ansi.Strip(rows[0])
+			if !strings.HasPrefix(plain, "j1") || !strings.HasSuffix(plain, " ("+access+")") || cells(plain) > width {
+				t.Fatalf("width %d: chip = %q", width, plain)
+			}
+		}
+	}
+}
+
 func numberedJobs(count int, state string) []JobView {
 	jobs := make([]JobView, count)
 	for i := range jobs {

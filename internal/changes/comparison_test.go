@@ -1,6 +1,8 @@
 package changes
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -262,5 +264,147 @@ func TestComparisonDuringConflict(t *testing.T) {
 	}
 	if c := compareFile(t, base, file); !slices.Equal(c.OldLines, []string{"base"}) || len(c.Hunks) == 0 {
 		t.Fatalf("%+v", c)
+	}
+}
+
+func listWorkingChanges(t *testing.T) []ChangedFile {
+	t.Helper()
+	files, err := ListWorkingChanges(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestListWorkingChangesCleanSkipsNumstat(t *testing.T) {
+	root := seedRepo(t, map[string]string{"f": "old\n"})
+	put(t, root, "f", "new\n")
+	testkit.Git(t, "commit", "-am", "second")
+	trace := filepath.Join(t.TempDir(), "trace")
+	t.Setenv("GIT_TRACE", trace)
+
+	if files := listWorkingChanges(t); len(files) != 0 {
+		t.Fatalf("%+v", files)
+	}
+	if log := read(t, trace); !strings.Contains(log, "--raw") || strings.Contains(log, "--numstat") {
+		t.Fatal(log)
+	}
+}
+
+func TestListWorkingChanges(t *testing.T) {
+	root := seedRepo(t, map[string]string{
+		"base.bin":           "a\x00b",
+		"deleted.txt":        "bye\n",
+		"moved.txt":          "one\ntwo\nthree\n",
+		"staged-deleted.txt": "bye\n",
+		"staged.txt":         "old\n",
+		"unstaged.txt":       "old\n",
+	})
+	put(t, root, "added.txt", "a\n")
+	put(t, root, "staged.txt", "new\n")
+	testkit.Git(t, "add", "added.txt", "staged.txt")
+	testkit.Git(t, "mv", "moved.txt", "renamed.txt")
+	testkit.Git(t, "rm", "-q", "staged-deleted.txt")
+	if err := os.Remove("deleted.txt"); err != nil {
+		t.Fatal(err)
+	}
+	put(t, root, "unstaged.txt", "new\nmore\n")
+	put(t, root, "base.bin", "a\x00c")
+	put(t, root, "new.bin", "\x00")
+	put(t, root, "untracked.txt", "a\nb\n")
+
+	want := []ChangedFile{
+		{Path: "added.txt", Status: StatusAdded, Added: 1},
+		{Path: "base.bin", Status: StatusModified, Binary: true, Note: "binary file"},
+		{Path: "deleted.txt", Status: StatusDeleted, Removed: 1},
+		{Path: "new.bin", Status: StatusAdded, Binary: true, Note: "binary, 1 bytes", Untracked: true},
+		{Path: "renamed.txt", OldPath: "moved.txt", Status: StatusRenamed},
+		{Path: "staged-deleted.txt", Status: StatusDeleted, Removed: 1},
+		{Path: "staged.txt", Status: StatusModified, Added: 1, Removed: 1},
+		{Path: "unstaged.txt", Status: StatusModified, Added: 2, Removed: 1},
+		{Path: "untracked.txt", Status: StatusAdded, Added: 2, Untracked: true},
+	}
+	if got := listWorkingChanges(t); !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestListWorkingChangesBeforeFirstCommit(t *testing.T) {
+	t.Chdir(testkit.InitRepo(t))
+	if files := listWorkingChanges(t); len(files) != 0 {
+		t.Fatalf("%+v", files)
+	}
+	writePath(t, "staged", "s\n")
+	testkit.Git(t, "add", "staged")
+	writePath(t, "loose", "l\n")
+
+	want := []ChangedFile{
+		{Path: "loose", Status: StatusAdded, Added: 1, Untracked: true},
+		{Path: "staged", Status: StatusAdded, Added: 1},
+	}
+	if got := listWorkingChanges(t); !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestListWorkingChangesOutsideRepository(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if _, err := ListWorkingChanges(t.Context()); !errors.Is(err, ErrOutsideRepository) {
+		t.Fatal(err)
+	}
+}
+
+func TestListWorkingChangesKeepsStagedEditsCancelledByTheWorktree(t *testing.T) {
+	root := seedRepo(t, map[string]string{"f": "A\n", "moved": "one\ntwo\n"})
+	put(t, root, "f", "B\n")
+	put(t, root, "added", "new\n")
+	testkit.Git(t, "add", "f", "added")
+	testkit.Git(t, "mv", "moved", "renamed")
+	put(t, root, "f", "A\n")
+	if err := os.Remove("added"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename("renamed", "moved"); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []ChangedFile{
+		{Path: "added", Status: StatusAdded},
+		{Path: "f", Status: StatusModified},
+		{Path: "renamed", OldPath: "moved", Status: StatusRenamed},
+	}
+	if got := listWorkingChanges(t); !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+type expiringContext struct {
+	context.Context
+	allowed, calls int
+}
+
+func (c *expiringContext) Err() error {
+	c.calls++
+	if c.calls > c.allowed {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestListChangesStopsBetweenUntrackedFiles(t *testing.T) {
+	root := seedRepo(t, nil)
+	testkit.Git(t, "branch", "dev")
+	put(t, root, "a", "a\n")
+	base := resolve(t, "dev")
+	single := &expiringContext{Context: context.Background(), allowed: 1000}
+	if _, err := ListChanges(single, base); err != nil {
+		t.Fatal(err)
+	}
+	put(t, root, "b", "b\n")
+	put(t, root, "c", "c\n")
+
+	list, err := ListChanges(&expiringContext{Context: context.Background(), allowed: single.calls}, base)
+	if !errors.Is(err, context.Canceled) || list != nil {
+		t.Fatalf("list = %+v, err = %v", list, err)
 	}
 }

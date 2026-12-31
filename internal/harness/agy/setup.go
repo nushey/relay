@@ -137,13 +137,13 @@ func (a *agent) adoptSession(state acpModelState, resume string) error {
 }
 
 func (a *agent) selectModel(ctx context.Context, state acpModelState, model string) (acpModelState, error) {
-	config, current, ids := state.modelOptions()
-	a.models, a.modelConfig = ids, config
+	config, current, models := state.modelOptions()
+	a.models, a.modelConfig = models, config
 	a.model.Store(current)
 	if model == "" || model == current {
 		return state, nil
 	}
-	if len(ids) > 0 && !slices.Contains(ids, model) {
+	if len(models) > 0 && !slices.ContainsFunc(models, func(spec harness.ModelSpec) bool { return spec.ID == model }) {
 		return state, fmt.Errorf("Antigravity model %q is unavailable", model)
 	}
 	method := "session/set_model"

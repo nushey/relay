@@ -12,6 +12,7 @@ import (
 )
 
 type modelEntry struct {
+	DisplayName    string   `json:"displayName"`
 	Value          string   `json:"value"`
 	Resolved       string   `json:"resolvedModel"`
 	SupportsEffort bool     `json:"supportsEffort"`
@@ -82,6 +83,7 @@ func modelSpecs(entries []modelEntry) []harness.ModelSpec {
 			specs = append(specs, harness.ModelSpec{ID: id})
 		}
 		spec := &specs[i]
+		spec.DisplayName = cmp.Or(spec.DisplayName, model.DisplayName)
 		if model.Value != "" && model.Value != id && !slices.Contains(spec.Aliases, model.Value) {
 			spec.Aliases = append(spec.Aliases, model.Value)
 		}

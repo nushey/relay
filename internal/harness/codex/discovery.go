@@ -27,6 +27,7 @@ func discover(ctx context.Context, command func(context.Context, string, ...stri
 			Data []struct {
 				ID              string   `json:"id"`
 				Model           string   `json:"model"`
+				DisplayName     string   `json:"displayName"`
 				Hidden          bool     `json:"hidden"`
 				InputModalities []string `json:"inputModalities"`
 				Efforts         []struct {
@@ -48,7 +49,7 @@ func discover(ctx context.Context, command func(context.Context, string, ...stri
 				model = entry.ID
 			}
 			if model != "" && !seen[model] {
-				spec := harness.ModelSpec{ID: model, Effort: harness.EffortSpec{Default: entry.DefaultEffort}}
+				spec := harness.ModelSpec{ID: model, DisplayName: entry.DisplayName, Effort: harness.EffortSpec{Default: entry.DefaultEffort}}
 				for _, effort := range entry.Efforts {
 					spec.Effort.Levels = append(spec.Effort.Levels, effort.ReasoningEffort)
 				}

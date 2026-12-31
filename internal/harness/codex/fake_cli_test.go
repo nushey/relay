@@ -146,7 +146,7 @@ func TestCodexProcess(t *testing.T) {
 			os.Exit(2)
 		}
 		reply(first, map[string]any{"nextCursor": "second-page", "data": []any{
-			map[string]any{"id": "preset-one", "model": "model-one", "inputModalities": []string{"text"}, "defaultReasoningEffort": "medium",
+			map[string]any{"id": "preset-one", "model": "model-one", "displayName": "Model One", "inputModalities": []string{"text"}, "defaultReasoningEffort": "medium",
 				"supportedReasoningEfforts": []map[string]string{{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "ultra"}, {"reasoningEffort": "persistent"}}},
 			map[string]any{"id": "hidden", "hidden": true},
 			map[string]any{"id": "image-only", "inputModalities": []string{"image"}},

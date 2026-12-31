@@ -16,7 +16,7 @@ func modelSpecs(discovered map[string][]harness.ModelSpec) map[string][]session.
 	specs := make(map[string][]session.ModelSpec, len(discovered))
 	for name, models := range discovered {
 		for _, model := range models {
-			specs[name] = append(specs[name], session.ModelSpec{ID: model.ID, Aliases: model.Aliases, Effort: session.EffortSpec(model.Effort)})
+			specs[name] = append(specs[name], session.ModelSpec{ID: model.ID, DisplayName: model.DisplayName, Aliases: model.Aliases, Effort: session.EffortSpec(model.Effort)})
 		}
 	}
 	return specs

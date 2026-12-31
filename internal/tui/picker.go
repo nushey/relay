@@ -8,12 +8,14 @@ import (
 )
 
 func (m *model) pick() {
+	m.unfocusSidebar()
 	m.picker = pickerModel
 	m.filter = input{}
 	m.selection = max(0, slices.Index(m.models, m.status.Target))
 }
 
 func (m *model) pickDefault() {
+	m.unfocusSidebar()
 	m.picker = pickerDefault
 	m.filter = input{}
 	m.selection = 0
@@ -28,6 +30,7 @@ func (m *model) pickDefault() {
 }
 
 func (m *model) pickSkill() {
+	m.unfocusSidebar()
 	m.picker = pickerSkill
 	m.filter = input{}
 	m.selection = 0

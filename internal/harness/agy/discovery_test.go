@@ -11,7 +11,7 @@ import (
 func TestAgySkillsDiscovery(t *testing.T) {
 	command := fakeCLI
 
-	wantItems := []harness.ModelSpec{{ID: "default"}, {ID: "chosen"}}
+	wantItems := []harness.ModelSpec{{ID: "default"}, {ID: "chosen", DisplayName: "Chosen Model"}}
 
 	models, err := discover(t.Context(), command("commands"), 1500*time.Millisecond)
 	wantSkills := []harness.Skill{

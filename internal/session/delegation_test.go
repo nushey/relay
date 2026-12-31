@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -134,11 +135,13 @@ func TestDelegateRoutes(t *testing.T) {
 	for _, test := range []struct {
 		in           Request
 		target, fail string
+		role         RouteRole
 	}{
-		{in: Request{Role: RouteImplementation}, target: "a/one/high"},
-		{in: Request{Role: RouteImplementation, Effort: "low"}, target: "a/one/low"},
-		{in: Request{Role: RouteCodeReview}, target: "b/two/"},
+		{in: Request{Role: RouteImplementation}, target: "a/one/high", role: RouteImplementation},
+		{in: Request{Role: RouteImplementation, Effort: "low"}, target: "a/one/low", role: RouteImplementation},
+		{in: Request{Role: RouteCodeReview}, target: "b/two/", role: RouteCodeReview},
 		{in: Request{Role: RouteImplementation, Model: "two"}, target: "b/two/"},
+		{in: Request{Role: RouteImplementation, Harness: "b", Model: "two"}, target: "b/two/"},
 		{in: Request{Role: RouteImplementation, Effort: "max"}, fail: "unsupported effort"},
 		{in: Request{Role: RouteImplementation, Harness: "b"}, fail: "no target specified"},
 		{in: Request{Role: "planning"}, fail: "unknown role"},
@@ -152,9 +155,26 @@ func TestDelegateRoutes(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), test.fail) || len(c.queue) != queued || len(c.Batch) != queued || len(c.jobs) != queued {
 				t.Fatal(test, job, err)
 			}
-		} else if err != nil || job.Harness+"/"+job.Model+"/"+job.Effort != test.target {
-			t.Fatal(test, job, err)
+		} else {
+			if err != nil || job.Harness+"/"+job.Model+"/"+job.Effort != test.target || job.Role != test.role {
+				t.Fatal(test, job, err)
+			}
+			data, err := json.Marshal(job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved Job
+			if err := json.Unmarshal(data, &saved); err != nil || saved.Role != test.role || strings.Contains(string(data), `"role":`) != (test.role != "") {
+				t.Fatalf("saved job = %s, role = %q, err = %v", data, saved.Role, err)
+			}
 		}
+	}
+}
+
+func TestLegacyJobWithoutRole(t *testing.T) {
+	var job Job
+	if err := json.Unmarshal([]byte(`{"id":"job-1","harness":"a","model":"one","state":"completed"}`), &job); err != nil || job.ID != "job-1" || job.Role != "" {
+		t.Fatalf("job = %+v, err = %v", job, err)
 	}
 }
 
