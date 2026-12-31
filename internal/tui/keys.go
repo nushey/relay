@@ -38,11 +38,11 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 	case m.selecting():
 		m.selectKey(key)
 	case m.picker == pickerModel:
-		m.modelKey(key)
+		return m.modelKey(key)
 	case m.picker == pickerDefault:
-		m.defaultModelKey(key)
+		return m.defaultModelKey(key)
 	case m.picker == pickerSkill:
-		m.skillKey(key)
+		return m.skillKey(key)
 	default:
 		return m.editorKey(key)
 	}

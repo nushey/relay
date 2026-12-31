@@ -81,6 +81,8 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 | `/help` | List available commands. |
 | `/exit` | Quit Relay. |
 
+You can keep typing while a turn runs. `Enter` queues a message (CLI skills such as `/review` included), and Relay sends one queued message per turn once the turn and its delegated tasks finish. If the turn is cancelled or fails, or Relay stays paused on quota, queued messages return to the composer. Most commands run right away. `/model` (or `F2`), `/effort`, and `/clean` apply when the turn ends, before queued messages. `/new`, `/clear`, `/renew`, `/exit`, and `/resume` (once you pick another session) stop the turn. `/new`, `/clear`, `/renew`, and `/resume` also start a new queue: once one of them replaces the conversation, messages queued before that command are discarded. Your unsent draft stays, and messages queued after the command return to the composer. If the conversation is not replaced, nothing is discarded.
+
 ## Shortcuts
 
 | Shortcut | Action |
@@ -90,7 +92,7 @@ Type `/` inside Relay to browse commands. Use names from `/models` for `CLI/mode
 | `Tab` | Toggle between Code and Plan work modes. |
 | `Shift+Tab` | Cycle permission modes. |
 | `Shift+Enter` or `Ctrl+J` | Insert a newline. |
-| `↑` / `↓` | Recall prompts, navigate lists, or scroll details and approvals. |
+| `↑` / `↓` | Recall prompts, navigate lists, or scroll details and approvals. On an empty composer, `↑` first takes back the last queued message. |
 | `Esc` | Close a panel, deny a prompt, or cancel the active turn. |
 | `Ctrl+C` | Clear input or cancel the active turn; press again to quit. |
 

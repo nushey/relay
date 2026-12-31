@@ -50,6 +50,10 @@ func (a *app) resetSessionState() {
 	a.recoveryPending = false
 }
 
+func (a *app) newRun(context.Context, invocation) (effect, error) {
+	return change(scopeConversation, func(ctx context.Context) error { return a.startSession(ctx, false) }), nil
+}
+
 func (a *app) startSession(ctx context.Context, renew bool) error {
 	defer a.modes.hold()()
 	defer a.conversation.transition()()
@@ -175,24 +179,28 @@ func (a *app) selectSession(sessions []session.History, id string) (selected ses
 	return selected, interrupted, nil
 }
 
-func (a *app) resumeSession(ctx context.Context) error {
+func (a *app) resumeRun(context.Context, invocation) (effect, error) {
 	sessions, _, err := a.listSessions()
 	if err != nil {
-		return err
+		return effect{}, err
 	}
 	if len(sessions) == 0 {
 		a.system("No saved sessions in this directory.")
-		return nil
+		return effect{}, nil
 	}
 	activeID := a.conversation.id()
 	id := a.prompter.ask(tui.Prompt{Kind: tui.Select, Text: "Resume session", Options: sessionOptions(sessions, activeID)})
 	if id == "" {
-		return nil
+		return effect{}, nil
 	}
 	if id == activeID {
 		a.system("Session is already active.")
-		return nil
+		return effect{}, nil
 	}
+	return change(scopeConversation, func(ctx context.Context) error { return a.switchSession(ctx, sessions, id) }), nil
+}
+
+func (a *app) switchSession(ctx context.Context, sessions []session.History, id string) error {
 	selected, interrupted, err := a.selectSession(sessions, id)
 	if err != nil {
 		return err

@@ -33,6 +33,7 @@ func (c *agent) Turn(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	defer c.claimStream()()
 	wait, done := c.Grace(ctx, c.grace)
 	defer done()
 	text, err := c.turn(ctx, wait, input)

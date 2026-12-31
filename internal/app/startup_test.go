@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -157,7 +158,7 @@ func TestConverseContinuesAfterCommandErrors(t *testing.T) {
 	if len(inputs) != 1 || !strings.Contains(output.String(), "unknown command /modle") || count(a.conversation.history.Entries, "answered") != 1 {
 		t.Fatalf("unread = %q, output = %q", inputs, output.String())
 	}
-	inputs = []string{"hello", "/exit"}
+	inputs, a.quitting = []string{"hello", "/exit"}, false
 	if err := a.converse(t.Context()); err != nil || !strings.Contains(output.String(), "Use /model CLI/model") {
 		t.Fatal(err, output.String())
 	}
@@ -522,4 +523,86 @@ func TestMenuOpensOnceForARestoredPause(t *testing.T) {
 			t.Fatalf("prompts = %+v calls = %d", s.prompts, calls)
 		}
 	})
+}
+
+func chatHolds(s *scripted) (holds []bool) {
+	for _, p := range s.prompts {
+		if p.Kind == tui.Chat {
+			holds = append(holds, p.Hold)
+		}
+	}
+	return holds
+}
+
+func TestConverseHoldsTheQueueAfterAnUncleanTurn(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		turn  func(cancel func()) (string, error)
+		holds []bool
+	}{
+		{"clean", func(func()) (string, error) { return "answered", nil }, []bool{false, false, false}},
+		{"cancelled", func(cancel func()) (string, error) { cancel(); return "", context.Canceled }, []bool{false, true, false}},
+		{"cancelled with a reply", func(cancel func()) (string, error) { cancel(); return "answered", nil }, []bool{false, true, false}},
+		{"failed", func(func()) (string, error) { return "", errors.New("boom") }, []bool{false, true, false}},
+		{"quota pause", func(func()) (string, error) { return "", harness.ErrQuota }, []bool{false, true, true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var cancel func()
+			a := fakeApp(t, tempStore(t, false), session.History{}, func(*app, string) (string, error) { return test.turn(cancel) }, nil)
+			a.setUI(tui.UI{Work: func(w tui.Work) {
+				if w.Cancel != nil {
+					cancel = w.Cancel
+				}
+			}})
+			s := script(t, a, "hello", "/jobs", "/exit")
+			s.converse(a)
+			if got := chatHolds(s); !slices.Equal(got, test.holds) {
+				t.Fatalf("holds = %v, want %v", got, test.holds)
+			}
+		})
+	}
+}
+
+func TestConverseHoldsTheQueueByRecoveryChoice(t *testing.T) {
+	for _, test := range []struct {
+		choice string
+		hold   bool
+	}{{recoverRetry, false}, {recoverStay, true}, {recoverCancel, true}} {
+		t.Run(test.choice, func(t *testing.T) {
+			calls := 0
+			a := fakeApp(t, tempStore(t, false), session.History{}, func(*app, string) (string, error) {
+				calls++
+				if calls == 1 {
+					return "", harness.ErrQuota
+				}
+				return "answered", nil
+			}, nil)
+			var out strings.Builder
+			a.setUI(interactiveUI(&out))
+			s := script(t, a, "hello", test.choice, "/exit")
+			s.converse(a)
+			if got := chatHolds(s); !slices.Equal(got, []bool{false, test.hold}) {
+				t.Fatalf("holds = %v\n%s", got, out.String())
+			}
+		})
+	}
+}
+
+func TestConverseDeliversQueuedSlashTextAsAMessage(t *testing.T) {
+	h := newHandApp(t)
+	s := script(t, h.app, "first", "/some-skill args", "/exit")
+	s.onAsk = func(p tui.Prompt) {
+		if len(s.prompts) == 2 {
+			p.Queued()
+		}
+	}
+	s.converse(h.app)
+	h.expect(t, "turn m first", "turn m /some-skill args")
+
+	typed := newHandApp(t)
+	script(t, typed.app, "/some-skill args", "/exit").converse(typed.app)
+	typed.expect(t)
+	if typed.said("unknown command /some-skill. See /help") < 0 {
+		t.Fatalf("messages = %q", typed.messages)
+	}
 }

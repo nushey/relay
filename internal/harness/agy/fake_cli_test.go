@@ -105,7 +105,7 @@ func TestAgyProcess(t *testing.T) {
 	if mode == "record" {
 		recordReply(os.Args[3])
 	}
-	if strings.HasPrefix(mode, "mcp-") {
+	if strings.HasPrefix(mode, "mcp-") && mode != "mcp-turn" {
 		mcpReply(mode)
 	}
 	if strings.HasPrefix(mode, "usage-") {
@@ -268,6 +268,20 @@ func TestAgyProcess(t *testing.T) {
 		os.Exit(0)
 	}
 	prompt := read("session/prompt")
+	if mode == "mcp-turn" {
+		send(map[string]any{"method": "session/update", "params": json.RawMessage(`{"sessionId":"native-session","update":{"sessionUpdate":"tool_call","toolCallId":"w1","title":"wait","status":"in_progress"}}`)})
+		send(map[string]any{"id": "perm", "method": "session/request_permission", "params": json.RawMessage(`{"sessionId":"native-session","toolCall":{"title":"wait"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)})
+		if decision := read(""); !strings.Contains(string(decision.Result), `"optionId":"yes"`) {
+			os.Exit(4)
+		}
+		send(map[string]any{"method": "session/update", "params": map[string]any{
+			"sessionId": "native-session",
+			"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": harnesstest.MCPTurnReply}},
+		}})
+		reply(prompt, `{"stopReason":"end_turn"}`)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
 	if os.Getenv("RELAY_TEST_GUARD") != "" && !strings.Contains(string(prompt.Params), "strictly read-only") {
 		t.Fatalf("missing read-only guard: %s", prompt.Params)
 	}

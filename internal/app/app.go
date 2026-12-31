@@ -25,6 +25,8 @@ type app struct {
 	unavailable   map[string]registry.Unavailable
 	statusMu      sync.Mutex
 	publishMu     sync.Mutex
+	running       sync.Map
+	changes       pending
 	options       harness.Options
 	defaultTarget string
 	defaultEffort string
@@ -35,6 +37,9 @@ type app struct {
 	usage         func(context.Context, []string) []harness.ProviderUsage
 
 	recoveryPending bool
+	holdQueue       bool
+	holdChanged     bool
+	quitting        bool
 }
 
 func newApp(store *session.Store, ask func(tui.Prompt) string, ui tui.UI) *app {

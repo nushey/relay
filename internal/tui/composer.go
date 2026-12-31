@@ -30,7 +30,7 @@ func (m *model) editorKey(key tea.KeyPressMsg) tea.Cmd {
 			m.resetCommands()
 		}
 	case "enter":
-		m.enter(editor, cmdMatches)
+		return m.enter(editor, cmdMatches)
 	default:
 		m.edit(editor, key)
 	}
@@ -82,7 +82,7 @@ func (m *model) escape(cmdMatches []CommandHint) {
 }
 
 func (m *model) openModels() {
-	if m.chat() {
+	if m.composing() {
 		if len(m.models) == 0 {
 			m.addEntry(Entry{Role: RoleSystem, Text: "No models available."})
 		} else {
@@ -101,29 +101,67 @@ func (m *model) arrow(editor *input, cmdMatches []CommandHint, delta int) {
 		return
 	}
 	if m.question() && m.questions[0].prompt.Secret || !moveVertical(editor, m.editorBodyWidth(), delta) {
-		if editor == &m.draft && m.selectedJobIdx() < 0 {
-			m.recall(-delta)
-		} else {
+		switch {
+		case editor != &m.draft || m.selectedJobIdx() >= 0:
 			m.scrollBy(-delta)
+		case delta < 0 && len(editor.text) == 0 && len(m.queue) > 0:
+			m.unqueue()
+		default:
+			m.recall(-delta)
 		}
 	}
 }
 
-func (m *model) enter(editor *input, cmdMatches []CommandHint) {
+func (m *model) enter(editor *input, cmdMatches []CommandHint) tea.Cmd {
 	if len(cmdMatches) > 0 && m.completeCommand(editor, cmdMatches) {
-		return
+		return nil
 	}
 	if len(m.questions) == 0 {
-		return
+		if m.work.Cancel != nil {
+			return m.enterDuringWork(editor)
+		}
+		return nil
 	}
 	value := string(editor.text)
 	if m.chat() {
 		m.remember(value)
 	}
-	if m.openPicker(editor, value) {
-		return
+	if !m.openPicker(editor, value) {
+		m.submit(editor, value)
 	}
-	m.submit(editor, value)
+	return nil
+}
+
+func (m *model) enterDuringWork(editor *input) tea.Cmd {
+	value := string(editor.text)
+	if !m.isCommand(value) {
+		m.enqueue()
+		return nil
+	}
+	if m.openPicker(editor, value) {
+		m.remember(value)
+		return nil
+	}
+	run := m.send(value)
+	if run != nil {
+		m.remember(value)
+		*editor = input{}
+		m.resetCommands()
+	}
+	return run
+}
+
+func (m *model) send(text string) tea.Cmd {
+	if m.onCommand == nil {
+		return nil
+	}
+	run := m.onCommand(text, m.queued)
+	if run == nil {
+		return nil
+	}
+	m.scroll = 0
+	m.addEntry(Entry{Role: RoleUser, Text: text})
+	return command(run)
 }
 
 func (m *model) completeCommand(editor *input, cmdMatches []CommandHint) bool {
@@ -139,7 +177,7 @@ func (m *model) completeCommand(editor *input, cmdMatches []CommandHint) bool {
 }
 
 func (m *model) openPicker(editor *input, value string) bool {
-	if !m.chat() {
+	if !m.composing() {
 		return false
 	}
 	trigger := strings.TrimSpace(value)
@@ -162,6 +200,7 @@ func (m *model) openPicker(editor *input, value string) bool {
 
 func (m *model) submit(editor *input, value string) {
 	if !m.chat() || strings.TrimSpace(value) != "" {
+		draft := *editor
 		*editor = input{}
 		m.resetCommands()
 		role, label := RoleUser, value
@@ -171,7 +210,9 @@ func (m *model) submit(editor *input, value string) {
 				label = "Hidden answer"
 			}
 		}
-		m.answer(value, role, label)
+		if !m.answer(value, role, label) {
+			*editor = draft
+		}
 	}
 }
 

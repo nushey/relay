@@ -228,10 +228,31 @@ func (a *app) pausedJobChoices() []tui.SelectOption {
 	return options
 }
 
+const nothingPaused = "Nothing is paused."
+
+func (a *app) recoverRun(_ context.Context, in invocation) (effect, error) {
+	switch {
+	case in.args != "":
+		return effect{}, errors.New("unknown command /recover " + in.args + ". /recover takes no arguments")
+	case in.live && !in.paused:
+		a.system(nothingPaused)
+		return effect{}, nil
+	}
+	return effect{scopeTurn, a.recoverCommand}, nil
+}
+
+func (a *app) retryRun(_ context.Context, in invocation) (effect, error) {
+	if in.live && !in.paused {
+		a.system(nothingPaused)
+		return effect{}, nil
+	}
+	return effect{scopeTurn, func(context.Context) (bool, error) { return false, nil }}, nil
+}
+
 func (a *app) recoverCommand(ctx context.Context) (handled bool, err error) {
 	text, paused := a.recoverySummary(time.Now())
 	if !paused {
-		a.system("Nothing is paused.")
+		a.system(nothingPaused)
 		return true, nil
 	}
 	a.system(text)
@@ -272,7 +293,12 @@ func turnOutcome(err error) (handled bool, fatal error) {
 }
 
 func (a *app) pickRecovery(title string, options []tui.SelectOption) (string, error) {
-	choice := a.prompter.ask(tui.Prompt{Kind: tui.Select, Text: title, Options: options})
+	prompts, done := a.changes.wakeable()
+	choice := a.prompter.ask(tui.Prompt{Kind: tui.Select, Text: title, Options: options, Ctx: prompts})
+	if choice == "" && prompts.Err() != nil {
+		a.recoveryPending = true
+	}
+	done()
 	if choice != "" && !slices.ContainsFunc(options, func(o tui.SelectOption) bool { return o.Value == choice }) {
 		return "", errors.New("invalid recovery choice")
 	}

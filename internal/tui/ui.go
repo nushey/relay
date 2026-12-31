@@ -29,6 +29,8 @@ type Prompt struct {
 	Title   string
 	Action  string
 	Detail  string
+	Hold    bool
+	Queued  func()
 }
 
 func (p Prompt) heading() string {
@@ -156,6 +158,7 @@ type UI struct {
 	Jobs               func([]JobView)
 	BindCycle          func(func())
 	BindToggleWorkMode func(func() (publish func()))
+	BindCommand        func(func(text string, replaced func()) (run func()))
 	Reset              func()
 	OpenDiff           func(context.Context, DiffViewer)
 }
@@ -215,6 +218,12 @@ func (u UI) SetCycleMode(fn func()) {
 func (u UI) SetToggleWorkMode(fn func() (publish func())) {
 	if u.BindToggleWorkMode != nil {
 		u.BindToggleWorkMode(fn)
+	}
+}
+
+func (u UI) SetCommand(fn func(text string, replaced func()) (run func())) {
+	if u.BindCommand != nil {
+		u.BindCommand(fn)
 	}
 }
 

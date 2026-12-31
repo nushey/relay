@@ -65,6 +65,9 @@ func TestAgentConformance(t *testing.T) {
 		FailMCPServers: func(t *testing.T, options harness.Options) (harness.Agent, error) {
 			return openTest(t, "mcp-fail", options)
 		},
+		MCPDuringTurn: func(t *testing.T, options harness.Options) (harness.Agent, error) {
+			return openTest(t, "mcp-turn", options)
+		},
 		MCPExpected: mcpExpected,
 	}.Run(t)
 }
