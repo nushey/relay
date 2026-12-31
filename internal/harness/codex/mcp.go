@@ -22,7 +22,7 @@ func (c *agent) MCPServers(ctx context.Context) ([]harness.MCPServer, error) {
 			} `json:"data"`
 			NextCursor string `json:"nextCursor"`
 		}
-		if err := c.call(ctx, "mcpServerStatus/list", params, &page); err != nil {
+		if err := c.query(ctx, "mcpServerStatus/list", params, &page); err != nil {
 			return nil, harness.MCPError("codex", "Codex MCP server list failed", err)
 		}
 		for _, entry := range page.Data {

@@ -45,7 +45,11 @@ type agent struct {
 	threadID string
 	model    string
 	server   string
-	nextID   int
+	nextID   atomic.Int64
+	stream   chan struct{}
+	mu       sync.Mutex
+	pending  map[string]chan rpcMessage
+	span     *turnSpan
 	early    []earlyEvent
 	said     spoken
 	progress harness.Tracker
@@ -77,7 +81,10 @@ func start(ctx context.Context, command func(context.Context, string, ...string)
 	if err != nil {
 		return nil, err
 	}
-	c := &agent{Process: p, options: options, progress: harness.NewTracker(options), grace: process.DefaultGrace}
+	c := &agent{
+		Process: p, options: options, progress: harness.NewTracker(options), grace: process.DefaultGrace,
+		stream: make(chan struct{}, 1), pending: make(map[string]chan rpcMessage), span: newTurnSpan(),
+	}
 	if err := c.initialize(ctx); err != nil {
 		c.Close()
 		if strings.Contains(p.Stderr(), "failed to initialize sqlite state runtime") {

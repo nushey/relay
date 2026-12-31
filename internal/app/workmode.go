@@ -23,8 +23,10 @@ func (a *app) workModeCommand(args string) error {
 	mode := session.WorkMode(args)
 	switch {
 	case mode.Valid():
-		a.conversation.setWorkMode(mode)
-		return a.publishWorkMode(mode)
+		if chat, ok := a.conversation.setWorkMode(mode); ok {
+			return a.publishChatWorkMode(chat)
+		}
+		return nil
 	case harness.Mode(args).Valid():
 		return errors.New("permission modes moved to /permission [ask|auto|yolo]; /mode [code|plan] sets the work mode")
 	default:
@@ -46,14 +48,18 @@ func (a *app) toggleWorkMode() (publish func()) {
 		return nil
 	}
 	return func() {
-		defer a.modes.hold()()
-		if !a.conversation.holds(chat) {
-			return
-		}
-		if err := a.publishWorkMode(a.conversation.workMode()); err != nil {
+		if err := a.publishChatWorkMode(chat); err != nil {
 			a.fail(err.Error())
 		}
 	}
+}
+
+func (a *app) publishChatWorkMode(chat string) error {
+	defer a.modes.hold()()
+	if !a.conversation.holds(chat) {
+		return nil
+	}
+	return a.publishWorkMode(a.conversation.workMode())
 }
 
 func (a *app) publishWorkMode(mode session.WorkMode) error {

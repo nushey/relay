@@ -436,7 +436,7 @@ func (a *app) warnContext() {
 	}
 }
 
-func (a *app) usageCommand(ctx context.Context) error {
+func (a *app) usageCommand(ctx context.Context, live bool) error {
 	models := a.coord.Models()
 	var names []string
 	for _, name := range slices.Sorted(maps.Keys(models)) {
@@ -448,10 +448,8 @@ func (a *app) usageCommand(ctx context.Context) error {
 		a.system("No authenticated providers available.")
 		return nil
 	}
-	queryCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	a.activity.setWork(tui.Work{Agent: "Usage", Tool: "Checking provider limits…", Cancel: cancel})
-	defer a.activity.setWork(tui.Work{})
+	queryCtx, done := a.progress(ctx, live, tui.Work{Agent: "Usage", Tool: "Checking provider limits…"})
+	defer done()
 	results := a.usage(queryCtx, names)
 	if queryCtx.Err() != nil && ctx.Err() == nil {
 		a.system("Usage check cancelled.")

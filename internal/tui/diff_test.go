@@ -746,3 +746,20 @@ func TestDiffHighlightingFallbacks(t *testing.T) {
 		assertContains(t, view, painted("added"+strings.Repeat(" ", right-4-5), syntaxPlain, colorDiffAddRow))
 	}
 }
+
+func TestPermissionDuringTurnOverTheDiffViewer(t *testing.T) {
+	m := &model{ctx: t.Context(), width: 100, height: 24, jobBarRow: -1}
+	m.Update(workMsg{Agent: "Orchestrator", Cancel: func() {}})
+	closed := make(chan struct{})
+	m.Update(openDiffMsg{DiffViewer{Title: "Changes", Files: []DiffFileEntry{{Path: "main.go", Status: "M"}}}, closed})
+	assertContains(t, screen(m), "main.go")
+	reply := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow?", Title: "codex", Action: "run a command"}, reply})
+	assertContains(t, screen(m), "codex wants to run a command", "Allow once")
+	press(m, 'y', tea.KeyEnter)
+	if got, ok := received(reply); !ok || got != "y" || isClosed(closed) {
+		t.Fatalf("answer = %q, %v closed = %v", got, ok, isClosed(closed))
+	}
+	assertContains(t, screen(m), "Changes", "main.go")
+	assertOmits(t, screen(m), "Allow once")
+}

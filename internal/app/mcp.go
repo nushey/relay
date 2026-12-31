@@ -5,14 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nushey/relay/internal/harness"
 	"github.com/nushey/relay/internal/tui"
 )
 
-func (a *app) mcpCommand(ctx context.Context, args string) error {
-	if args != "" {
-		return errors.New("unknown command /mcp " + args + ". /mcp takes no arguments")
+var mcpTimeout = 30 * time.Second
+
+func (a *app) mcpCommand(ctx context.Context, in invocation) error {
+	if in.args != "" {
+		return errors.New("unknown command /mcp " + in.args + ". /mcp takes no arguments")
 	}
 	_, agent := a.conversation.active()
 	if agent == nil {
@@ -20,13 +23,19 @@ func (a *app) mcpCommand(ctx context.Context, args string) error {
 		return nil
 	}
 	target := a.conversation.target()
-	queryCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	a.activity.setWork(tui.Work{Agent: "MCP", Tool: "Checking MCP servers…", Cancel: cancel, CancelFirst: true})
-	defer a.activity.setWork(tui.Work{})
+	queryCtx, done := a.progress(ctx, in.live, tui.Work{Agent: "MCP", Tool: "Checking MCP servers…", CancelFirst: true})
+	defer done()
+	if in.live {
+		var stop context.CancelFunc
+		queryCtx, stop = context.WithTimeout(queryCtx, mcpTimeout)
+		defer stop()
+	}
 	servers, err := agent.MCPServers(queryCtx)
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if err != nil && errors.Is(queryCtx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("MCP check timed out after %s", mcpTimeout)
 	}
 	if queryCtx.Err() != nil {
 		a.system("MCP check cancelled.")

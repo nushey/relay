@@ -24,6 +24,8 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 	var cycleFn func()
 	var toggleMu sync.Mutex
 	var toggleFn func() func()
+	var commandMu sync.Mutex
+	var commandFn func(string, func()) func()
 	done := make(chan error, 1)
 	go func() {
 		ask := func(prompt Prompt) string { return awaitAnswer(ctx, emit, prompt) }
@@ -44,6 +46,11 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 				toggleMu.Lock()
 				toggleFn = fn
 				toggleMu.Unlock()
+			},
+			BindCommand: func(fn func(string, func()) func()) {
+				commandMu.Lock()
+				commandFn = fn
+				commandMu.Unlock()
 			},
 			Reset:    func() { emit(clearMsg{}) },
 			OpenDiff: func(viewCtx context.Context, v DiffViewer) { awaitDiff(ctx, viewCtx, emit, v) },
@@ -69,8 +76,17 @@ func Run(ctx context.Context, cfg Config, run func(context.Context, func(Prompt)
 		}
 		return fn()
 	}
+	onCommand := func(text string, mark int) func() {
+		commandMu.Lock()
+		fn := commandFn
+		commandMu.Unlock()
+		if fn == nil {
+			return nil
+		}
+		return fn(text, func() { emit(dropQueuedMsg(mark)) })
+	}
 	root, _ := os.Getwd()
-	program := tea.NewProgram(&model{ctx: ctx, config: cfg, events: events, onCycleMode: onCycle, onToggleWorkMode: onToggle, width: 80, height: 24, jobBarRow: -1, markdown: markdownCache{root: root}}, tea.WithContext(ctx))
+	program := tea.NewProgram(&model{ctx: ctx, config: cfg, events: events, onCycleMode: onCycle, onToggleWorkMode: onToggle, onCommand: onCommand, width: 80, height: 24, jobBarRow: -1, markdown: markdownCache{root: root}}, tea.WithContext(ctx))
 	_, uiErr := program.Run()
 	cancel()
 	runErr := <-done
@@ -100,8 +116,13 @@ func awaitAnswer(ctx context.Context, emit func(tea.Msg), prompt Prompt) string 
 	case answer := <-reply:
 		return answer
 	case <-cancelled:
-		emit(dropQuestionMsg{reply})
-		return ""
+		select {
+		case reply <- "":
+			emit(dropQuestionMsg{reply})
+			return ""
+		default:
+			return <-reply
+		}
 	case <-ctx.Done():
 		return ""
 	}

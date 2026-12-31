@@ -1,6 +1,9 @@
 package agy
 
 import (
+	"context"
+	"os/exec"
+	"slices"
 	"testing"
 
 	"github.com/nushey/relay/internal/harness"
@@ -67,6 +70,15 @@ func TestAgentConformance(t *testing.T) {
 		},
 		MCPServers:     openMCP("mcp-ok"),
 		FailMCPServers: openMCP("mcp-fail"),
+		MCPDuringTurn: func(t *testing.T, options harness.Options) (harness.Agent, error) {
+			list, turn := mcpCLI("mcp-ok"), command("mcp-turn")
+			return open(t.Context(), func(ctx context.Context, name string, args ...string) *exec.Cmd {
+				if slices.Contains(args, "mcp") {
+					return list(ctx, name, args...)
+				}
+				return turn(ctx, name, args...)
+			}, options, "chosen", "")
+		},
 		MCPExpected: []harness.MCPServer{
 			{Name: "context-manager", Status: "enabled", Transport: "stdio"},
 			{Name: "web", Status: "disabled", Transport: "http"},

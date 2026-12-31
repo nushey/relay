@@ -20,6 +20,11 @@ import (
 	"github.com/nushey/relay/internal/tui"
 )
 
+func (a *app) resumeSession(ctx context.Context) error {
+	_, err := a.command(ctx, "/resume")
+	return err
+}
+
 func TestMarkInterrupted(t *testing.T) {
 	h := session.History{
 		Jobs: []session.Job{

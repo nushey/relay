@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,8 @@ const (
 	FloodFrames = 2000
 	FloodInput  = 1 << 20
 	FloodReply  = "flood answered"
+
+	MCPTurnReply = "turn answered"
 )
 
 var FloodPad = strings.Repeat("a", 1<<10)
@@ -35,6 +38,7 @@ type Conformance struct {
 	Cancel                      func(*testing.T, harness.Options) (harness.Agent, func(*testing.T, string), error)
 
 	MCPServers, FailMCPServers func(*testing.T, harness.Options) (harness.Agent, error)
+	MCPDuringTurn              func(*testing.T, harness.Options) (harness.Agent, error)
 	MCPExpected                []harness.MCPServer
 }
 
@@ -218,6 +222,7 @@ func (c Conformance) Run(t *testing.T) {
 	if c.FailMCPServers != nil {
 		t.Run("secret redaction in MCP error", c.runMCPFailure)
 	}
+	t.Run("MCP servers during a turn", c.runMCPDuringTurn)
 }
 
 var MCPLeaks = strings.Join([]string{
@@ -244,6 +249,51 @@ func (c Conformance) runMCPServers(t *testing.T) {
 	}
 	if !slices.Equal(servers, c.MCPExpected) {
 		t.Fatalf("MCP servers = %+v, want %+v", servers, c.MCPExpected)
+	}
+}
+
+func (c Conformance) runMCPDuringTurn(t *testing.T) {
+	if c.MCPDuringTurn == nil {
+		t.Fatal("MCPDuringTurn is not set")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	running, listed := make(chan struct{}), make(chan struct{})
+	var started sync.Once
+	agent, err := c.MCPDuringTurn(t, harness.Options{Secret: c.Secret, Host: Host{
+		OnProgress: func(string) { started.Do(func() { close(running) }) },
+		OnApprove: func(harness.Permission) bool {
+			select {
+			case <-listed:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	var reply string
+	finished := make(chan error, 1)
+	go func() {
+		var err error
+		reply, err = agent.Turn(ctx, c.Prompt)
+		finished <- err
+	}()
+	select {
+	case <-running:
+	case err := <-finished:
+		t.Fatalf("turn ended before reporting progress: %q, %v", reply, err)
+	}
+	servers, listErr := agent.MCPServers(ctx)
+	close(listed)
+	if listErr != nil || !slices.Equal(servers, c.MCPExpected) {
+		t.Errorf("MCP servers during a turn = %+v, %v, want %+v", servers, listErr, c.MCPExpected)
+	}
+	if err := <-finished; err != nil || reply != MCPTurnReply {
+		t.Errorf("turn during MCP servers = %q, %v, want %q", reply, err, MCPTurnReply)
 	}
 }
 

@@ -1,7 +1,10 @@
 package claude
 
 import (
+	"context"
 	"net"
+	"os/exec"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -82,6 +85,15 @@ func TestAgentConformance(t *testing.T) {
 		},
 		FailMCPServers: func(t *testing.T, options harness.Options) (harness.Agent, error) {
 			return open(t.Context(), fakeClaude(t, "mcp-error"), options, "", "")
+		},
+		MCPDuringTurn: func(t *testing.T, options harness.Options) (harness.Agent, error) {
+			turn, list := fakeClaude(t, "mcp-turn"), fakeClaude(t, "mcp-settled")
+			return open(t.Context(), func(ctx context.Context, name string, args ...string) *exec.Cmd {
+				if slices.Contains(args, "--no-session-persistence") {
+					return list(ctx, name, args...)
+				}
+				return turn(ctx, name, args...)
+			}, options, "", "")
 		},
 	}.Run(t)
 }

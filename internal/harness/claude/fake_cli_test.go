@@ -155,6 +155,17 @@ func TestClaudeProcess(t *testing.T) {
 		}
 	}
 	switch scenario {
+	case "mcp-turn":
+		fmt.Printf(`{"type":"system","subtype":"init","session_id":%q,"permissionMode":"default"}`+"\n", session)
+		fmt.Println(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"w1","name":"Bash","input":{"command":"wait"}}]}}`)
+		fmt.Println(`{"type":"control_request","request_id":"wait-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"wait"}}}`)
+		var decision json.RawMessage
+		if decoder.Decode(&decision) != nil || !strings.Contains(string(decision), `"behavior":"allow"`) {
+			os.Exit(43)
+		}
+		fmt.Printf(`{"type":"result","subtype":"success","result":%q,"session_id":%q}`+"\n", harnesstest.MCPTurnReply, session)
+		finishTurn(decoder, scenario)
+		os.Exit(0)
 	case "effort":
 		effort := "omitted"
 		for _, arg := range args {

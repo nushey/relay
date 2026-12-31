@@ -143,11 +143,8 @@ func (c *conversation) workMode() session.WorkMode {
 	return session.NormalizeWorkMode(string(c.history.WorkMode))
 }
 
-func (c *conversation) setWorkMode(mode session.WorkMode) {
-	c.stateMu.Lock()
-	c.history.WorkMode = mode
-	c.workModeRev++
-	c.stateMu.Unlock()
+func (c *conversation) setWorkMode(mode session.WorkMode) (chat string, ok bool) {
+	return c.changeWorkMode(func(session.WorkMode) session.WorkMode { return mode })
 }
 
 func (c *conversation) workModeDirty() bool {
@@ -157,16 +154,21 @@ func (c *conversation) workModeDirty() bool {
 }
 
 func (c *conversation) toggleWorkMode() (chat string, ok bool) {
+	return c.changeWorkMode(func(current session.WorkMode) session.WorkMode {
+		if current == session.WorkModePlan {
+			return session.WorkModeCode
+		}
+		return session.WorkModePlan
+	})
+}
+
+func (c *conversation) changeWorkMode(next func(session.WorkMode) session.WorkMode) (chat string, ok bool) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	if c.switching {
 		return "", false
 	}
-	next := session.WorkModePlan
-	if c.history.WorkMode == session.WorkModePlan {
-		next = session.WorkModeCode
-	}
-	c.history.WorkMode = next
+	c.history.WorkMode = next(c.history.WorkMode)
 	c.workModeRev++
 	return c.chat, true
 }

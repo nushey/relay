@@ -53,6 +53,12 @@ func TestEscapeCancelFirst(t *testing.T) {
 			if cancelFirst && (cancelled != 1 || m.selectedJobID != "j1") {
 				t.Fatal("first Esc did not cancel", cancelled, m.selectedJobID)
 			}
+			if !cancelFirst {
+				if !m.cmdDismissed || cancelled != 0 || m.selectedJobID != "j1" {
+					t.Fatal("first Esc did not close the command popup", cancelled, m.selectedJobID)
+				}
+				m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+			}
 			if !cancelFirst && (cancelled != 0 || m.selectedJobID != "") {
 				t.Fatal("first Esc did not clear the job selection", cancelled, m.selectedJobID)
 			}

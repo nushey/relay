@@ -142,45 +142,56 @@ func (m *model) selectKey(key tea.KeyPressMsg) {
 	}
 }
 
-func (m *model) pickerKey(key tea.KeyPressMsg, count int, choose func()) {
+func (m *model) pickerKey(key tea.KeyPressMsg, count int, choose func() tea.Cmd) tea.Cmd {
 	switch key.String() {
 	case "enter":
-		if count > 0 && m.chat() {
+		if count > 0 && m.composing() {
 			m.picker = pickerNone
-			choose()
+			cmd := choose()
+			m.serveQueue()
+			return cmd
 		}
 	case "esc":
 		m.picker = pickerNone
+		m.serveQueue()
 	default:
 		m.navigate(key, count)
 	}
+	return nil
 }
 
-func (m *model) modelKey(key tea.KeyPressMsg) {
+func (m *model) issue(text string) tea.Cmd {
+	if m.chat() && m.answer(text, RoleUser, text) {
+		return nil
+	}
+	return m.send(text)
+}
+
+func (m *model) modelKey(key tea.KeyPressMsg) tea.Cmd {
 	matches := m.matches()
-	m.pickerKey(key, len(matches), func() {
+	return m.pickerKey(key, len(matches), func() tea.Cmd {
 		command := matches[m.selection]
 		if m.config.FormatPick != nil {
 			command = m.config.FormatPick(command)
 		}
-		m.answer(command, RoleUser, command)
+		return m.issue(command)
 	})
 }
 
-func (m *model) defaultModelKey(key tea.KeyPressMsg) {
+func (m *model) defaultModelKey(key tea.KeyPressMsg) tea.Cmd {
 	matches := m.defaultMatches()
-	m.pickerKey(key, len(matches), func() {
+	return m.pickerKey(key, len(matches), func() tea.Cmd {
 		command := matches[m.selection].value
 		if m.config.FormatDefault != nil {
 			command = m.config.FormatDefault(command)
 		}
-		m.answer(command, RoleUser, command)
+		return m.issue(command)
 	})
 }
 
-func (m *model) skillKey(key tea.KeyPressMsg) {
+func (m *model) skillKey(key tea.KeyPressMsg) tea.Cmd {
 	matches := m.skillMatches()
-	m.pickerKey(key, len(matches), func() {
+	return m.pickerKey(key, len(matches), func() tea.Cmd {
 		command := matches[m.selection].Name
 		if m.config.FormatSkill != nil {
 			command = m.config.FormatSkill(command)
@@ -188,5 +199,6 @@ func (m *model) skillKey(key tea.KeyPressMsg) {
 		runes := []rune(command)
 		m.draft = input{text: runes, pos: len(runes)}
 		m.resetCommands()
+		return nil
 	})
 }

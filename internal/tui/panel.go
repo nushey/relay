@@ -170,13 +170,13 @@ func (m *model) composerPanel(width, height, innerWidth int, framed bool) ([]str
 		popup = m.renderCommandPopup(cmdMatches, width, height)
 	}
 
-	if !framed {
-		out := append(popup, rows...)
-		return out, hints, min(width-1, cells(prefix)+curCol), len(popup) + len(promptRows) + (curRow - start)
+	box, cursorX, cursorRow := rows, min(width-1, cells(prefix)+curCol), len(promptRows)+(curRow-start)
+	if framed {
+		box, cursorX, cursorRow = frameBox(title, rows, width, borderStyle), min(width-2, 4+curCol), cursorRow+1
 	}
-	box := frameBox(title, rows, width, borderStyle)
-	out := append(popup, box...)
-	return out, hints, min(width-2, 4+curCol), len(popup) + 1 + len(promptRows) + (curRow - start)
+	header, jobBar := m.chromeRows(width, height, len(box)+len(popup))
+	above := append(m.renderQueue(width, height, height-header-jobBar-1-len(box)-len(popup)), popup...)
+	return append(above, box...), hints, cursorX, len(above) + cursorRow
 }
 
 func (m *model) composerChrome(width int, framed bool) (title, hints string, borderStyle, promptStyle lipgloss.Style) {
