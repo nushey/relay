@@ -152,6 +152,7 @@ func (m *model) addQuestion(msg questionMsg) {
 	}
 	m.questions = slices.Insert(m.questions, at, msg)
 	if msg.prompt.Kind != Chat {
+		m.unfocusSidebar()
 		m.scroll = 0
 		m.clearJobSelection()
 	}

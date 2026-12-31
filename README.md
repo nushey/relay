@@ -89,6 +89,8 @@ You can keep typing while a turn runs. `Enter` queues a message (CLI skills such
 | --- | --- |
 | `F2` | Open the model picker. |
 | `F3` | Toggle or cycle delegated task details. |
+| `F4` | Toggle the right sidebar on wide terminals. |
+| `F6` | Focus the sidebar (`↑`/`↓` select, `Enter` toggle, `Esc` return). |
 | `Tab` | Toggle between Code and Plan work modes. |
 | `Shift+Tab` | Cycle permission modes. |
 | `Shift+Enter` or `Ctrl+J` | Insert a newline. |
@@ -131,7 +133,7 @@ Models that support reasoning effort prompt for a level after `/model`, `F2`, an
 
 ## Context, quota & recovery
 
-The status line shows the active mode, repo/branch, context usage, and remaining provider quota as reported by each CLI. Warnings never switch or renew on their own:
+On wide terminals, the right sidebar (`F4` toggle, `F6` focus) shows workspace, context usage, active-provider remaining quota, uncommitted changes, and configured routes, while the composer border pairs work and permission modes (`Code | ask`). When the sidebar is hidden, the footer surfaces compact amber warnings only when limits are approached. Warnings never switch or renew on their own:
 
 - **Context:** suggests `/renew` at 400,000 tokens or 80% of the model’s window.
 - **Quota:** checks at startup and after turns (at most every 5 minutes per CLI) and suggests `/model` at 10% or less left. Failed checks are silent; run `/usage` to inspect errors.

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,24 +19,19 @@ func TestHeaderMarksAndRoles(t *testing.T) {
 	m.Update(questionMsg{Prompt{Kind: Chat, Text: "> "}, chat})
 
 	emptyView := m.View().Content
-	for _, want := range []string{"⇄ Relay", "claude/sonnet", "relay", "Paused: quota"} {
+	for _, want := range []string{"⇄ Relay", "claude/sonnet", "Paused: quota"} {
 		if !strings.Contains(emptyView, want) {
 			t.Fatalf("missing %q in wide view:\n%s", want, emptyView)
 		}
 	}
 
-	m.width = 40
-	narrowView := m.View().Content
-	if !strings.Contains(narrowView, "⇄ R") {
-		t.Fatalf("missing compact mark in narrow view:\n%s", narrowView)
-	}
-
 	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "yolo"})
 	for _, width := range []int{8, 16, 24, 40, 80} {
 		m.width = width
-		header, status := m.renderHeader(width), m.renderStatus(width, "Ctrl+C Quit")
-		if !strings.Contains(status, "yolo") || lipgloss.Width(status) > width || lipgloss.Width(header) > width {
-			t.Fatalf("width %d: header %q status %q", width, header, status)
+		header, footer := m.renderHeader(width), m.renderFooter(width, "Ctrl+C Quit", shownWarnings{})
+		panel, _, _, _ := m.renderPanel(width, m.height)
+		if !strings.Contains(ansi.Strip(strings.Join(panel, "\n")), "yolo") || lipgloss.Width(footer) > width || lipgloss.Width(header) > width {
+			t.Fatalf("width %d: header %q panel %q footer %q", width, header, panel, footer)
 		}
 	}
 	m.Update(entryMsg{Role: RoleUser, Text: "Run checks"})
@@ -53,7 +49,7 @@ func TestHeaderMarksAndRoles(t *testing.T) {
 }
 
 func TestHeaderShowsOnlyBrandTargetEffortAndState(t *testing.T) {
-	m := figuresModel(Status{Target: "claude/sonnet", Effort: "high", Repo: "workspace", Branch: "feat/ux", Mode: "yolo", PendingMode: "ask", Context: "ctx 42%", Quota: "wk 60% left", QuotaShort: "wk 60% left"})
+	m := figuresModel(Status{Target: "claude/sonnet", Effort: "high", Repo: "workspace", Branch: "feat/ux", Mode: "yolo", PendingMode: "ask", Context: contextAt(42), Quota: quotaWindows(QuotaWindow{Label: "wk", LeftPercent: 60})})
 	header := m.renderHeader(80)
 	plain := ansi.Strip(header)
 	if !strings.HasPrefix(plain, "  ⇄ Relay   claude/sonnet · high ") || !strings.HasSuffix(plain, " ● ready  ") || lipgloss.Width(header) != 80 {
@@ -78,6 +74,34 @@ func TestHeaderShowsOnlyBrandTargetEffortAndState(t *testing.T) {
 	}
 }
 
+func TestHeaderKeepsBrandUntilTargetBudgetDropsBelowTwelveCells(t *testing.T) {
+	m := figuresModel(Status{Target: "claude/sonnet", Effort: "high"})
+	for width := 8; width <= 160; width++ {
+		header := m.renderHeader(width)
+		plain := ansi.Strip(header)
+		if lipgloss.Width(header) > width {
+			t.Fatalf("header at width %d = %q", width, plain)
+		}
+		if width >= 34 && !strings.HasPrefix(plain, "  ⇄ Relay   claude/sonne") {
+			t.Fatalf("brand or target lost at width %d: %q", width, plain)
+		}
+		if width >= 27 && width < 34 && !strings.HasPrefix(plain, "  ⇄ R   claude/") {
+			t.Fatalf("compact brand missing at width %d: %q", width, plain)
+		}
+		if width >= 40 && !strings.Contains(plain, "claude/sonnet") {
+			t.Fatalf("target clipped at width %d: %q", width, plain)
+		}
+	}
+	m = figuresModel(Status{Target: "a/b"})
+	if header := ansi.Strip(m.renderHeader(25)); !strings.HasPrefix(header, "  ⇄ Relay   a/b ") {
+		t.Fatalf("short target should keep the brand: %q", header)
+	}
+	m = figuresModel(Status{})
+	if header := ansi.Strip(m.renderHeader(17)); !strings.HasPrefix(header, "  ⇄ Relay ") {
+		t.Fatalf("brand and badge fit: %q", header)
+	}
+}
+
 func TestPendingModeDisplayAndShiftTabCycle(t *testing.T) {
 	called := 0
 	m := &model{
@@ -87,20 +111,20 @@ func TestPendingModeDisplayAndShiftTabCycle(t *testing.T) {
 		onCycleMode: func() { called++ },
 	}
 	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "ask", PendingMode: "auto"})
-	wide := ansi.Strip(m.renderStatus(80, ""))
+	wide := ansi.Strip(m.renderFooter(80, "", shownWarnings{}))
 	if !strings.Contains(wide, "ask → auto") {
-		t.Fatalf("status missing pending mode: %q", wide)
+		t.Fatalf("footer missing pending mode: %q", wide)
 	}
 	for _, width := range []int{8, 16, 24, 40, 80} {
-		status := m.renderStatus(width, "Esc Cancel turn · Ctrl+C Quit")
-		compact := strings.ReplaceAll(ansi.Strip(status), " ", "")
-		if lipgloss.Width(status) > width || !strings.Contains(compact, "ask→auto") {
-			t.Fatalf("status at width %d = %q", width, ansi.Strip(status))
+		footer := m.renderFooter(width, "Esc Cancel turn · Ctrl+C Quit", shownWarnings{})
+		compact := strings.ReplaceAll(ansi.Strip(footer), " ", "")
+		if lipgloss.Width(footer) > width || !strings.Contains(compact, "ask→auto") {
+			t.Fatalf("footer at width %d = %q", width, ansi.Strip(footer))
 		}
 	}
 	m.Update(statusMsg{Target: "claude/sonnet", Repo: "relay", Mode: "auto", PendingMode: "auto"})
-	if status := ansi.Strip(m.renderStatus(80, "")); strings.Contains(status, "→") {
-		t.Fatalf("matching pending mode should not render arrow: %q", status)
+	if footer := ansi.Strip(m.renderFooter(80, "", shownWarnings{})); strings.TrimSpace(footer) != "relay" {
+		t.Fatalf("matching pending mode should stay quiet beside workspace: %q", footer)
 	}
 
 	shiftTab := tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
@@ -212,7 +236,7 @@ func TestIdleScreenKeepsLimeToBrandUserAndPrompt(t *testing.T) {
 	if got, want := limeTexts(view), []string{"Code", "You", "› ", "⇄ Relay", "▎"}; !slices.Equal(got, want) {
 		t.Fatalf("lime text = %q, want %q", got, want)
 	}
-	for _, want := range []string{styleMuted.Render("● ready"), composerTop(styleBorderIdle, styleBrand, "Code", 120)} {
+	for _, want := range []string{styleMuted.Render("● ready"), modeTop(styleBorderIdle, styleBrand.Render("Code")+styleDim.Render(" | ")+styleMuted.Render("ask"), m.mainWidth())} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in idle screen:\n%q", want, view)
 		}
@@ -226,119 +250,370 @@ func figuresModel(status Status) *model {
 	return m
 }
 
-func TestStatusLineDropsHintsThenBranchThenRepoThenFigures(t *testing.T) {
-	m := figuresModel(Status{Repo: "relay", Branch: "dev", Mode: "ask", Context: "ctx 42%", Quota: "wk 60% left", QuotaShort: "wk 60% left"})
-	for width, want := range map[int]string{
-		60: "  ask · relay (dev) · ctx 42% · wk 60% left    Ctrl+C Quit  ",
-		56: "  ask · relay (dev) · ctx 42% · wk 60% left",
-		43: "  ask · relay (dev) · ctx 42% · wk 60% left",
-		42: "  ask · relay · ctx 42% · wk 60% left",
-		36: "  ask · ctx 42% · wk 60% left",
-		28: "  ask · ctx 42%",
-		14: "  ask",
+func TestFooterStaysQuietAndDropsHintsRightToLeft(t *testing.T) {
+	m := figuresModel(Status{Repo: "relay", Branch: "dev", Mode: "ask", Context: contextAt(42), Quota: quotaWindows(QuotaWindow{Label: "Weekly", LeftPercent: 60})})
+	const hints = "Tab Code/Plan · Shift+Tab Permission · F2 Model · /help · Ctrl+C Quit"
+	for width, test := range map[int]struct{ left, right string }{
+		86: {"  relay (dev)", hints},
+		85: {"  relay (dev)", "Tab Code/Plan · Shift+Tab Permission · F2 Model · /help"},
+		60: {"  relay (dev)", "Tab Code/Plan · Shift+Tab Permission"},
+		32: {"  relay (dev)", "Tab Code/Plan"},
+		20: {"  relay (dev)", ""},
+		12: {"  relay", ""},
+		6:  {"  ", ""},
 	} {
-		if status := ansi.Strip(m.renderStatus(width, "Ctrl+C Quit")); status != want {
-			t.Fatalf("status at width %d = %q, want %q", width, status, want)
+		want := test.left
+		if test.right != "" {
+			want = test.left + strings.Repeat(" ", width-cells(test.left)-cells(test.right)-2) + test.right + "  "
 		}
+		if footer := ansi.Strip(m.renderFooter(width, hints, shownWarnings{})); footer != want {
+			t.Fatalf("footer at width %d = %q, want %q", width, footer, want)
+		}
+	}
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	const wide = "Tab Code/Plan · Shift+Tab Permission · F2 Model · F4 Sidebar · /help · Ctrl+C Quit"
+	footer := lines[len(lines)-1]
+	if !strings.HasPrefix(footer, "  relay (dev)  ") || !strings.HasSuffix(footer, "  "+wide+"  ") {
+		t.Fatalf("idle footer = %q", footer)
+	}
+	assertOmits(t, footer, "42", "60%", "Weekly", "Context")
+	if quit := strings.TrimSpace(ansi.Strip(m.renderFooter(80, quitHint, shownWarnings{}))); quit != quitHint {
+		t.Fatalf("quit footer should omit workspace: %q", quit)
+	}
+	m.Update(statusMsg{Repo: "relay", Branch: "dev", Mode: "ask", Context: ContextStatus{Used: 412_000, High: true}})
+	if warn := strings.TrimSpace(ansi.Strip(m.renderFooter(80, "", shownWarnings{}))); warn != "Context 412k · relay (dev)" {
+		t.Fatalf("warning + workspace footer = %q", warn)
 	}
 }
 
-func TestStatusLineFitsEveryWidth(t *testing.T) {
+func TestHintsOmitPageScroll(t *testing.T) {
+	chat := figuresModel(Status{Mode: "ask"})
+	working := &model{width: 120, height: 24}
+	working.Update(workMsg{Agent: "Orchestrator", Cancel: func() {}})
+	asking := &model{width: 120, height: 24}
+	asking.Update(questionMsg{Prompt{Kind: Question, Text: "Why?"}, make(chan string, 1)})
+	for want, m := range map[string]*model{
+		"Tab Code/Plan · Shift+Tab Permission · F2 Model · F4 Sidebar · /help · Ctrl+C Quit": chat,
+		"Esc Cancel turn · Ctrl+C Quit":           working,
+		"Enter Submit · Esc Cancel · Ctrl+C Quit": asking,
+	} {
+		if _, hints, _, _ := m.renderPanel(120, 24); hints != want {
+			t.Fatalf("hints = %q, want %q", hints, want)
+		}
+		assertOmits(t, screen(m), "PgUp")
+	}
+}
+
+func TestFooterFitsEveryWidth(t *testing.T) {
 	for _, pending := range []string{"", "yolo"} {
-		m := figuresModel(Status{Repo: "relay", Branch: "feat/usage-visibility", Mode: "auto", PendingMode: pending, Context: "ctx 42%", Quota: "5h 61% wk 87% left", QuotaShort: "5h 61% left"})
-		for _, hints := range []string{"", "F2 Model · Ctrl+C Quit", "↑ Scrolled · Esc Cancel turn · Ctrl+C Quit", "Press Ctrl+C again to quit"} {
-			for width := 8; width <= 120; width++ {
-				status := m.renderStatus(width, hints)
-				plain := ansi.Strip(status)
-				if lipgloss.Width(status) > width || !strings.Contains(plain, "auto") {
-					t.Fatalf("status at width %d (%q) = %q", width, hints, plain)
+		m := figuresModel(Status{Mode: "auto", PendingMode: pending, Context: ContextStatus{Used: 412_000, High: true}, Quota: quotaWindows(QuotaWindow{Label: "5-hour", LeftPercent: 8, Low: true})})
+		m.picker = pickerModel
+		for _, hints := range []string{"", "F2 Model · Ctrl+C Quit", "↑ Scrolled · F3 Jobs · Esc Cancel turn · Ctrl+C Quit", quitHint} {
+			for width := 1; width <= 160; width++ {
+				footer := m.renderFooter(width, hints, shownWarnings{})
+				plain := ansi.Strip(footer)
+				if lipgloss.Width(footer) > width {
+					t.Fatalf("footer at width %d (%q) = %q", width, hints, plain)
 				}
-				if width >= 11 && pending != "" && !strings.Contains(plain, "yolo") {
+				if width >= 8 && pending != "" && !strings.Contains(plain, "yolo") {
 					t.Fatalf("pending mode dropped at width %d: %q", width, plain)
 				}
-				if width >= 13 && !strings.HasPrefix(plain, "  auto") {
-					t.Fatalf("status not at column 2 at width %d: %q", width, plain)
+				if width >= 18 && pending != "" && !strings.HasPrefix(plain, "  auto") {
+					t.Fatalf("footer not at column 2 at width %d: %q", width, plain)
 				}
 			}
 		}
 	}
 }
 
-func TestStatusLineKeepsPriorityNotices(t *testing.T) {
-	m := figuresModel(Status{Repo: "relay", Branch: "dev", Mode: "ask", Context: "ctx 42%", Quota: "wk 60% left", QuotaShort: "wk 60% left"})
-	for _, notice := range []string{"Press Ctrl+C again to quit", "↑ Scrolled", "Esc Cancel turn"} {
-		status := ansi.Strip(m.renderStatus(36, "F3 Jobs · "+notice+" · Ctrl+C Quit"))
-		if !strings.Contains(status, notice) || strings.Contains(status, "F3 Jobs") || strings.Contains(status, "Ctrl+C Quit") {
-			t.Fatalf("status = %q", status)
+func TestFooterKeepsPriorityNotices(t *testing.T) {
+	m := figuresModel(Status{Mode: "ask", Context: ContextStatus{Used: 412_000, High: true}})
+	for _, notice := range []string{"↑ Scrolled", "Esc Cancel turn"} {
+		footer := ansi.Strip(m.renderFooter(36, notice+" · Ctrl+C Quit", shownWarnings{}))
+		if !strings.Contains(footer, notice) || !strings.Contains(footer, "Context 412k") || strings.Contains(footer, "Ctrl+C Quit") {
+			t.Fatalf("footer = %q", footer)
 		}
+	}
+	if footer := strings.TrimSpace(ansi.Strip(m.renderFooter(80, "F3 Jobs · "+quitHint+" · Ctrl+C Quit", shownWarnings{}))); footer != quitHint {
+		t.Fatalf("quit notice should be exclusive: %q", footer)
 	}
 	m.quitArmed = true
 	m.width = 40
-	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Press Ctrl+C again to quit") {
+	if view := screen(m); !strings.Contains(view, quitHint) {
 		t.Fatalf("view = %q", view)
 	}
 }
 
-func TestStatusLineKeepsJobsHint(t *testing.T) {
-	m := figuresModel(Status{Repo: "relay", Branch: "feat/usage-visibility", Mode: "auto", Context: "ctx 42%", Quota: "5h 61% wk 87% left", QuotaShort: "5h 61% left"})
+func TestFooterKeepsJobsHint(t *testing.T) {
+	m := figuresModel(Status{Mode: "auto"})
 	m.jobBarRow = -1
 	m.Update(jobsMsg(numberedJobs(2, "completed")))
 	for _, width := range []int{16, 80} {
 		m.width = width
-		lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+		lines := strings.Split(screen(m), "\n")
 		if line := lines[len(lines)-1]; !strings.Contains(line, "F3 Jobs") || lipgloss.Width(line) > width {
-			t.Fatalf("status at width %d = %q", width, line)
+			t.Fatalf("footer at width %d = %q", width, line)
 		}
 	}
-	for width := 8; width <= 160; width++ {
-		for _, hints := range []string{"F3 Jobs · Ctrl+C Quit", "↑ Scrolled · F3 Jobs · Esc Cancel turn", "Press Ctrl+C again to quit"} {
-			if line := m.renderStatus(width, hints); lipgloss.Width(line) > width {
-				t.Fatalf("status at width %d (%q) = %q", width, hints, ansi.Strip(line))
-			}
-		}
-		if line := ansi.Strip(m.renderStatus(width, "F3 Jobs · Ctrl+C Quit")); width >= 15 && !strings.Contains(line, "F3 Jobs") {
+	for width := 9; width <= 160; width++ {
+		if line := ansi.Strip(m.renderFooter(width, "F3 Jobs · Ctrl+C Quit", shownWarnings{})); !strings.Contains(line, "F3 Jobs") {
 			t.Fatalf("jobs hint dropped at width %d: %q", width, line)
 		}
 	}
-	if line := ansi.Strip(m.renderStatus(80, "F3 Jobs · Esc Cancel turn")); !strings.Contains(line, "Esc Cancel turn · F3 Jobs") {
+	if line := ansi.Strip(m.renderFooter(80, "F3 Jobs · Esc Cancel turn", shownWarnings{})); !strings.Contains(line, "Esc Cancel turn · F3 Jobs") {
 		t.Fatalf("jobs hint dropped beside a notice: %q", line)
 	}
 }
 
-func TestStatusLineFiguresFallBackAndHighlight(t *testing.T) {
-	status := Status{Mode: "ask", Context: "ctx 42%", Quota: "5h 61% wk 8% left", QuotaShort: "wk 8% left"}
+func TestFooterWarnsOnlyNearLimits(t *testing.T) {
+	status := func(contextHigh, low bool) Status {
+		return Status{Mode: "ask", Context: ContextStatus{Used: 412_300, Window: 500_000, High: contextHigh}, Quota: []QuotaGroup{
+			{Windows: []QuotaWindow{{Label: "5-hour", LeftPercent: 61}, {Label: "Weekly", LeftPercent: 8, Low: low}}},
+			{Name: "Opus", Windows: []QuotaWindow{{Label: "Weekly", LeftPercent: 5, Low: low}}},
+		}}
+	}
 	for _, test := range []struct {
-		width            int
 		contextHigh, low bool
-		shown, hidden    string
+		want             string
 	}{
-		{width: 24, shown: "ctx 42%", hidden: "wk"},
-		{width: 24, low: true, shown: "wk 8% left", hidden: "ctx"},
-		{width: 24, contextHigh: true, low: true, shown: "ctx 42%", hidden: "wk"},
-		{width: 26, low: true, shown: "5h 61% wk 8% left", hidden: "ctx"},
-		{width: 31, shown: "ctx 42% · wk 8% left", hidden: "5h"},
-		{width: 60, shown: "ctx 42% · 5h 61% wk 8% left", hidden: "…"},
+		{want: ""},
+		{contextHigh: true, want: "  Context 412k"},
+		{low: true, want: "  Opus Weekly 5% left · Weekly 8% left"},
+		{contextHigh: true, low: true, want: "  Context 412k · Opus Weekly 5% left · Weekly 8% left"},
 	} {
-		status.ContextHigh, status.QuotaLow = test.contextHigh, test.low
-		line := ansi.Strip(figuresModel(status).renderStatus(test.width, ""))
-		if !strings.Contains(line, test.shown) || strings.Contains(line, test.hidden) {
-			t.Fatalf("%+v: status = %q", test, line)
+		m := figuresModel(status(test.contextHigh, test.low))
+		m.width = 119
+		footer := m.renderFooter(119, "", shownWarnings{})
+		if got := strings.TrimRight(ansi.Strip(footer), " "); got != test.want {
+			t.Fatalf("%+v: footer = %q", test, got)
 		}
-	}
-	status.ContextHigh, status.QuotaLow = true, false
-	line := figuresModel(status).renderStatus(100, "")
-	if !strings.Contains(line, styleAmberBold.Render("ctx 42%")) || !strings.Contains(line, styleDim.Render("5h 61% wk 8% left")) {
-		t.Fatalf("context highlight = %q", line)
-	}
-	status.ContextHigh, status.QuotaLow = false, true
-	line = figuresModel(status).renderStatus(100, "")
-	if !strings.Contains(line, styleDim.Render("ctx 42%")) || !strings.Contains(line, styleAmberBold.Render("5h 61% wk 8% left")) {
-		t.Fatalf("quota highlight = %q", line)
+		if test.contextHigh && !strings.Contains(footer, styleAmberBold.Render("Context 412k")) {
+			t.Fatalf("context warning is not amber: %q", footer)
+		}
 	}
 }
 
+func TestOverlaysShowOnlyRiskyPermissionInFooter(t *testing.T) {
+	overlays := map[string]func(*model){
+		"model":   func(m *model) { m.picker = pickerModel },
+		"default": func(m *model) { m.picker = pickerDefault },
+		"skill":   func(m *model) { m.picker = pickerSkill },
+		"select": func(m *model) {
+			m.Update(questionMsg{Prompt{Kind: Select, Text: "Pick", Options: []SelectOption{{Label: "a", Value: "a"}}}, make(chan string, 1)})
+		},
+		"question": func(m *model) {
+			m.Update(questionMsg{Prompt{Kind: Question, Text: "Why?"}, make(chan string, 1)})
+		},
+		"consent": func(m *model) {
+			m.Update(questionMsg{Prompt{Kind: Permission, Text: "Allow?"}, make(chan string, 1)})
+		},
+		"loading": func(m *model) { m.questions = nil },
+	}
+	for name, open := range overlays {
+		for _, test := range []struct{ mode, pending, want string }{
+			{mode: "ask"},
+			{mode: "auto"},
+			{mode: "ask", pending: "auto", want: "ask → auto"},
+			{mode: "yolo", want: "yolo"},
+			{mode: "ask", pending: "yolo", want: "ask → yolo"},
+		} {
+			for _, height := range []int{9, 24} {
+				m := figuresModel(Status{Mode: test.mode, PendingMode: test.pending})
+				m.height = height
+				open(m)
+				lines := strings.Split(screen(m), "\n")
+				footer := lines[len(lines)-1]
+				if test.want == "" {
+					assertOmits(t, footer, "ask", "auto", "yolo")
+				} else if !strings.HasPrefix(footer, "  "+test.want) {
+					t.Fatalf("%s %+v height %d: footer = %q", name, test, height, footer)
+				}
+			}
+		}
+	}
+}
+
+func TestComposerKeepsRiskyPermissionOutOfFooterAndOnScreen(t *testing.T) {
+	for _, test := range []struct{ mode, pending, want string }{
+		{mode: "yolo", want: "yolo"},
+		{mode: "ask", pending: "yolo", want: "ask→yolo"},
+		{mode: "yolo", pending: "auto", want: "yolo→auto"},
+	} {
+		for _, height := range []int{6, 9, 10, 24} {
+			for width := 11; width <= 120; width++ {
+				m := figuresModel(Status{WorkMode: "plan", Mode: test.mode, PendingMode: test.pending})
+				m.width, m.height = width, height
+				compact := strings.ReplaceAll(screen(m), " ", "")
+				if got := strings.Count(compact, test.want); got != 1 {
+					t.Fatalf("%dx%d %+v: permission shown %d times:\n%s", width, height, test, got, screen(m))
+				}
+			}
+		}
+	}
+}
+
+func TestFooterSurvivesCrampedOverlays(t *testing.T) {
+	long := strings.Repeat("detail line\n", 20)
+	for _, test := range []struct {
+		name          string
+		width, height int
+		detail        string
+		job           bool
+	}{
+		{name: "framed session consent", width: 40, height: 10, detail: "go test ./..."},
+		{name: "framed session consent scrolling", width: 40, height: 10, detail: long},
+		{name: "narrow framed consent", width: 16, height: 10, detail: long},
+		{name: "unframed consent with a job", width: 40, height: 6, detail: long, job: true},
+		{name: "eight columns", width: 8, height: 10, detail: long, job: true},
+	} {
+		for _, mode := range []struct{ mode, pending string }{
+			{mode: "yolo"},
+			{mode: "auto", pending: "yolo"},
+		} {
+			m := figuresModel(Status{Mode: mode.mode, PendingMode: mode.pending})
+			m.Update(tea.WindowSizeMsg{Width: test.width, Height: test.height})
+			m.questions = nil
+			if test.job {
+				m.Update(jobsMsg(numberedJobs(1, "running")))
+			}
+			m.Update(questionMsg{Prompt{Kind: Permission, Title: "Agent", Action: "run", Detail: test.detail, Session: true}, make(chan string, 1)})
+			view := screen(m)
+			lines := strings.Split(view, "\n")
+			if len(lines) != test.height || !strings.Contains(lines[len(lines)-1], "yolo") {
+				t.Fatalf("%s %+v: %d rows:\n%s", test.name, mode, len(lines), view)
+			}
+			if test.width >= 16 && test.height >= 10 {
+				assertContains(t, view, "[y]", "[s]", "[n]", "╰")
+				if test.detail == long {
+					assertContains(t, view, "↓")
+				}
+				seen := view
+				for range 40 {
+					m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+					seen += screen(m)
+				}
+				assertContains(t, seen, "Agent", "run")
+			}
+		}
+	}
+}
+
+func TestEightColumnFooterKeepsPendingTarget(t *testing.T) {
+	m := figuresModel(Status{Mode: "auto", PendingMode: "yolo"})
+	m.Update(tea.WindowSizeMsg{Width: 8, Height: 10})
+	lines := strings.Split(screen(m), "\n")
+	if len(lines) != 10 || strings.TrimSpace(lines[9]) != "→yolo" {
+		t.Fatalf("frame = %q", lines)
+	}
+	assertContains(t, m.View().Content, styleDim.Render("→")+styleAmberBold.Render("yolo"))
+}
+
+func TestCrampedConsentKeepsRequesterWithoutDetail(t *testing.T) {
+	for _, session := range []bool{false, true} {
+		m := figuresModel(Status{Mode: "yolo"})
+		m.Update(tea.WindowSizeMsg{Width: 16, Height: 10})
+		m.questions = nil
+		m.Update(questionMsg{Prompt{Kind: Permission, Title: "Agent", Action: "run", Session: session}, make(chan string, 1)})
+		seen := screen(m)
+		for range 5 {
+			m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+			seen += screen(m)
+		}
+		assertContains(t, seen, "Agent", "run")
+	}
+}
+
+func TestEightColumnFooterKeepsPendingModeAndWarning(t *testing.T) {
+	for _, width := range []int{8, 9, 10, 11, 12} {
+		m := figuresModel(Status{Mode: "auto", PendingMode: "yolo", Quota: quotaWindows(QuotaWindow{Label: "Weekly", LeftPercent: 8, Low: true})})
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 10})
+		for _, running := range []bool{false, true} {
+			if running {
+				m.questions = nil
+				m.Update(workMsg{Agent: "Orchestrator", Cancel: func() {}})
+			}
+			lines := strings.Split(screen(m), "\n")
+			if len(lines) != 10 {
+				t.Fatalf("width %d running %v: lines = %d", width, running, len(lines))
+			}
+			footer := strings.TrimSpace(lines[9])
+			if width < 12 && footer != "→yolo 8%" || width == 12 && footer != "auto→yolo 8%" {
+				t.Fatalf("width %d running %v: footer = %q", width, running, lines[9])
+			}
+		}
+	}
+}
+
+func TestFooterCompactsDepletedQuotaBesideNotices(t *testing.T) {
+	groups := []QuotaGroup{
+		{Name: "Enterprise Research", Windows: []QuotaWindow{{Label: "Weekly", LeftPercent: 2, Low: true}}},
+		{Windows: []QuotaWindow{{Label: "Weekly", LeftPercent: 8, Low: true}}},
+	}
+	m := figuresModel(Status{Quota: groups})
+	footer := ansi.Strip(m.renderFooter(40, jobsHint, shownWarnings{}))
+	assertContains(t, footer, "2% · Weekly 8% left", jobsHint)
+	assertOmits(t, footer, "Enterprise")
+
+	withContext := figuresModel(Status{
+		Context: ContextStatus{Used: 412_000, Window: 500_000, High: true},
+		Quota:   groups,
+	})
+	footerWithContext := ansi.Strip(withContext.renderFooter(55, jobsHint, shownWarnings{}))
+	assertContains(t, footerWithContext, "Context 412k · 2% · Weekly 8% left", jobsHint)
+	assertOmits(t, footerWithContext, "Enterprise")
+}
+
+func TestEightColumnFooterKeepsCompactWarnings(t *testing.T) {
+	high := ContextStatus{Used: 412_000, Window: 500_000, High: true}
+	low := quotaWindows(QuotaWindow{Label: "Weekly", LeftPercent: 8, Low: true})
+	for _, test := range []struct {
+		status Status
+		want   string
+	}{
+		{Status{Context: high}, "412k"},
+		{Status{Quota: low}, "8%"},
+		{Status{Context: high, Quota: low}, "412k"},
+	} {
+		m := figuresModel(test.status)
+		m.Update(tea.WindowSizeMsg{Width: 8, Height: 10})
+		for _, running := range []bool{false, true} {
+			if running {
+				m.questions = nil
+				m.Update(workMsg{Agent: "Orchestrator", Cancel: func() {}})
+			}
+			lines := strings.Split(screen(m), "\n")
+			if footer := lines[len(lines)-1]; len(lines) != 10 || strings.TrimSpace(footer) != test.want {
+				t.Fatalf("%+v running %v: footer = %q", test.status, running, footer)
+			}
+			assertContains(t, m.View().Content, styleAmberBold.Render(test.want))
+		}
+	}
+}
+
+func TestFooterPrioritizesMostDepletedQuota(t *testing.T) {
+	m := figuresModel(Status{Quota: []QuotaGroup{
+		{Name: "A very long provider subgroup name", Windows: []QuotaWindow{{Label: "Weekly", LeftPercent: 9, Low: true}}},
+		{Windows: []QuotaWindow{{Label: "5-hour", LeftPercent: 2, Low: true}}},
+	}})
+	footer := ansi.Strip(m.renderFooter(40, "", shownWarnings{}))
+	assertContains(t, footer, "5-hour 2% left")
+	assertOmits(t, footer, "subgroup")
+}
+
+func contextAt(percent int) ContextStatus {
+	return ContextStatus{Used: percent, Window: 100}
+}
+
+func quotaWindows(windows ...QuotaWindow) []QuotaGroup {
+	return []QuotaGroup{{Windows: windows}}
+}
+
 func composerTop(border, title lipgloss.Style, label string, width int) string {
-	return border.Render("╭─ ") + title.Render(label) + border.Render(" "+strings.Repeat("─", width-2-cells(label)-3)+"╮")
+	return modeTop(border, title.Render(label), width)
+}
+
+func modeTop(border lipgloss.Style, title string, width int) string {
+	return border.Render("╭─ ") + title + border.Render(" "+strings.Repeat("─", width-2-cells(title)-3)+"╮")
 }
 
 func TestComposerTitleColorsFollowWorkModeAndPause(t *testing.T) {
@@ -354,12 +629,12 @@ func TestComposerTitleColorsFollowWorkModeAndPause(t *testing.T) {
 	} {
 		m := figuresModel(Status{WorkMode: test.workMode, State: test.state})
 		view := m.View().Content
-		for _, want := range []string{composerTop(test.border, test.title, test.label, 120), test.marker.Render("› ")} {
+		for _, want := range []string{composerTop(test.border, test.title, test.label, m.mainWidth()), test.marker.Render("› ")} {
 			if !strings.Contains(view, want) {
 				t.Fatalf("%+v: missing %q in:\n%q", test, want, view)
 			}
 		}
-		assertContains(t, ansi.Strip(view), "Tab Mode · F2 Model")
+		assertContains(t, ansi.Strip(view), "Tab Code/Plan · Shift+Tab Permission")
 	}
 }
 
@@ -398,8 +673,43 @@ func TestWorkingTitleIsPrefixedByWorkModeAndClipped(t *testing.T) {
 				assertOmits(t, top, "Reading", "fake/m")
 			}
 			_, hints, _, _ := m.renderPanel(80, 9)
-			if want := work.role + " · Esc Cancel turn · PgUp/PgDn Scroll · Ctrl+C Quit"; hints != want {
+			if want := work.role + " · Esc Cancel turn · Ctrl+C Quit"; hints != want {
 				t.Fatalf("unframed hints = %q, want %q", hints, want)
+			}
+		}
+	}
+}
+
+func TestComposerTitlePairsWorkAndPermissionModes(t *testing.T) {
+	separator := styleDim.Render(" | ")
+	for _, test := range []struct {
+		workMode, mode, pending, want string
+		styled                        string
+	}{
+		{mode: "ask", want: "Code | ask", styled: styleBrand.Render("Code") + separator + styleMuted.Render("ask")},
+		{mode: "auto", want: "Code | auto", styled: styleBrand.Render("Code") + separator + styleAmberBold.Render("auto")},
+		{workMode: "plan", mode: "yolo", want: "Plan | yolo", styled: styleOrchLabel.Render("Plan") + separator + styleErrorLabel.Render("yolo")},
+		{mode: "ask", pending: "auto", want: "Code | ask → auto", styled: styleBrand.Render("Code") + separator + styleMuted.Render("ask") + styleDim.Render(" → ") + styleAmberBold.Render("auto")},
+	} {
+		m := figuresModel(Status{WorkMode: test.workMode, Mode: test.mode, PendingMode: test.pending})
+		panel, _, _, _ := m.renderPanel(80, 24)
+		if !strings.Contains(panel[0], test.styled) || !strings.HasPrefix(ansi.Strip(panel[0]), "╭─ "+test.want+" ─") {
+			t.Fatalf("%+v: top = %q", test, panel[0])
+		}
+		m.Update(workMsg{Agent: "Orchestrator", Workers: 2, Cancel: func() {}})
+		panel, _, _, _ = m.renderPanel(80, 24)
+		assertContains(t, ansi.Strip(panel[0]), "╭─ "+test.want+" · 2 subagents running ─")
+		for width := 8; width <= 160; width++ {
+			for _, height := range []int{9, 24} {
+				panel, _, cursorX, _ := m.renderPanel(width, height)
+				for _, row := range panel {
+					if lipgloss.Width(row) > width {
+						t.Fatalf("%+v %dx%d: row %q", test, width, height, ansi.Strip(row))
+					}
+				}
+				if cursorX >= width {
+					t.Fatalf("%+v %dx%d: cursor %d", test, width, height, cursorX)
+				}
 			}
 		}
 	}
@@ -409,4 +719,50 @@ func TestLoadingComposerStaysUntitled(t *testing.T) {
 	m := &model{width: 80, height: 24, jobBarRow: -1}
 	m.Update(statusMsg{Loading: "Starting…", WorkMode: "plan"})
 	assertOmits(t, screen(m), "Plan")
+}
+
+func TestSidebarAlignmentWithGrowingComposerQueueAndJobs(t *testing.T) {
+	for _, size := range [][2]int{{80, 24}, {100, 30}, {120, 35}, {160, 45}, {200, 55}} {
+		for _, rows := range []int{1, 4, 8} {
+			t.Run(fmt.Sprintf("%dx%d/%d-lines", size[0], size[1], rows), func(t *testing.T) {
+				m := sidebarModel(size[0], size[1], sidebarStatus())
+				m.questions = nil
+				m.Update(workMsg{Agent: "Orchestrator", Cancel: func() {}})
+				target := "claude/" + strings.Repeat("long-model-", 7)
+				m.Update(jobsMsg{
+					{ID: "job-1", Target: target, State: "running", Access: "read"},
+					{ID: "job-2", Target: target, State: "running", Access: "write"},
+				})
+				for _, queued := range []string{"first queued message", "second queued message"} {
+					m.Update(tea.PasteMsg{Content: queued})
+					press(m, tea.KeyEnter)
+				}
+				m.Update(tea.PasteMsg{Content: strings.Repeat("x", m.editorBodyWidth()*(rows-1)+1)})
+				lines, cursor := assertSidebarFrame(t, m)
+				frame := strings.Join(lines, "\n")
+				assertContains(t, frame, "Queued · first queued message", "Queued · second queued message")
+				if len(m.jobSpans) != 2 || m.jobSpans[0].row != 0 || m.jobSpans[1].row != 1 {
+					t.Fatalf("job chips did not wrap onto two rows: %+v", m.jobSpans)
+				}
+				bottom := size[1] - 2
+				if cursor == nil || cursor.Y != bottom-1 {
+					t.Fatalf("composer cursor = %+v, want row %d", cursor, bottom-1)
+				}
+				for row := bottom - rows; row < bottom; row++ {
+					if !strings.Contains(ansi.Cut(lines[row], 0, m.mainWidth()), "x") {
+						t.Fatalf("wrapped draft missing on row %d: %q", row, lines[row])
+					}
+				}
+				if size[0] >= 120 {
+					press(m, tea.KeyF6)
+					assertSidebarFrame(t, m)
+					press(m, tea.KeyF4)
+					hidden, _ := assertSidebarFrame(t, m)
+					if hidden[bottom] != "╰"+strings.Repeat("─", size[0]-2)+"╯" {
+						t.Fatalf("hidden sidebar did not restore the full composer: %q", hidden[bottom])
+					}
+				}
+			})
+		}
+	}
 }

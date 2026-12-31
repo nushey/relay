@@ -117,3 +117,99 @@ func TestCtrlCNeedsSecondPress(t *testing.T) {
 		t.Fatal("consecutive press must quit")
 	}
 }
+
+func TestSidebarKeyboardFocus(t *testing.T) {
+	status := sidebarStatus()
+	m := sidebarModel(120, 24, status)
+	m.Update(jobsMsg(numberedJobs(1, "running")))
+	m.questions = nil
+	cancelled := false
+	m.Update(workMsg{Cancel: func() { cancelled = true }, CancelFirst: true})
+	press(m, tea.KeyF6)
+	if !m.sidebarFocused() || m.sidebar.selected.kind != sidebarRoutesNode || m.View().Cursor != nil {
+		t.Fatalf("F6 did not focus the routes header: %+v", m.sidebar)
+	}
+	focusedFooter := footerLine(m)
+	assertContains(t, focusedFooter, "F2 Model · F4 Sidebar · Ctrl+C Quit")
+	assertOmits(t, focusedFooter, "Esc Cancel turn", "F3 Jobs", "Tab Code/Plan", "Shift+Tab Permission", "/help")
+	typeText(m, "draft")
+	m.Update(tea.PasteMsg{Content: "paste"})
+	press(m, tea.KeyDown)
+	assertContains(t, sidebarText(m), "claude/sonnet · high")
+	press(m, tea.KeyUp, tea.KeyEnter)
+	if !m.sidebar.routesCollapsed {
+		t.Fatal("Enter did not collapse routes")
+	}
+	status.Routes[0].Active = true
+	m.Update(statusMsg(status))
+	if !m.sidebar.routesCollapsed || !m.sidebarFocused() || len(m.draft.text) != 0 {
+		t.Fatal("status or sidebar input changed the collapse, focus, or draft")
+	}
+	assertOmits(t, sidebarText(m), "● Code review")
+	press(m, tea.KeyEnter)
+	assertContains(t, sidebarText(m), "● Code review")
+	press(m, tea.KeyEscape)
+	if m.sidebarFocused() || cancelled {
+		t.Fatal("Escape did not return focus safely during the turn")
+	}
+	assertContains(t, footerLine(m), "Esc Cancel turn", "F3 Jobs")
+	press(m, tea.KeyF6, tea.KeyF6)
+	if m.sidebarFocused() {
+		t.Fatal("second F6 did not return focus")
+	}
+	press(m, tea.KeyF6, tea.KeyF4, tea.KeyF6)
+	m.View()
+	if !m.sidebarHidden || m.sidebar.focused || m.sidebar.hits.rows != nil {
+		t.Fatal("hidden sidebar retained focus or hit rows")
+	}
+}
+
+func TestSidebarUnfocusesForOverlays(t *testing.T) {
+	for name, open := range map[string]func(*model){
+		"permission": func(m *model) { m.addQuestion(questionMsg{Prompt{Kind: Permission}, make(chan string, 1)}) },
+		"question":   func(m *model) { m.addQuestion(questionMsg{Prompt{Kind: Question}, make(chan string, 1)}) },
+		"select":     func(m *model) { m.addQuestion(questionMsg{Prompt{Kind: Select}, make(chan string, 1)}) },
+		"model":      func(m *model) { m.models = []string{"claude/sonnet"}; press(m, tea.KeyF2) },
+		"default":    (*model).pickDefault,
+		"skill":      (*model).pickSkill,
+		"diff":       func(m *model) { m.Update(openDiffMsg{closed: make(chan struct{})}) },
+		"resize":     func(m *model) { m.Update(tea.WindowSizeMsg{Width: 119, Height: 24}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := sidebarModel(120, 24, sidebarStatus())
+			press(m, tea.KeyF6)
+			open(m)
+			if m.sidebar.focused {
+				t.Fatal("sidebar retained focus")
+			}
+			press(m, tea.KeyF6)
+			if m.sidebar.focused {
+				t.Fatal("F6 took focus from the overlay or hidden sidebar")
+			}
+		})
+	}
+}
+
+func TestSidebarPageKeysFollowFocus(t *testing.T) {
+	status := sidebarStatus()
+	status.Quota[0].Name = "Provider quota"
+	m := sidebarModel(120, 13, status)
+	m.Update(entryMsg{Role: RoleOrchestrator, Text: strings.Repeat("Transcript line\n", 60)})
+	press(m, tea.KeyF6, tea.KeyHome, tea.KeyPgDown)
+	sideScroll := m.sidebar.scroll
+	if sideScroll == 0 || m.scroll != 0 {
+		t.Fatalf("sidebar Page Down moved sidebar to %d and transcript to %d", sideScroll, m.scroll)
+	}
+	press(m, tea.KeyPgUp)
+	if m.sidebar.scroll != 0 || m.scroll != 0 {
+		t.Fatalf("sidebar Page Up moved sidebar to %d and transcript to %d", m.sidebar.scroll, m.scroll)
+	}
+	press(m, tea.KeyPgDown, tea.KeyEscape, tea.KeyPgUp)
+	if m.sidebar.scroll != sideScroll || m.scroll == 0 {
+		t.Fatalf("composer Page Up moved sidebar to %d and transcript to %d", m.sidebar.scroll, m.scroll)
+	}
+	press(m, tea.KeyPgDown)
+	if m.sidebar.scroll != sideScroll || m.scroll != 0 {
+		t.Fatalf("composer Page Down moved sidebar to %d and transcript to %d", m.sidebar.scroll, m.scroll)
+	}
+}

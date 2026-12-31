@@ -24,6 +24,7 @@ func (a *app) routeCommand(args string) error {
 		routes = a.coord.Routes()
 	} else {
 		a.coord.SetRoutes(routes)
+		a.updateStatus()
 	}
 	var role session.RouteRole
 	if len(fields) > 0 {
@@ -116,6 +117,7 @@ func (a *app) saveRoute(role session.RouteRole, route session.Route) error {
 		return err
 	}
 	a.coord.SetRoutes(routes)
+	a.updateStatus()
 	return nil
 }
 

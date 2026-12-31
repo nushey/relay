@@ -119,16 +119,45 @@ func (c *comparison) diff(ctx context.Context, format ...string) (string, error)
 	return gitEnv(ctx, c.root, c.env, append(args, c.tree, "--")...)
 }
 
-func ListChanges(ctx context.Context, base BaseInfo) ([]ChangedFile, error) {
-	c, err := compare(ctx, base)
+func ListWorkingChanges(ctx context.Context) ([]ChangedFile, error) {
+	root, err := Root(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer c.cleanup()
-	raw, err := c.diff(ctx, "--raw", "-M", "-z")
+	head, err := headAt(ctx, root)
 	if err != nil {
 		return nil, err
 	}
+	list, err := ListChanges(ctx, BaseInfo{MergeBase: head, Unborn: head == ""})
+	if err != nil {
+		return nil, err
+	}
+	return addStaged(ctx, root, list)
+}
+
+func addStaged(ctx context.Context, root string, list []ChangedFile) ([]ChangedFile, error) {
+	raw, err := git(ctx, root, "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--raw", "-M", "-z", "--")
+	if err != nil {
+		return nil, err
+	}
+	listed := map[string]bool{}
+	for _, file := range list {
+		listed[file.Path], listed[file.OldPath] = true, true
+	}
+	for name, file := range parseRaw(raw) {
+		if !listed[name] {
+			list = append(list, *file)
+		}
+	}
+	sortByPath(list)
+	return list, nil
+}
+
+func sortByPath(list []ChangedFile) {
+	slices.SortFunc(list, func(a, b ChangedFile) int { return strings.Compare(a.Path, b.Path) })
+}
+
+func parseRaw(raw string) map[string]*ChangedFile {
 	files := map[string]*ChangedFile{}
 	records := splitNUL(raw)
 	for i := 0; i+1 < len(records); i += 2 {
@@ -152,11 +181,30 @@ func ListChanges(ctx context.Context, base BaseInfo) ([]ChangedFile, error) {
 		}
 		files[file.Path] = file
 	}
-	if err := c.countLines(ctx, files); err != nil {
+	return files
+}
+
+func ListChanges(ctx context.Context, base BaseInfo) ([]ChangedFile, error) {
+	c, err := compare(ctx, base)
+	if err != nil {
 		return nil, err
+	}
+	defer c.cleanup()
+	raw, err := c.diff(ctx, "--raw", "-M", "-z")
+	if err != nil {
+		return nil, err
+	}
+	files := parseRaw(raw)
+	if len(files) > 0 {
+		if err := c.countLines(ctx, files); err != nil {
+			return nil, err
+		}
 	}
 	total := 0
 	for _, name := range c.untracked {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		p, ok := previewUntracked(c.root, name, &total)
 		if !ok {
 			continue
@@ -167,7 +215,7 @@ func ListChanges(ctx context.Context, base BaseInfo) ([]ChangedFile, error) {
 	for _, file := range files {
 		list = append(list, *file)
 	}
-	slices.SortFunc(list, func(a, b ChangedFile) int { return strings.Compare(a.Path, b.Path) })
+	sortByPath(list)
 	return list, nil
 }
 

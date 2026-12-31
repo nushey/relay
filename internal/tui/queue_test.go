@@ -275,7 +275,7 @@ func TestQueueLeavesRoomForTheJobBar(t *testing.T) {
 				m.Update(tea.PasteMsg{Content: draft})
 				view := ansi.Strip(m.View().Content)
 				lines := strings.Split(view, "\n")
-				if len(lines) != height || !strings.HasPrefix(lines[height-1], "  ask") {
+				if len(lines) != height || !strings.HasPrefix(lines[height-1], "  ") || !strings.Contains(lines[height-1], " · ") {
 					t.Fatalf("height %d, %d jobs, draft %q: footer missing:\n%s", height, jobs, draft, view)
 				}
 				crowded := height == 10 && draft == "/" && jobs > 0

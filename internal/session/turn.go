@@ -188,6 +188,11 @@ func (c *Coordinator) run(ctx context.Context, start func() (Pause, error), retr
 		if len(ids) == 0 {
 			return answer, err
 		}
+		if retry != nil && c.OnQueued != nil {
+			for _, job := range c.batch(ids) {
+				c.OnQueued(job)
+			}
+		}
 		if err == nil {
 			err = ctx.Err()
 		}

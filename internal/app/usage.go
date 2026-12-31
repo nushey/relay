@@ -37,6 +37,7 @@ type limits struct {
 	warned      map[string]time.Time
 	full        map[string]bool
 	used        map[string]bool
+	expiry      *time.Timer
 }
 
 func (l *limits) start(ctx context.Context) (stop func()) {
@@ -47,10 +48,50 @@ func (l *limits) start(ctx context.Context) (stop func()) {
 	return func() {
 		l.mu.Lock()
 		l.ctx = nil
+		l.stopExpiryLocked()
 		l.mu.Unlock()
 		cancel()
 		l.checks.Wait()
 	}
+}
+
+func (l *limits) stopExpiryLocked() {
+	if l.expiry != nil {
+		l.expiry.Stop()
+		l.expiry = nil
+	}
+}
+
+func (l *limits) onNextReset(provider string, now time.Time, publish func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.stopExpiryLocked()
+	ctx := l.ctx
+	if ctx == nil {
+		return
+	}
+	var next time.Time
+	for _, g := range l.groups[provider] {
+		for _, w := range g.Windows {
+			if w.ResetsAt.After(now) && (next.IsZero() || w.ResetsAt.Before(next)) {
+				next = w.ResetsAt
+			}
+		}
+	}
+	if next.IsZero() {
+		return
+	}
+	l.expiry = time.AfterFunc(next.Sub(now), func() {
+		l.mu.Lock()
+		if l.ctx != ctx {
+			l.mu.Unlock()
+			return
+		}
+		l.checks.Add(1)
+		l.mu.Unlock()
+		defer l.checks.Done()
+		publish()
+	})
 }
 
 func (l *limits) check(provider string, query, refresh func(context.Context), warn func([]string)) {
@@ -193,22 +234,41 @@ func (l *limits) warnLocked(provider string, now time.Time) (warnings []string) 
 	return warnings
 }
 
-func (l *limits) lowest(provider string, now time.Time) map[string]int {
+func (l *limits) quotaGroups(provider string, now time.Time) (groups []tui.QuotaGroup) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.lowestLocked(provider, now)
-}
-
-func (l *limits) lowestLocked(provider string, now time.Time) map[string]int {
-	lowest := map[string]int{}
 	for _, g := range l.groups[provider] {
+		var group tui.QuotaGroup
+		if !generalGroup(provider, g) {
+			group.Name = g.Name
+		}
 		for _, w := range g.Windows {
-			if !expired(w, now) {
-				keepLowest(lowest, w)
+			if expired(w, now) {
+				continue
 			}
+			left := percentLeft(w)
+			window := tui.QuotaWindow{Label: quotaLabel(w.Label), LeftPercent: left, Low: left <= quotaFloor}
+			if !w.ResetsAt.IsZero() {
+				window.Resets = formatReset(w.ResetsAt, now)
+				window.ResetsShort = formatResetShort(w.ResetsAt, now)
+			}
+			group.Windows = append(group.Windows, window)
+		}
+		if len(group.Windows) > 0 {
+			groups = append(groups, group)
 		}
 	}
-	return lowest
+	return groups
+}
+
+func quotaLabel(label string) string {
+	switch label {
+	case "5h":
+		return "5-hour"
+	case "weekly":
+		return "Weekly"
+	}
+	return cmp.Or(label, "Quota")
 }
 
 func keepLowest(lowest map[string]int, w harness.UsageWindow) {
@@ -512,9 +572,17 @@ func formatReset(at, now time.Time) string {
 	return r.Format(layout)
 }
 
+func formatResetShort(at, now time.Time) string {
+	r, n := at.Local(), now.Local()
+	if r.Year() == n.Year() && r.YearDay() == n.YearDay() {
+		return r.Format("15:04")
+	}
+	return r.Format("Jan 2")
+}
+
 func formatUsageWindow(w harness.UsageWindow, now time.Time) string {
 	left := percentLeft(w)
-	s := fmt.Sprintf("%d%% used (%d%% left)", 100-left, left)
+	s := fmt.Sprintf("%d%% left (%d%% used)", left, 100-left)
 	if w.Label != "" {
 		s = w.Label + ": " + s
 	}

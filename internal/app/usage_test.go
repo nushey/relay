@@ -85,9 +85,9 @@ func TestUsageCommand(t *testing.T) {
 		}, now)
 
 		want := strings.Join([]string{
-			"codex (plus)\n  5h: 16% used (84% left) · resets 17:30\n  weekly: 42% used (58% left) · resets Dec 27 09:15",
+			"codex (plus)\n  5h: 84% left (16% used) · resets 17:30\n  weekly: 58% left (42% used) · resets Dec 27 09:15",
 			"claude (pro)\n  rate limits unavailable in this CLI version",
-			"agy\n  Gemini Models\n    5h: 25% used (75% left) · resets 17:30\n  Claude and GPT models\n    5h: 0% used (100% left)",
+			"agy\n  Gemini Models\n    5h: 75% left (25% used) · resets 17:30\n  Claude and GPT models\n    5h: 100% left (0% used)",
 			"broken\n  error: connection timed out",
 		}, "\n\n")
 		if got != want {
@@ -129,7 +129,7 @@ func TestUsageCommand(t *testing.T) {
 		if len(works) != 2 || works[0].Agent != "Usage" || works[0].Cancel == nil || works[1].Agent != "" {
 			t.Fatalf("unexpected work lifecycle: %+v", works)
 		}
-		if !strings.Contains(out.String(), "codex (plus)") || !strings.Contains(out.String(), "5h: 10% used (90% left)") || !strings.Contains(out.String(), "claude\n  error: timeout") {
+		if !strings.Contains(out.String(), "codex (plus)") || !strings.Contains(out.String(), "5h: 90% left (10% used)") || !strings.Contains(out.String(), "claude\n  error: timeout") {
 			t.Fatalf("unexpected output:\n%s", out.String())
 		}
 	})
@@ -247,7 +247,7 @@ func TestContextFigureNeverOutlivesItsThread(t *testing.T) {
 			a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
 				return &harnesstest.Agent{NativeID: "next", ModelName: model}, nil
 			}
-			var shown []string
+			var shown []tui.ContextStatus
 			ui := captureUI(&out)
 			ui.Status = func(s tui.Status) { shown = append(shown, s.Context) }
 			a.setUI(ui)
@@ -255,15 +255,15 @@ func TestContextFigureNeverOutlivesItsThread(t *testing.T) {
 			if err := a.chat(t.Context(), "go"); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Contains(shown, "ctx 50%") {
-				t.Fatalf("figure not shown before %s: %q", command, shown)
+			if !slices.Contains(shown, tui.ContextStatus{Used: 50, Window: 100}) {
+				t.Fatalf("figure not shown before %s: %+v", command, shown)
 			}
 			shown = nil
 			run(t, a, command)
 			out.Reset()
 			run(t, a, "/context")
-			if len(shown) == 0 || shown[len(shown)-1] != "" || !strings.Contains(out.String(), "not reported") {
-				t.Fatalf("after %s: header %q, /context %q", command, shown, out.String())
+			if len(shown) == 0 || shown[len(shown)-1] != (tui.ContextStatus{}) || !strings.Contains(out.String(), "not reported") {
+				t.Fatalf("after %s: header %+v, /context %q", command, shown, out.String())
 			}
 		})
 	}
@@ -420,6 +420,14 @@ func TestQuotaCheckDoesNotBlockAndStopsOnExit(t *testing.T) {
 	}
 }
 
+func firstQuota(status tui.Status) (left int, low bool) {
+	if len(status.Quota) == 0 {
+		return -1, false
+	}
+	w := status.Quota[0].Windows[0]
+	return w.LeftPercent, w.Low
+}
+
 func TestUsageResultsFeedTheHeaderAndCountAsACheck(t *testing.T) {
 	var out strings.Builder
 	a, _ := contextApp(t, tempStore(t, false), &out)
@@ -432,18 +440,18 @@ func TestUsageResultsFeedTheHeaderAndCountAsACheck(t *testing.T) {
 	a.usage = fake.query
 	defer a.limits.start(t.Context())()
 	run(t, a, "/usage")
-	if status.Quota != "5h 60% left" || status.QuotaLow {
+	if left, low := firstQuota(status); left != 60 || low {
 		t.Fatalf("status = %+v", status)
 	}
 	fake.results["fake"] = harness.ProviderUsage{Err: "boom"}
 	run(t, a, "/usage")
-	if status.Quota != "5h 60% left" {
+	if left, _ := firstQuota(status); left != 60 {
 		t.Fatalf("status after a failed query = %+v", status)
 	}
 	fake.results["fake"] = window(95, reset)
 	out.Reset()
 	run(t, a, "/usage")
-	if status.Quota != "5h 5% left" || !status.QuotaLow || strings.Contains(out.String(), "Use /model") {
+	if left, low := firstQuota(status); left != 5 || !low || strings.Contains(out.String(), "Use /model") {
 		t.Fatalf("status = %+v, output %q", status, out.String())
 	}
 	fake.calls = nil
@@ -870,5 +878,25 @@ func TestReopenQuotaErrorRefreshes(t *testing.T) {
 	a.limits.checks.Wait()
 	if !slices.Equal(fake.calls, []string{"fake"}) {
 		t.Fatalf("checks after the reopen quota error = %q", fake.calls)
+	}
+}
+
+func TestQuotaGroupsIncludeCompactReset(t *testing.T) {
+	now := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.Local)
+	var l limits
+	l.record("fake", []harness.UsageGroup{{Windows: []harness.UsageWindow{
+		{Label: "5h", ResetsAt: now.Add(3*time.Hour + 4*time.Minute)},
+		{Label: "7d", ResetsAt: now.Add(27*time.Hour + 4*time.Minute)},
+		{Label: "daily"},
+	}}}, now)
+	windows := l.quotaGroups("fake", now)[0].Windows
+	for i, want := range []struct{ short, full string }{
+		{"15:04", "15:04"},
+		{"Jan 2", "Jan 2 15:04"},
+		{"", ""},
+	} {
+		if got := windows[i]; got.ResetsShort != want.short || got.Resets != want.full {
+			t.Errorf("%s resets = %q / %q, want %q / %q", got.Label, got.ResetsShort, got.Resets, want.short, want.full)
+		}
 	}
 }

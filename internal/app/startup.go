@@ -99,6 +99,7 @@ func (a *app) start(ctx context.Context, args []string) error {
 	}
 	a.repo, a.branch = repoName(ctx), changes.Branch(ctx)
 	a.modes.load()
+	a.refreshChanges(ctx, syncTimeout)
 	a.updateStatus()
 	var requestedTarget string
 	if resuming {
@@ -198,6 +199,7 @@ func (a *app) discover(ctx context.Context) (bool, error) {
 	a.coord.Source = historySource{&a.conversation, a.store}
 	a.coord.SetRoutes(a.loadRoutes())
 	a.coord.Runtime = a.routingState
+	a.coord.OnQueued = a.showQueuedJob
 	restored := a.conversation.snapshot()
 	a.coord.Restore(&restored)
 	a.prepareWorktrees(ctx)

@@ -50,6 +50,8 @@ type model struct {
 	cmdDismissed     bool
 	width            int
 	height           int
+	sidebarHidden    bool
+	sidebar          sidebarState
 	scroll           int
 	markdown         markdownCache
 	quitArmed        bool

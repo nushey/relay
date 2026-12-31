@@ -49,7 +49,7 @@ type agent struct {
 	model       atomic.Value
 	usage       atomic.Value
 	nextID      atomic.Int64
-	models      []string
+	models      []harness.ModelSpec
 	modelConfig string
 	progress    harness.Tracker
 

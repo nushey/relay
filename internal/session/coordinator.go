@@ -27,10 +27,11 @@ type Coordinator struct {
 	Source             HistorySource
 	Runtime            func() RuntimeState
 	NewID              func() string
+	OnQueued           func(Job)
 	cursorKey          []byte
 	WorktreesSupported bool
 	models             map[string][]string
-	efforts            map[string]map[string]EffortSpec
+	modelSpecs         map[string]map[string]ModelSpec
 	routes             map[RouteRole]Route
 	effortNotices      map[string]string
 	mu                 sync.Mutex

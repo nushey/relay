@@ -13,7 +13,7 @@ import (
 
 func TestClaudeModels(t *testing.T) {
 	want := []harness.ModelSpec{
-		{ID: "detected-provider-model", Aliases: []string{"detected-alias", "other-alias"}, Effort: harness.EffortSpec{Levels: []string{"low", "high"}}},
+		{ID: "detected-provider-model", DisplayName: "Detected Model", Aliases: []string{"detected-alias", "other-alias"}, Effort: harness.EffortSpec{Levels: []string{"low", "high"}}},
 		{ID: "unsupported-model"},
 		{ID: "no-levels-model"},
 	}

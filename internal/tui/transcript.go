@@ -53,7 +53,7 @@ func (m *model) updateActivity(id, label string, done bool) {
 }
 
 func (m *model) rows() []string {
-	width := max(1, m.width)
+	width := m.mainWidth()
 	bodyWidth := max(1, width-3)
 	var rows []string
 	hidden := m.pendingPermission()

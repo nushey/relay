@@ -129,7 +129,7 @@ func (a *app) startSession(ctx context.Context, renew bool) error {
 	if openErr != nil {
 		a.fail(openErr.Error() + " · Use /model to start another thread.")
 	}
-	a.refreshBranch(ctx)
+	a.refreshWorkspace(ctx)
 	a.failAll(warnings)
 	if cleaned > 0 && !a.interactive() {
 		a.system(fmt.Sprintf("Removed %d preserved worktree(s).", cleaned))
@@ -228,7 +228,7 @@ func (a *app) switchSession(ctx context.Context, sessions []session.History, id 
 	a.activity.publish()
 	a.openSession(ctx)
 	a.checkActiveQuota()
-	a.refreshBranch(ctx)
+	a.refreshWorkspace(ctx)
 	a.setLoading("")
 	a.publishSkills()
 	a.announcePause()
