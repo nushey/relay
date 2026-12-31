@@ -16,7 +16,7 @@ const (
 	sidebarMinWidth  = 120
 	sidebarMinHeight = 10
 	sidebarGap       = 2
-	sidebarHideLabel = "F4 Hide ›"
+	sidebarHideLabel = "✕"
 )
 
 type sidebarRow struct {
@@ -81,22 +81,18 @@ func (m *model) renderSidebar(width, height int) ([]string, shownWarnings, sideb
 		shown.windows[key] = row >= top && row < end
 	}
 
-	border := styleBorderDim
-	if m.sidebarFocused() {
-		border = styleDiffHunk
-	}
-	edge := strings.Repeat("─", width-2)
+	blank := sidebarSurface.Render(strings.Repeat(" ", width))
 	lines := make([]string, 0, height)
-	lines = append(lines, border.Render("┌"+edge+"┐"))
+	lines = append(lines, blank)
 	hits := sidebarHits{rows: make(map[int]sidebarNode)}
 	for _, row := range rows[top:end] {
 		if row.node.kind != sidebarNoNode {
 			hits.rows[len(lines)] = row.node
 		}
-		lines = append(lines, m.sidebarLine(row, inner, border))
+		lines = append(lines, m.sidebarLine(row, inner))
 	}
 	for len(lines) < height-2 {
-		lines = append(lines, m.sidebarLine(sidebarRow{}, inner, border))
+		lines = append(lines, blank)
 	}
 
 	hint := "F6 Focus"
@@ -118,18 +114,20 @@ func (m *model) renderSidebar(width, height int) ([]string, shownWarnings, sideb
 	} else {
 		hint = muted.Render(ansi.Truncate(hint, inner, "…"))
 	}
-	lines = append(lines, m.sidebarLine(sidebarRow{text: hint}, inner, border), border.Render("└"+edge+"┘"))
+	bottom := lipgloss.NewStyle().Foreground(bgSidebar).Render(strings.Repeat("▀", width))
+	lines = append(lines, m.sidebarLine(sidebarRow{text: hint}, inner), bottom)
 	return lines, shown, hits
 }
 
-func (m *model) sidebarLine(row sidebarRow, width int, border lipgloss.Style) string {
+func (m *model) sidebarLine(row sidebarRow, width int) string {
 	selected := m.sidebarSelected(row.node)
 	pad := sidebarStyle(sidebarSurface, selected)
 	marker := pad.Render(" ")
 	if selected {
 		marker = sidebarStyle(styleDiffHunk, true).Render("▎")
 	}
-	return border.Render("│") + marker + row.text + pad.Render(strings.Repeat(" ", width+1-cells(row.text))) + border.Render("│")
+	margin := sidebarSurface.Render(" ")
+	return margin + marker + row.text + pad.Render(strings.Repeat(" ", width+1-cells(row.text))) + margin
 }
 
 func sidebarSpread(left, right string, width int, selected bool) string {
