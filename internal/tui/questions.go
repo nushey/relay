@@ -25,6 +25,10 @@ func (m *model) question() bool { return m.kind() == Question }
 
 func (m *model) selecting() bool { return m.kind() == Select }
 
+func (m *model) composing() bool {
+	return m.chat() || len(m.questions) == 0 && m.work.Cancel != nil
+}
+
 func (m *model) permission() bool { return m.kind() == Permission }
 
 func (m *model) decide(choice string) {
@@ -63,20 +67,42 @@ func (m *model) collapsePermission(choice string) {
 	m.addEntry(entry)
 }
 
-func (m *model) answer(value string, role Role, label string) {
+func (m *model) answer(value string, role Role, label string) bool {
+	if !m.deliver(value) {
+		return false
+	}
 	m.addEntry(Entry{Role: role, Text: label})
-	m.answerQuiet(value)
+	m.advance()
+	return true
 }
 
 func (m *model) answerQuiet(value string) {
+	if m.deliver(value) {
+		m.advance()
+	}
+}
+
+func (m *model) deliver(value string) bool {
+	select {
+	case m.questions[0].reply <- value:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *model) advance() {
+	if m.chat() && m.questions[0].prompt.Hold && len(m.queue) > 0 {
+		m.restoreQueue()
+	}
 	m.scroll = 0
 	m.consent = ""
 	m.consentScroll = 0
-	m.questions[0].reply <- value
 	m.questions = m.questions[1:]
 	if m.selecting() {
 		m.initSelect()
 	}
+	m.serveQueue()
 }
 
 func (m *model) dropQuestion(reply chan string) {
@@ -95,6 +121,7 @@ func (m *model) dropQuestion(reply chan string) {
 	if m.selecting() {
 		m.initSelect()
 	}
+	m.serveQueue()
 }
 
 func (m *model) addQuestion(msg questionMsg) {
@@ -116,18 +143,23 @@ func (m *model) addQuestion(msg questionMsg) {
 		}
 		msg.prompt.Options = opts
 	}
-	if len(m.questions) == 0 {
+	at := len(m.questions)
+	if msg.prompt.Kind != Chat && at > 0 && m.questions[at-1].prompt.Kind == Chat {
+		at--
+	}
+	if at == 0 {
 		m.consentScroll = 0
 	}
-	m.questions = append(m.questions, msg)
+	m.questions = slices.Insert(m.questions, at, msg)
 	if msg.prompt.Kind != Chat {
 		m.scroll = 0
 		m.clearJobSelection()
 	}
-	if msg.prompt.Kind == Select {
+	if msg.prompt.Kind == Select || msg.prompt.Kind == Question {
 		m.picker = pickerNone
-		if len(m.questions) == 1 {
+		if at == 0 {
 			m.initSelect()
 		}
 	}
+	m.serveQueue()
 }

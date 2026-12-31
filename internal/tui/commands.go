@@ -8,7 +8,7 @@ import (
 )
 
 func (m *model) commandMatches() []CommandHint {
-	if !m.chat() || m.picker != pickerNone || m.cmdDismissed || len(m.config.Commands) == 0 {
+	if !m.composing() || m.picker != pickerNone || m.cmdDismissed || len(m.config.Commands) == 0 {
 		return nil
 	}
 	text := string(m.draft.text)
@@ -30,7 +30,7 @@ func (m *model) commandMatches() []CommandHint {
 
 func (m *model) renderCommandPopup(matches []CommandHint, width, height int) []string {
 	sel := max(0, min(m.cmdSelection, len(matches)-1))
-	limit := min(len(matches), max(1, height-9))
+	limit := min(len(matches), max(1, height-9-min(1, len(m.queue))))
 	start := 0
 	if sel >= limit {
 		start = sel - limit + 1

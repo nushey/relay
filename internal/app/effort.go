@@ -22,31 +22,40 @@ func modelSpecs(discovered map[string][]harness.ModelSpec) map[string][]session.
 	return specs
 }
 
-func (a *app) effortCommand(ctx context.Context, args string) error {
-	if args != "" {
-		return errors.New("/effort takes no arguments; run /effort to choose a level")
+func (a *app) effortRun(_ context.Context, in invocation) (effect, error) {
+	if in.args != "" {
+		return effect{}, errors.New("/effort takes no arguments; run /effort to choose a level")
 	}
 	h := a.conversation.snapshot()
 	spec := a.coord.Efforts(h.Harness, cmp.Or(h.Model, h.Observed))
 	target := a.conversation.target()
 	if len(spec.Levels) == 0 {
 		a.system("Effort · not supported by " + target)
-		return nil
+		return effect{}, nil
 	}
 	if _, agent := a.conversation.active(); agent == nil {
 		a.system("Use /model CLI/model")
-		return nil
+		return effect{}, nil
 	}
 	chosen := a.askEffort(target, spec, a.conversation.effectiveEffort())
 	if chosen == "" {
-		return nil
+		return effect{}, nil
 	}
-	return a.applyEffort(ctx, chosen)
+	return change(scopeTurn, func(ctx context.Context) error { return a.applyEffort(ctx, chosen) }), nil
 }
 
 func (a *app) applyEffort(ctx context.Context, chosen string) error {
 	defer a.modes.hold()()
 	_, agent := a.conversation.active()
+	if agent == nil {
+		a.holdChanged = true
+		a.system("Use /model CLI/model")
+		return nil
+	}
+	h := a.conversation.snapshot()
+	if err := a.coord.ValidateEffort(h.Harness, cmp.Or(h.Model, h.Observed), chosen); err != nil {
+		return err
+	}
 	err := agent.SetEffort(ctx, chosen)
 	switch {
 	case errors.Is(err, harness.ErrLiveEffortUnsupported):

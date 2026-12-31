@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nushey/relay/internal/bridge"
 	"github.com/nushey/relay/internal/changes"
@@ -138,6 +139,7 @@ func (a *app) start(ctx context.Context, args []string) error {
 	a.warmQuota()
 	a.ui.SetCycleMode(func() { a.modes.cycle(ctx) })
 	a.ui.SetToggleWorkMode(a.toggleWorkMode)
+	a.ui.SetCommand(func(text string, replaced func()) func() { return a.acceptCommand(ctx, text, replaced) })
 	return a.converse(ctx)
 }
 
@@ -235,28 +237,38 @@ type historySource struct {
 }
 
 func (a *app) converse(ctx context.Context) error {
-	for ctx.Err() == nil {
-		if a.recoveryPending {
-			a.recoveryPending = false
-			if a.interactive() && a.coord.IsPaused() {
-				if handled, err := a.recoverCommand(ctx); err != nil {
-					if !handled {
-						return err
-					}
-					a.fail(err.Error())
-				}
-				continue
+	text, queued := "", false
+	for ctx.Err() == nil && !a.quitting {
+		a.changes.settle(ctx)
+		if w, ok := a.changes.next(text != ""); ok {
+			if err := a.applyWaiting(ctx, w); err != nil {
+				return err
 			}
-		}
-		text := strings.TrimSpace(a.prompter.ask(tui.Prompt{Kind: tui.Chat, Text: "> "}))
-		if strings.HasPrefix(text+" ", "/exit ") || ctx.Err() != nil {
-			return nil
-		}
-		if text == "" {
 			continue
 		}
-		if strings.HasPrefix(text, "/") {
-			handled, err := a.command(ctx, text)
+		if text == "" {
+			if a.recoveryPending {
+				a.recoveryPending = false
+				if a.interactive() && a.coord.IsPaused() {
+					if handled, err := a.recoverCommand(ctx); err != nil {
+						if !handled {
+							return err
+						}
+						a.fail(err.Error())
+					}
+					continue
+				}
+			}
+			text, queued = a.askChat()
+			if ctx.Err() != nil {
+				return nil
+			}
+			continue
+		}
+		input := text
+		text = ""
+		if !queued && strings.HasPrefix(input, "/") {
+			handled, err := a.command(ctx, input)
 			if err != nil {
 				if !handled {
 					return err
@@ -268,13 +280,55 @@ func (a *app) converse(ctx context.Context) error {
 				continue
 			}
 		}
-		if _, agent := a.conversation.active(); agent == nil && !(strings.HasPrefix(text, "/retry ") && len(a.coord.PausedJobs) > 0) {
-			a.system("Use /model CLI/model")
-			continue
-		}
-		if err := a.chat(ctx, text); err != nil {
+		if err := a.sendMessage(ctx, input); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (a *app) askChat() (text string, queued bool) {
+	hold := a.holdQueue || a.holdChanged || a.coord.IsPaused()
+	prompts, done := a.changes.wakeable()
+	defer done()
+	var fromQueue atomic.Bool
+	text = strings.TrimSpace(a.prompter.ask(tui.Prompt{Kind: tui.Chat, Text: "> ", Hold: hold, Ctx: prompts, Queued: func() { fromQueue.Store(true) }}))
+	if text != "" || prompts.Err() == nil {
+		a.holdQueue, a.holdChanged = false, false
+	}
+	return text, fromQueue.Load()
+}
+
+func (a *app) sendMessage(ctx context.Context, text string) error {
+	name, args := splitCommand(text)
+	if _, agent := a.conversation.active(); agent == nil && !(name == "/retry" && args != "" && len(a.coord.PausedJobs) > 0) {
+		a.system("Use /model CLI/model")
+		return nil
+	}
+	return a.chat(ctx, text)
+}
+
+func (a *app) applyWaiting(ctx context.Context, w waiting) error {
+	if w.effect.scope == scopeTurn && !w.paused && a.coord.IsPaused() {
+		a.system(w.name + " was not applied: Relay is paused on quota.")
+		return nil
+	}
+	chat := a.conversation.Active().Chat
+	handled, err := w.effect.apply(ctx)
+	if w.replaced != nil && !a.conversation.holds(chat) {
+		w.replaced()
+	}
+	if w.effect.scope == scopeConversation {
+		a.holdChanged = true
+	}
+	switch {
+	case err != nil && !handled:
+		return err
+	case err != nil:
+		a.fail(err.Error())
+		a.holdChanged = true
+	case !handled:
+		return a.sendMessage(ctx, w.text)
 	}
 	return nil
 }

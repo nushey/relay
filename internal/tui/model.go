@@ -22,6 +22,7 @@ type model struct {
 	events           <-chan tea.Msg
 	onCycleMode      func()
 	onToggleWorkMode func() (publish func())
+	onCommand        func(text string, mark int) (run func())
 	questions        []questionMsg
 	draft            input
 	reply            input
@@ -55,6 +56,8 @@ type model struct {
 	history          []string
 	recalled         int
 	unsent           input
+	queue            []queuedMessage
+	queued           int
 	diff             *diffView
 }
 

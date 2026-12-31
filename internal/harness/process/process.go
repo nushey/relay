@@ -140,6 +140,8 @@ func (p *Process[Frame]) Cancel() { p.cancel() }
 
 func (p *Process[Frame]) Alive() bool { return p.ctx.Err() == nil }
 
+func (p *Process[Frame]) Done() <-chan struct{} { return p.done }
+
 func (p *Process[Frame]) Close() {
 	p.cancel()
 	<-p.done

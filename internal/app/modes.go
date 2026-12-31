@@ -33,6 +33,8 @@ type modes struct {
 	stopOpens    context.CancelFunc
 }
 
+var errPermissionUsage = errors.New("usage: /permission [ask|auto|yolo]")
+
 type workerSlot struct {
 	label string
 	mode  harness.Mode
@@ -102,9 +104,36 @@ func (m *modes) set(ctx context.Context, mode harness.Mode) error {
 	return m.switchLocked(ctx, mode, current)
 }
 
+func (m *modes) change(ctx context.Context, mode harness.Mode) error {
+	if !mode.Valid() {
+		return errPermissionUsage
+	}
+	defer m.hold()()
+	if m.closing.Err() != nil {
+		return nil
+	}
+	_, _, turn, workers := m.live()
+	m.changeLocked(cmp.Or(turn, ctx), workers, mode)
+	return nil
+}
+
+func (m *modes) live() (current, pending harness.Mode, turn context.Context, workers []*workerSlot) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	return m.current, m.pending, m.turn, slices.Collect(maps.Values(m.workers))
+}
+
+func (m *modes) changeLocked(ctx context.Context, workers []*workerSlot, mode harness.Mode) {
+	if len(workers) == 0 {
+		m.cycleAgentLocked(ctx, mode)
+		return
+	}
+	m.cycleWorkersLocked(ctx, workers, mode)
+}
+
 func (m *modes) switchLocked(ctx context.Context, mode, fallback harness.Mode) error {
 	if !mode.Valid() {
-		return errors.New("usage: /permission [ask|auto|yolo]")
+		return errPermissionUsage
 	}
 	m.setState(mode, "")
 	if m.conversation.stop() {
@@ -215,19 +244,13 @@ func (m *modes) cycle(ctx context.Context) {
 	if m.closing.Err() != nil {
 		return
 	}
-	m.stateMu.Lock()
-	current, pending, turn := m.current, m.pending, m.turn
-	workers := slices.Collect(maps.Values(m.workers))
-	m.stateMu.Unlock()
-	switch {
-	case turn == nil:
-		if err := m.switchLocked(ctx, nextMode(current), current); err != nil {
-			m.fail(err.Error())
-		}
-	case len(workers) == 0:
-		m.cycleAgentLocked(turn, nextMode(cmp.Or(pending, current)))
-	default:
-		m.cycleWorkersLocked(turn, workers, nextMode(cmp.Or(pending, current)))
+	current, pending, turn, workers := m.live()
+	if turn != nil {
+		m.changeLocked(turn, workers, nextMode(cmp.Or(pending, current)))
+		return
+	}
+	if err := m.switchLocked(ctx, nextMode(current), current); err != nil {
+		m.fail(err.Error())
 	}
 }
 
@@ -298,10 +321,14 @@ func (m *modes) cycleWorkersLocked(ctx context.Context, workers []*workerSlot, n
 }
 
 func (m *modes) clearPendingLocked() {
-	current, _ := m.state()
+	current, pending := m.state()
 	m.setState(current, "")
 	m.status()
-	m.system("Permission · " + string(current) + " (pending change cleared)")
+	line := "Permission · " + string(current)
+	if pending != "" {
+		line += " (pending change cleared)"
+	}
+	m.system(line)
 }
 
 func (m *modes) postponeLocked(mode harness.Mode) {

@@ -27,6 +27,8 @@ type jobsMsg []JobView
 
 type clearMsg struct{}
 
+type dropQueuedMsg int
+
 type tickMsg time.Time
 
 type finishedMsg struct{}
@@ -72,6 +74,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.next()
 	case clearMsg:
 		m.clear()
+		return m, m.next()
+	case dropQueuedMsg:
+		m.dropQueued(int(msg))
 		return m, m.next()
 	case modelsMsg:
 		m.setModels(msg)
@@ -126,6 +131,9 @@ func (m *model) setStatus(msg statusMsg) {
 		QuotaLow:      msg.QuotaLow,
 		Effort:        safeText(msg.Effort),
 		WorkMode:      safeText(msg.WorkMode),
+	}
+	if m.picker == pickerDefault {
+		m.selection = max(0, min(m.selection, len(m.defaultMatches())-1))
 	}
 }
 

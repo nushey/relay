@@ -644,3 +644,32 @@ func TestTurnShowsOnlySubagentStatusLines(t *testing.T) {
 		t.Fatalf("/jobs omitted the result:\n%s", r.log())
 	}
 }
+
+func TestEscAsTheTurnEndsReportsAndHoldsAlike(t *testing.T) {
+	h := newHandApp(t)
+	var cancel func()
+	ended := false
+	ui := h.ui
+	work := ui.Work
+	ui.Work = func(w tui.Work) {
+		if w.Cancel != nil {
+			cancel = w.Cancel
+		}
+		work(w)
+	}
+	ui.Skills = func([]tui.Skill) {
+		if ended {
+			cancel()
+		}
+	}
+	h.setUI(ui)
+	h.turns["first"] = func(context.Context) (string, error) {
+		ended = true
+		return "reply", nil
+	}
+	s := script(t, h.app, "first", "/exit")
+	s.converse(h.app)
+	if got := chatHolds(s); h.said(turnCancelled) < 0 || !slices.Equal(got, []bool{false, true}) {
+		t.Fatalf("holds = %v messages = %q", got, h.messages)
+	}
+}

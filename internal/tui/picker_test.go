@@ -451,3 +451,17 @@ func TestPickersKeepLimeToTheSelectedRow(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultPickerKeepsItsSelectionWhenTheDefaultIsCleared(t *testing.T) {
+	var sent []string
+	m := workingModel(&sent)
+	m.Update(statusMsg{DefaultTarget: "claude/a"})
+	typeText(m, "/default")
+	hit(m, tea.KeyEnter)
+	hit(m, tea.KeyEnd)
+	m.Update(statusMsg{})
+	hit(m, tea.KeyEnter)
+	if want := []string{"/default codex/b"}; !slices.Equal(sent, want) {
+		t.Fatalf("sent = %q, want %q", sent, want)
+	}
+}

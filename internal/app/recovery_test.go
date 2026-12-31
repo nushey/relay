@@ -775,3 +775,43 @@ func TestCancellationReportsSaveFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoverAndRetryWhilePausedWithIdleWork(t *testing.T) {
+	for command, choice := range map[string][]string{"/recover": {recoverStay}, "/retry": nil} {
+		t.Run(command, func(t *testing.T) {
+			a, inputs := pausedPrincipal(t, tempStore(t, false))
+			var out strings.Builder
+			a.setUI(interactiveUI(&out))
+			a.usage = func(context.Context, []string) []harness.ProviderUsage {
+				a.liveCommand(t.Context(), command)
+				return nil
+			}
+			answers := append([]string{recoverStay, "/usage"}, choice...)
+			if command == "/retry" {
+				answers = append(answers, recoverStay)
+			}
+			script(t, a, append(answers, "/exit")...).converse(a)
+			if strings.Contains(out.String(), nothingPaused) || !strings.Contains(out.String(), command+" applies when the turn ends.") {
+				t.Fatal(out.String())
+			}
+			if want := map[string]int{"/recover": 1, "/retry": 2}[command]; len(*inputs) != want {
+				t.Fatalf("inputs = %q", *inputs)
+			}
+		})
+	}
+}
+
+func TestRecoverAndRetryWithNothingPausedAndIdleWork(t *testing.T) {
+	a := fakeApp(t, tempStore(t, false), session.History{}, nil, nil)
+	var out strings.Builder
+	a.setUI(captureUI(&out))
+	a.usage = func(context.Context, []string) []harness.ProviderUsage {
+		a.liveCommand(t.Context(), "/recover")
+		a.liveCommand(t.Context(), "/retry")
+		return nil
+	}
+	script(t, a, "/usage", "/exit").converse(a)
+	if strings.Count(out.String(), nothingPaused) != 2 || strings.Contains(out.String(), "applies when") {
+		t.Fatal(out.String())
+	}
+}

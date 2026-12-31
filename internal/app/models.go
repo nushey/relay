@@ -61,24 +61,35 @@ func (a *app) resolveTarget(args string) (name, model string, err error) {
 	return name, model, err
 }
 
-func (a *app) modelCommand(ctx context.Context, args string) (bool, error) {
-	if args == "" {
+func (a *app) modelCommand(ctx context.Context, args string) (handled bool, err error) {
+	e, err := a.modelRun(ctx, invocation{args: args})
+	return e.perform(ctx, err)
+}
+
+func (a *app) modelRun(_ context.Context, in invocation) (effect, error) {
+	if in.args == "" {
 		a.system("Orchestrator · " + a.conversation.target())
-		return true, nil
+		return effect{}, nil
 	}
-	c := a.coord
-	name, model, err := a.resolveTarget(args)
+	name, model, err := a.resolveTarget(in.args)
 	if err != nil {
-		return true, err
+		return effect{}, err
 	}
 	effort, ok := a.chooseEffort(name, model, a.conversation.effectiveEffort())
 	if !ok {
-		return true, nil
+		return effect{}, nil
 	}
+	return effect{scopeTurn, func(ctx context.Context) (bool, error) {
+		return a.switchModel(ctx, name, model, effort)
+	}}, nil
+}
+
+func (a *app) switchModel(ctx context.Context, name, model, effort string) (bool, error) {
+	c := a.coord
 	defer a.modes.hold()()
 	h := c.Current(a.conversation.snapshot())
 	handoff := session.Handoff(&h)
-	if err = a.openOrchestrator(ctx, name, model, "", effort, true); err != nil {
+	if err := a.openOrchestrator(ctx, name, model, "", effort, true); err != nil {
 		return true, err
 	}
 	c.SetHandoff(handoff)

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -121,5 +122,213 @@ func TestCommandPopupFullListAndOverflow(t *testing.T) {
 	endView := ansi.Strip(m.View().Content)
 	if !strings.Contains(endView, "Commands (10/10)") || !strings.Contains(endView, "/skill") {
 		t.Fatalf("expected scrolled overflow counter and last command:\n%s", endView)
+	}
+}
+
+func workingModel(sent *[]string) *model {
+	m := &model{width: 80, height: 24, jobBarRow: -1, config: Config{
+		PickTrigger:    "/model",
+		FormatPick:     func(target string) string { return "/model " + target },
+		DefaultTrigger: "/default",
+		FormatDefault:  func(target string) string { return "/default " + target },
+		SkillTrigger:   "/skill",
+		FormatSkill:    func(name string) string { return "/" + name + " " },
+		Commands:       []CommandHint{{Name: "/default"}, {Name: "/help"}, {Name: "/model"}, {Name: "/skill"}},
+	}}
+	m.onCommand = func(text string, _ int) func() {
+		return func() { *sent = append(*sent, text) }
+	}
+	m.Update(modelsMsg{"claude/a", "codex/b"})
+	m.Update(skillsMsg{{Name: "deploy"}})
+	m.Update(workMsg{Agent: "Orchestrator", Cancel: func() {}})
+	return m
+}
+
+func hit(m *model, code rune) {
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: code}); cmd != nil {
+		cmd()
+	}
+}
+
+func echoed(m *model) (texts []string) {
+	for _, e := range m.entries {
+		if e.Role == RoleUser {
+			texts = append(texts, e.Text)
+		}
+	}
+	return texts
+}
+
+func TestCommandPopupDuringTurn(t *testing.T) {
+	var sent []string
+	cancelled := 0
+	m := workingModel(&sent)
+	m.work.Cancel = func() { cancelled++ }
+
+	typeText(m, "/he")
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Commands") || !strings.Contains(view, "/help") {
+		t.Fatalf("popup missing:\n%s", view)
+	}
+	hit(m, tea.KeyEnter)
+	if string(m.draft.text) != "/help" || len(sent) != 0 {
+		t.Fatalf("draft = %q sent = %q", string(m.draft.text), sent)
+	}
+	hit(m, tea.KeyEnter)
+	want := []string{"/help"}
+	if !slices.Equal(sent, want) || !slices.Equal(echoed(m), want) || !slices.Equal(m.history, want) || len(m.draft.text) != 0 || len(m.queue) != 0 {
+		t.Fatalf("sent = %q echo = %q history = %q draft = %q queue = %q", sent, echoed(m), m.history, string(m.draft.text), queuedTexts(m))
+	}
+
+	typeText(m, "/he")
+	hit(m, tea.KeyEscape)
+	if !m.cmdDismissed || cancelled != 0 {
+		t.Fatalf("Esc: dismissed = %v cancelled = %d", m.cmdDismissed, cancelled)
+	}
+	hit(m, tea.KeyEscape)
+	if cancelled != 1 {
+		t.Fatalf("second Esc cancelled = %d", cancelled)
+	}
+}
+
+func TestPickersDuringTurn(t *testing.T) {
+	for _, test := range []struct {
+		name, typed string
+		picker      pickerMode
+		sent        []string
+		history     []string
+		draft       string
+	}{
+		{"F2", "", pickerModel, []string{"/model claude/a"}, nil, ""},
+		{"/model", "/model", pickerModel, []string{"/model claude/a"}, []string{"/model"}, ""},
+		{"/default", "/default", pickerDefault, []string{"/default claude/a"}, []string{"/default"}, ""},
+		{"/skill", "/skill", pickerSkill, nil, []string{"/skill"}, "/deploy "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var sent []string
+			m := workingModel(&sent)
+			if test.typed == "" {
+				hit(m, tea.KeyF2)
+			} else {
+				typeText(m, test.typed)
+				hit(m, tea.KeyEnter)
+			}
+			if m.picker != test.picker || len(sent) != 0 {
+				t.Fatalf("picker = %v sent = %q", m.picker, sent)
+			}
+			hit(m, tea.KeyEnter)
+			if m.picker != pickerNone || !slices.Equal(sent, test.sent) || !slices.Equal(echoed(m), test.sent) || !slices.Equal(m.history, test.history) || string(m.draft.text) != test.draft {
+				t.Fatalf("picker = %v sent = %q echo = %q history = %q draft = %q", m.picker, sent, echoed(m), m.history, string(m.draft.text))
+			}
+		})
+	}
+}
+
+func TestCommandDuringTurnWithoutACallbackKeepsTheDraft(t *testing.T) {
+	for name, callback := range map[string]func(string, int) func(){"missing": nil, "unbound": func(string, int) func() { return nil }} {
+		t.Run(name, func(t *testing.T) {
+			var sent []string
+			m := workingModel(&sent)
+			m.onCommand = callback
+			typeText(m, "/help")
+			hit(m, tea.KeyEnter)
+			hit(m, tea.KeyF2)
+			hit(m, tea.KeyEnter)
+			if string(m.draft.text) != "/help" || len(m.entries) != 0 || len(m.history) != 0 || len(m.queue) != 0 {
+				t.Fatalf("draft = %q entries = %v history = %q queue = %q", string(m.draft.text), m.entries, m.history, queuedTexts(m))
+			}
+		})
+	}
+}
+
+func TestQueueWaitsWhileAPickerIsOpen(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		var sent []string
+		m := workingModel(&sent)
+		typeText(m, "queued")
+		hit(m, tea.KeyEnter)
+		typeText(m, "/skill")
+		hit(m, tea.KeyEnter)
+		m.Update(workMsg{})
+		chat := make(chan string, 1)
+		m.Update(questionMsg{Prompt{Kind: Chat, Hold: held}, chat})
+		if got, ok := received(chat); ok || !slices.Equal(queuedTexts(m), []string{"queued"}) {
+			t.Fatalf("held %v: answered %q under a picker, queue = %q", held, got, queuedTexts(m))
+		}
+		hit(m, tea.KeyEnter)
+		got, ok := received(chat)
+		if held {
+			if ok || string(m.draft.text) != "queued\n\n/deploy " {
+				t.Fatalf("held: answer = %q draft = %q", got, string(m.draft.text))
+			}
+		} else if !ok || got != "queued" || string(m.draft.text) != "/deploy " {
+			t.Fatalf("sent: answer = %q draft = %q", got, string(m.draft.text))
+		}
+	}
+}
+
+func TestQuestionReplacesAPickerOpenedDuringTurn(t *testing.T) {
+	var sent []string
+	m := workingModel(&sent)
+	hit(m, tea.KeyF2)
+	reply := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Question, Text: "Which?"}, reply})
+	typeText(m, "blue")
+	hit(m, tea.KeyEnter)
+	if got, ok := received(reply); !ok || got != "blue" || len(sent) != 0 {
+		t.Fatalf("answer = %q, %v sent = %q", got, ok, sent)
+	}
+}
+
+func TestPickerChoiceOnAHeldPromptStillReturnsTheQueue(t *testing.T) {
+	var sent []string
+	m := workingModel(&sent)
+	typeText(m, "queued")
+	hit(m, tea.KeyEnter)
+	hit(m, tea.KeyF2)
+	m.Update(workMsg{})
+	chat := make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Chat, Hold: true}, chat})
+	hit(m, tea.KeyEnter)
+	if got, ok := received(chat); !ok || got != "/model claude/a" {
+		t.Fatalf("answer = %q, %v", got, ok)
+	}
+	if len(m.queue) != 0 || string(m.draft.text) != "queued" {
+		t.Fatalf("queue = %q draft = %q", queuedTexts(m), string(m.draft.text))
+	}
+}
+
+func TestAppPickerGoesAheadOfTheChatPrompt(t *testing.T) {
+	var sent []string
+	m := workingModel(&sent)
+	m.Update(workMsg{})
+	chat, picker := make(chan string, 1), make(chan string, 1)
+	m.Update(questionMsg{Prompt{Kind: Chat}, chat})
+	typeText(m, "draft")
+	m.Update(questionMsg{Prompt{Kind: Select, Text: "Route", Options: []SelectOption{{Label: "low", Value: "low"}, {Label: "high", Value: "high", Active: true}}}, picker})
+	hit(m, tea.KeyEnter)
+	if got, ok := received(picker); !ok || got != "high" {
+		t.Fatalf("picker = %q, %v", got, ok)
+	}
+	hit(m, tea.KeyEnter)
+	if got, ok := received(chat); !ok || got != "draft" {
+		t.Fatalf("chat = %q, %v", got, ok)
+	}
+}
+
+func TestCommandPopupAndQueueFitTheTerminal(t *testing.T) {
+	var sent []string
+	for _, height := range []int{8, 12, 24} {
+		m := workingModel(&sent)
+		for range 4 {
+			typeText(m, "queued")
+			hit(m, tea.KeyEnter)
+		}
+		m.Update(tea.WindowSizeMsg{Width: 40, Height: height})
+		typeText(m, "/")
+		view := m.View()
+		lines := strings.Split(ansi.Strip(view.Content), "\n")
+		if len(lines) > height || view.Cursor == nil || !strings.Contains(lines[view.Cursor.Position.Y], "› /") {
+			t.Fatalf("height %d:\n%s", height, strings.Join(lines, "\n"))
+		}
 	}
 }

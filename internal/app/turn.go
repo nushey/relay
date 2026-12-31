@@ -69,14 +69,21 @@ func (a *app) runTurn(ctx context.Context, r turnRequest) error {
 	defer func() { a.activity.setWork(tui.Work{}) }()
 	a.coord.Hooks = batchHooks{a, ctx}
 	run := &turnRun{app: a, ctx: ctx, turnCtx: turnCtx}
-	err := run.dispatch(r)
+	stopped := a.changes.stoppable(cancel)
+	var err error
+	if turnCtx.Err() == nil {
+		err = run.dispatch(r)
+	}
+	stopped()
 	if run.persistErr != nil {
 		return run.persistErr
 	}
 	a.refreshBranch(ctx)
 	a.updateStatus()
 	a.publishSkills()
-	if a.modes.cancelled() && ctx.Err() == nil {
+	cancelled := a.modes.cancelled()
+	a.holdQueue = err != nil || cancelled
+	if cancelled && ctx.Err() == nil {
 		a.systemMessage(turnCancelled)
 	} else if errors.Is(err, session.ErrNoOrchestrator) {
 		if len(a.coord.Snapshot().Principal.Batch) > 0 {
@@ -103,8 +110,7 @@ func (a *app) runTurn(ctx context.Context, r turnRequest) error {
 
 func (a *app) admit(text string) (r turnRequest, ok bool) {
 	c := a.coord
-	cmd, arg, _ := strings.Cut(text, " ")
-	arg = strings.TrimSpace(arg)
+	cmd, arg := splitCommand(text)
 	r = turnRequest{text: text, resume: cmd == "/model" || cmd == "/retry" && arg == "", retry: cmd == "/retry" && arg != "", target: arg, workMode: a.conversation.workMode()}
 	switch {
 	case r.resume && c.Principal == nil:

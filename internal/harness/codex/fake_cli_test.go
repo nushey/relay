@@ -1,10 +1,13 @@
 package codex
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"reflect"
@@ -245,7 +248,8 @@ func TestCodexProcess(t *testing.T) {
 	reply(thread, map[string]any{"thread": map[string]string{"id": "thread-1"}, "model": "requested-model"})
 
 	if strings.HasPrefix(mode, "mcp") {
-		serveMCP(mode, bridge, read, reply, write, notify)
+		resume := func(peeked []byte) { in = json.NewDecoder(io.MultiReader(bytes.NewReader(peeked), os.Stdin)) }
+		serveMCP(mode, bridge, resume, read, reply, write, notify)
 	}
 	if mode == "flood" {
 		for range harnesstest.FloodFrames {
@@ -470,7 +474,7 @@ func serveEffort(mode string, thread rpcMessage, in *json.Decoder, reply func(rp
 	}
 }
 
-func serveMCP(mode, bridge string, read func(string) rpcMessage, reply func(rpcMessage, any), write func(map[string]any), notify func(string, any)) {
+func serveMCP(mode, bridge string, resume func([]byte), read func(string) rpcMessage, reply func(rpcMessage, any), write func(map[string]any), notify func(string, any)) {
 	list := func(params string) rpcMessage {
 		request := read("mcpServerStatus/list")
 		if string(request.Params) != params {
@@ -485,7 +489,89 @@ func serveMCP(mode, bridge string, read func(string) rpcMessage, reply func(rpcM
 		return map[string]any{"data": servers, "nextCursor": cursor}
 	}
 	leaky := harnesstest.MCPLeaks + " bridge-secret"
+	inventory := func() {
+		reply(list(first), page("second-page",
+			map[string]any{"name": "web", "runtimeStatus": "connected", "httpOrigin": "https://example.test", "httpUrl": "https://example.test/mcp?key=private",
+				"tools": map[string]any{"search": map[string]any{}, "fetch": map[string]any{}}, "authStatus": "oAuth"},
+			map[string]any{"name": "broken", "runtimeStatus": "failed", "tools": map[string]any{}, "toolsError": "rejected bridge-secret", "authStatus": "unsupported"},
+		))
+		reply(list(second), page(nil,
+			map[string]any{"name": bridge, "runtimeStatus": "connected", "tools": map[string]any{"delegate": map[string]any{}}},
+			map[string]any{"name": "cached", "runtimeStatus": "starting", "tools": map[string]any{"one": map[string]any{}}, "toolsError": "refresh failed"},
+			map[string]any{"name": "login", "runtimeStatus": nil, "tools": map[string]any{}, "authStatus": "notLoggedIn"},
+			map[string]any{"name": "omitted", "runtimeStatus": "connected"},
+			map[string]any{"name": "idle", "runtimeStatus": nil, "tools": map[string]any{}, "authStatus": "unsupported"},
+		))
+	}
+	command := func(id string) {
+		notify("item/started", map[string]any{"threadId": "thread-1", "turnId": "turn-0", "item": map[string]string{"type": "commandExecution", "id": id, "command": "wait"}})
+	}
+	begin := func() {
+		reply(read("turn/start"), map[string]any{"turn": map[string]string{"id": "turn-0"}})
+	}
+	approve := func() {
+		write(map[string]any{"id": "permission", "method": "item/commandExecution/requestApproval", "params": map[string]string{"command": "wait", "threadId": "thread-1", "turnId": "turn-0"}})
+	}
+	complete := func() {
+		notify("item/completed", map[string]any{"threadId": "thread-1", "turnId": "turn-0", "item": map[string]string{"type": "agentMessage", "text": harnesstest.MCPTurnReply}})
+		notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": "turn-0", "status": "completed"}})
+	}
 	switch mode {
+	case "mcp-blocked-write":
+		begin()
+		command("c1")
+		peeked := make([]byte, 1)
+		for peeked[0] != '{' {
+			if _, err := os.Stdin.Read(peeked); err != nil {
+				os.Exit(2)
+			}
+		}
+		command("c2")
+		gate, err := net.Dial("tcp", os.Getenv("RELAY_TEST_GATE"))
+		if err != nil {
+			os.Exit(2)
+		}
+		_, _ = io.Copy(io.Discard, gate)
+		resume(peeked)
+		read("pad")
+		for _, request := range []rpcMessage{list(first), list(first)} {
+			reply(request, page(nil, map[string]any{"name": "current", "runtimeStatus": "connected"}))
+		}
+		complete()
+	case "mcp-turn-unanswered":
+		begin()
+		command("c1")
+		list(first)
+		complete()
+	case "mcp-turn-exit":
+		begin()
+		command("c1")
+		approve()
+		list(first)
+		os.Exit(0)
+	case "mcp-turn-cancel":
+		begin()
+		command("c1")
+		stale := list(first)
+		command("c2")
+		approve()
+		read("")
+		reply(stale, page(nil))
+		complete()
+	case "mcp-before-turn":
+		list(first)
+		command("c1")
+		begin()
+		complete()
+	case "mcp-turn":
+		begin()
+		command("c1")
+		inventory()
+		approve()
+		if decision := read(""); string(decision.Result) != `{"decision":"accept"}` {
+			os.Exit(2)
+		}
+		complete()
 	case "mcp-fail":
 		write(map[string]any{"id": list(first).ID, "error": map[string]any{"code": -32603, "message": "inventory failed for bridge-secret"}})
 	case "mcp-leaky":
@@ -502,18 +588,7 @@ func serveMCP(mode, bridge string, read func(string) rpcMessage, reply func(rpcM
 		reply(stale, page(nil, map[string]any{"name": "stale"}))
 		reply(current, page(nil, map[string]any{"name": "current", "runtimeStatus": "connected"}))
 	default:
-		reply(list(first), page("second-page",
-			map[string]any{"name": "web", "runtimeStatus": "connected", "httpOrigin": "https://example.test", "httpUrl": "https://example.test/mcp?key=private",
-				"tools": map[string]any{"search": map[string]any{}, "fetch": map[string]any{}}, "authStatus": "oAuth"},
-			map[string]any{"name": "broken", "runtimeStatus": "failed", "tools": map[string]any{}, "toolsError": "rejected bridge-secret", "authStatus": "unsupported"},
-		))
-		reply(list(second), page(nil,
-			map[string]any{"name": bridge, "runtimeStatus": "connected", "tools": map[string]any{"delegate": map[string]any{}}},
-			map[string]any{"name": "cached", "runtimeStatus": "starting", "tools": map[string]any{"one": map[string]any{}}, "toolsError": "refresh failed"},
-			map[string]any{"name": "login", "runtimeStatus": nil, "tools": map[string]any{}, "authStatus": "notLoggedIn"},
-			map[string]any{"name": "omitted", "runtimeStatus": "connected"},
-			map[string]any{"name": "idle", "runtimeStatus": nil, "tools": map[string]any{}, "authStatus": "unsupported"},
-		))
+		inventory()
 	}
 	_, _ = os.Stdin.Read(make([]byte, 1))
 	os.Exit(0)
