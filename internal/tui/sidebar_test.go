@@ -43,15 +43,6 @@ func sidebarText(m *model) string {
 	return strings.Join(side, "\n")
 }
 
-func sidebarEdgeRows(m *model, column int) (rows []int) {
-	for i, line := range strings.Split(screen(m), "\n") {
-		if edge := ansi.Cut(line, column, column+1); edge != "" && strings.Contains("┌│└", edge) {
-			rows = append(rows, i)
-		}
-	}
-	return rows
-}
-
 func TestSidebarLayoutColumnsAndEligibility(t *testing.T) {
 	for _, test := range []struct {
 		width, height, side, main int
@@ -68,29 +59,25 @@ func TestSidebarLayoutColumnsAndEligibility(t *testing.T) {
 		if side, main := m.sidebarWidth(test.width, test.height), m.mainWidth(); side != test.side || main != test.main {
 			t.Fatalf("%dx%d: sidebar %d main %d", test.width, test.height, side, main)
 		}
-		view := screen(m)
-		if test.side == 0 {
-			assertOmits(t, view, "Workspace")
-			continue
+		assertSidebarFrame(t, m)
+		if test.side > 0 {
+			press(m, tea.KeyF6)
+			assertSidebarFrame(t, m)
 		}
-		var body []int
-		for i := 2; i < test.height-1; i++ {
-			body = append(body, i)
-		}
-		if got := sidebarEdgeRows(m, test.main+sidebarGap); fmt.Sprint(got) != fmt.Sprint(body) {
-			t.Fatalf("%dx%d: sidebar edge rows %v:\n%s", test.width, test.height, got, view)
-		}
-		lines := strings.Split(view, "\n")
-		rule := strings.Repeat("─", test.side-2)
-		if got := ansi.Cut(lines[2], test.main, test.width); got != "  ┌"+rule+"┐" {
-			t.Fatalf("%dx%d: sidebar top = %q", test.width, test.height, got)
-		}
-		bottom := lines[test.height-2]
-		if got := ansi.Cut(bottom, test.main-1, test.width); got != "╯  └"+rule+"┘" {
-			t.Fatalf("%dx%d: composer and sidebar bottom = %q", test.width, test.height, got)
-		}
-		assertContains(t, m.View().Content, styleBorderDim.Render("│"))
+	}
+}
 
+func TestSidebarPreservesHeaderDivider(t *testing.T) {
+	m := sidebarModel(160, 24, sidebarStatus())
+	raw := strings.Split(m.View().Content, "\n")
+	assertSidebarBackground(t, raw[0], 0, 0, m.width, "")
+	if raw[1] != styleBorderDim.Render(strings.Repeat("─", m.width)) {
+		t.Fatalf("expected a full-width header divider: %q", raw[1])
+	}
+	press(m, tea.KeyF4)
+	hidden := strings.Split(m.View().Content, "\n")
+	if raw[0] != hidden[0] || raw[1] != hidden[1] {
+		t.Fatal("hiding the sidebar changed the header or divider")
 	}
 }
 
@@ -327,14 +314,14 @@ func compactSidebarText(m *model) string {
 func TestSidebarContent(t *testing.T) {
 	m := sidebarModel(120, 40, sidebarStatus())
 	side := compactSidebarText(m)
-	assertContains(t, side, "Workspace F4 Hide ›\nrelay\n⎇ feat/ux", "Context 42.5k / 200k", "21%", "Quota remaining", "61% 18:04", "87% Jan 2 15:04", "▸ Changes 2 files +42 -18", "▾ Model routes 1\n Code review Sonnet", "F6 Focus")
+	assertContains(t, side, "Workspace ✕\nrelay\n⎇ feat/ux", "Context 42.5k / 200k", "21%", "Quota remaining", "61% 18:04", "87% Jan 2 15:04", "▸ Changes 2 files +42 -18", "▾ Model routes 1\n Code review Sonnet", "F6 Focus")
 	assertOmits(t, side, "internal/tui/view.go", "docs/logo.png", "claude/sonnet", "high")
 	assertOmits(t, m.View().Content, sidebarStyle(styleAmberBold, false).Render("42.5k / 200k"))
 }
 
 func TestSidebarContentOmitsEmptySections(t *testing.T) {
 	m := sidebarModel(120, 24, Status{})
-	assertContains(t, compactSidebarText(m), "Workspace F4 Hide ›", "Context —")
+	assertContains(t, compactSidebarText(m), "Workspace ✕", "Context —")
 	assertOmits(t, sidebarText(m), "⎇", "Quota", "Changes", "Model routes")
 	m = sidebarModel(120, 24, Status{Branch: "dev", Changes: ChangesStatus{Files: 1, Added: 1}})
 	assertContains(t, compactSidebarText(m), "⎇ dev", "Context —", "▸ Changes 1 file +1 -0")
@@ -613,34 +600,33 @@ func assertSidebarFrame(t *testing.T, m *model) ([]string, *tea.Cursor) {
 	if width >= 120 && height >= 10 && !m.sidebarHidden && !m.viewingDiff() {
 		side := min(46, max(38, width*28/100))
 		main = width - side - 2
-		rule := strings.Repeat("─", side-2)
+		const surface = "48;2;22;27;34"
 		for row := 2; row < height-1; row++ {
 			line := lines[row]
 			if cells(line) != width || ansi.Cut(line, main, main+2) != "  " {
 				t.Fatalf("%dx%d row %d: missing two-column gap or full sidebar: %q", width, height, row, line)
 			}
 			card := ansi.Cut(line, main+2, width)
-			switch row {
-			case 2:
-				if card != "┌"+rule+"┐" {
-					t.Fatalf("%dx%d: sidebar top = %q", width, height, card)
+			if row == height-2 {
+				if card != strings.Repeat("▀", side) || ansi.Cut(line, 0, main) != "╰"+strings.Repeat("─", main-2)+"╯" {
+					t.Fatalf("%dx%d: sidebar and input bottom on row %d: %q", width, height, row, line)
 				}
-			case height - 2:
-				if card != "└"+rule+"┘" || ansi.Cut(line, 0, main) != "╰"+strings.Repeat("─", main-2)+"╯" {
-					t.Fatalf("%dx%d: bottom borders on row %d: %q", width, height, row, line)
-				}
-			default:
-				if !strings.HasPrefix(card, "│") || !strings.HasSuffix(card, "│") {
-					t.Fatalf("%dx%d row %d: sidebar sides = %q", width, height, row, card)
-				}
-				bg := "48;2;22;27;34"
-				if strings.HasPrefix(card, "│▎") {
-					bg = "48;2;26;45;56"
-				}
-				assertSidebarBackground(t, raw[row], row, main+3, width-1, bg)
+				assertContains(t, raw[row], "38;2;22;27;34")
+				assertSidebarBackground(t, raw[row], row, main+2, width, "")
+				continue
+			}
+			if !strings.HasPrefix(card, " ") || !strings.HasSuffix(card, " ") || row == 2 && strings.TrimSpace(card) != "" {
+				t.Fatalf("%dx%d row %d: expected a borderless sidebar: %q", width, height, row, card)
+			}
+			if strings.HasPrefix(card, " ▎") {
+				assertSidebarBackground(t, raw[row], row, main+2, main+3, surface)
+				assertSidebarBackground(t, raw[row], row, main+3, width-1, "48;2;26;45;56")
+				assertSidebarBackground(t, raw[row], row, width-1, width, surface)
+			} else {
+				assertSidebarBackground(t, raw[row], row, main+2, width, surface)
 			}
 		}
-		assertOmits(t, lines[0]+"\n"+lines[1]+"\n"+lines[height-1], "Workspace", "│", "┌", "└")
+		assertOmits(t, lines[0]+"\n"+lines[1]+"\n"+lines[height-1], "Workspace", "▀")
 		hint := "F6 Focus"
 		if m.sidebarFocused() {
 			hint = "↑↓ Select  Enter Toggle  Esc Back"
@@ -827,7 +813,7 @@ func TestSidebarMouseFocusAndScroll(t *testing.T) {
 	}
 	click(sidebarHideNode, m.width-3)
 	if !m.sidebarHidden || m.sidebar.focused {
-		t.Fatal("clicking Hide did not hide and unfocus the sidebar")
+		t.Fatal("clicking ✕ did not hide and unfocus the sidebar")
 	}
 }
 
@@ -878,7 +864,7 @@ func TestSidebarLongIdentifiersAndTrueColor(t *testing.T) {
 			}
 			selected := false
 			for _, line := range lines {
-				if strings.HasPrefix(ansi.Cut(line, m.mainWidth()+2, m.width), "│▎● Implementation") {
+				if strings.HasPrefix(ansi.Cut(line, m.mainWidth()+2, m.width), " ▎● Implementation") {
 					selected = true
 				}
 			}
