@@ -10,6 +10,9 @@ var (
 	bgCanvas = color.RGBA{R: 0x12, G: 0x16, B: 0x1A, A: 255}
 	fgCanvas = color.RGBA{R: 0xE6, G: 0xEC, B: 0xF0, A: 255}
 
+	bgSidebar       = lipgloss.Color("#161B22")
+	bgSidebarSelect = lipgloss.Color("#1A2D38")
+
 	colorLime     = lipgloss.Color("#B8FF47")
 	colorIce      = lipgloss.Color("#7DD3FC")
 	colorViolet   = lipgloss.Color("#C4B5FD")
@@ -42,6 +45,8 @@ var (
 		syntaxOperator:    lipgloss.Color("#A5E4F3"),
 		syntaxPunctuation: lipgloss.Color("#B6C2CF"),
 	}
+
+	sidebarSurface = lipgloss.NewStyle().Background(bgSidebar)
 
 	styleBrand        = lipgloss.NewStyle().Foreground(colorLime).Bold(true)
 	styleUserLabel    = lipgloss.NewStyle().Foreground(colorLime).Bold(true)
@@ -89,4 +94,11 @@ func diffGutterStyle(tone diffTone) lipgloss.Style {
 		return stylePrimary
 	}
 	return lipgloss.NewStyle().Foreground(tone.marker).Background(tone.row).Bold(true)
+}
+
+func sidebarStyle(style lipgloss.Style, selected bool) lipgloss.Style {
+	if selected {
+		return style.Background(bgSidebarSelect)
+	}
+	return style.Background(bgSidebar)
 }

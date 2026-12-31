@@ -19,6 +19,7 @@ type app struct {
 	ui            tui.UI
 	repo          string
 	branch        string
+	workTree      tui.ChangesStatus
 	store         *session.Store
 	coord         *session.Coordinator
 	skills        map[string][]harness.Skill

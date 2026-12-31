@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"slices"
 	"time"
 
 	"github.com/nushey/relay/internal/harness"
@@ -39,9 +40,9 @@ func discover(ctx context.Context, command func(context.Context, string, ...stri
 
 func modelSpecs(ctx context.Context, agy *agent) ([]harness.ModelSpec, error) {
 	initial, initialSpec := agy.Model(), agy.effortSpec()
-	items := make([]harness.ModelSpec, len(agy.models))
-	for i, id := range agy.models {
-		items[i].ID = id
+	items := slices.Clone(agy.models)
+	for i := range items {
+		id := items[i].ID
 		switch {
 		case agy.modelConfig == "":
 		case id == initial:

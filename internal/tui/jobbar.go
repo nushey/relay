@@ -24,11 +24,29 @@ func jobStateStyle(state string) lipgloss.Style {
 	}
 }
 
-func chipTarget(j JobView) string {
-	if j.Access == "read" {
-		return j.Target + " (read)"
+func chipAccess(j JobView) string {
+	switch j.Access {
+	case "read", "write":
+		return " (" + j.Access + ")"
 	}
-	return j.Target
+	return ""
+}
+
+func truncateChip(chip string, j JobView, size, idWidth int) string {
+	access := chipAccess(j)
+	head := strings.TrimSuffix(chip, access+" · "+j.State)
+	if access != "" && size <= cells(head+access) && size >= idWidth+cells(access) {
+		return truncateKeepingID(head, size-cells(access), idWidth) + access
+	}
+	return truncateKeepingID(chip, size, idWidth)
+}
+
+func truncateKeepingID(text string, size, idWidth int) string {
+	marker := "…"
+	if size == idWidth {
+		marker = ""
+	}
+	return ansi.Truncate(text, size, marker)
 }
 
 const maxJobBarRows = 3
@@ -40,6 +58,9 @@ func (m *model) jobBarLayout(width, height, panelRows int) (rows []string, spans
 	maxRows := maxJobBarRows
 	if height < 12 {
 		maxRows = 1
+	}
+	if free < 1 {
+		return nil, nil, 0
 	}
 	rows, spans = m.renderJobBar(width, min(maxRows, max(1, free-1)))
 	if len(rows) > 0 && free > len(rows)+1 {
@@ -59,7 +80,7 @@ func (m *model) renderJobBar(width, maxRows int) ([]string, []jobSpan) {
 			continue
 		}
 		id := cmp.Or(j.ID, fmt.Sprintf("job-%d", i+1))
-		chip := fmt.Sprintf("%s · %s · %s", id, chipTarget(j), j.State)
+		chip := fmt.Sprintf("%s · %s%s · %s", id, j.Target, chipAccess(j), j.State)
 		idWidth := cells(id)
 		if i == selected {
 			chip = "▸ " + chip
@@ -135,11 +156,7 @@ func (m *model) renderJobBar(width, maxRows int) ([]string, []jobSpan) {
 		}
 		plain := chips[first+k]
 		if size := sp.end - sp.start; size < sizes[first+k] {
-			marker := "…"
-			if size == idWidths[first+k] {
-				marker = ""
-			}
-			plain = ansi.Truncate(plain, size, marker)
+			plain = truncateChip(plain, j, size, idWidths[first+k])
 		}
 		sp.end = sp.start + cells(plain)
 		sp.id = j.ID

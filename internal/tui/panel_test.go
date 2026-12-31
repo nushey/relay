@@ -93,6 +93,50 @@ func TestUnframedComposerShowsInlineWorkMode(t *testing.T) {
 	}
 }
 
+func TestUnframedComposerPrefixPrioritizesRiskyPermission(t *testing.T) {
+	for _, test := range []struct {
+		mode, pending string
+		width         int
+		want          string
+	}{
+		{mode: "ask", width: 40, want: "Code | ask › "},
+		{mode: "auto", width: 12, want: "Code › "},
+		{mode: "yolo", width: 40, want: "Code | yolo › "},
+		{mode: "yolo", width: 14, want: "yolo › "},
+		{mode: "ask", pending: "yolo", width: 40, want: "Code | ask → yolo › "},
+		{mode: "ask", pending: "yolo", width: 20, want: "Code | ask→yolo › "},
+		{mode: "ask", pending: "yolo", width: 15, want: "ask → yolo › "},
+		{mode: "ask", pending: "yolo", width: 12, want: "ask→yolo› "},
+		{mode: "ask", pending: "yolo", width: 11, want: "Code › "},
+	} {
+		m := figuresModel(Status{Mode: test.mode, PendingMode: test.pending})
+		m.width, m.height = test.width, 9
+		if got := m.promptPrefix(test.width, false); got != test.want {
+			t.Fatalf("%+v: prefix = %q", test, got)
+		}
+		typeText(m, "x")
+		panel, _, cursorX, _ := m.renderPanel(test.width, 9)
+		if got := ansi.Strip(panel[0]); got != test.want+"x" || cursorX != min(test.width-1, cells(test.want)+1) {
+			t.Fatalf("%+v: row = %q, cursor = %d", test, got, cursorX)
+		}
+	}
+	m := figuresModel(Status{Mode: "yolo"})
+	panel, _, _, _ := m.renderPanel(40, 9)
+	assertContains(t, panel[0], styleErrorLabel.Render("yolo"))
+}
+
+func TestUnframedComposerKeepsWideRunesVisible(t *testing.T) {
+	m := figuresModel(Status{Mode: "yolo"})
+	m.width, m.height = 15, 9
+	typeText(m, "中")
+	panel, _, cursorX, _ := m.renderPanel(15, 9)
+	assertContains(t, ansi.Strip(panel[0]), "中")
+	assertContains(t, screen(m), "中", "yolo")
+	if cursorX >= 15 {
+		t.Fatalf("cursor column = %d", cursorX)
+	}
+}
+
 func TestScrolledUnframedComposerKeepsWorkMode(t *testing.T) {
 	m := figuresModel(Status{WorkMode: "plan"})
 	m.width, m.height = 20, 9
@@ -143,7 +187,9 @@ func TestComposerWorkModeFitsEveryWidth(t *testing.T) {
 			want := "› "
 			if width >= 16 && height >= 10 {
 				want = "╭─ Plan "
-			} else if width >= 8 {
+			} else if width == 8 {
+				want = "Plan› "
+			} else if width > 8 {
 				want = "Plan › "
 			}
 			assertContains(t, ansi.Strip(strings.Join(panel, "\n")), want)

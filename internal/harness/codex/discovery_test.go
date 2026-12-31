@@ -11,7 +11,7 @@ import (
 
 func TestCodexDiscovery(t *testing.T) {
 	wantModels := []harness.ModelSpec{
-		{ID: "model-one", Effort: harness.EffortSpec{Levels: []string{"low", "medium", "ultra", "persistent"}, Default: "medium"}},
+		{ID: "model-one", DisplayName: "Model One", Effort: harness.EffortSpec{Levels: []string{"low", "medium", "ultra", "persistent"}, Default: "medium"}},
 		{ID: "model-two"},
 	}
 	t.Run("discovers visible text models without opening a thread", func(t *testing.T) {

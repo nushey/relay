@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -48,11 +49,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		if m.sidebarWidth(m.width, m.height) == 0 {
+			m.unfocusSidebar()
+		} else {
+			m.clampSidebarScroll()
+		}
 		m.clampScroll()
 		if m.diff != nil {
 			m.clampDiff()
 		}
 	case openDiffMsg:
+		m.unfocusSidebar()
 		m.diff = newDiffView(msg)
 		return m, m.next()
 	case closeDiffMsg:
@@ -115,26 +122,61 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) setStatus(msg statusMsg) {
+	previousRoutes := m.status.Routes
 	m.status = Status{
-		Target:        safeText(msg.Target),
-		DefaultTarget: safeText(msg.DefaultTarget),
-		Repo:          safeText(msg.Repo),
-		Branch:        safeText(msg.Branch),
-		State:         safeText(msg.State),
-		Loading:       safeText(msg.Loading),
-		Mode:          safeText(msg.Mode),
-		PendingMode:   safeText(msg.PendingMode),
-		Context:       safeText(msg.Context),
-		ContextHigh:   msg.ContextHigh,
-		Quota:         safeText(msg.Quota),
-		QuotaShort:    safeText(msg.QuotaShort),
-		QuotaLow:      msg.QuotaLow,
-		Effort:        safeText(msg.Effort),
-		WorkMode:      safeText(msg.WorkMode),
+		Target:        singleLine(msg.Target),
+		DefaultTarget: singleLine(msg.DefaultTarget),
+		Repo:          singleLine(msg.Repo),
+		Branch:        singleLine(msg.Branch),
+		State:         singleLine(msg.State),
+		Loading:       singleLine(msg.Loading),
+		Mode:          singleLine(msg.Mode),
+		PendingMode:   singleLine(msg.PendingMode),
+		Context:       msg.Context,
+		Quota:         safeQuota(msg.Quota),
+		Changes:       safeChanges(msg.Changes),
+		Routes:        safeRoutes(msg.Routes),
+		Effort:        singleLine(msg.Effort),
+		WorkMode:      singleLine(msg.WorkMode),
 	}
+	m.refreshSidebar(previousRoutes)
 	if m.picker == pickerDefault {
 		m.selection = max(0, min(m.selection, len(m.defaultMatches())-1))
 	}
+}
+
+func safeQuota(groups []QuotaGroup) []QuotaGroup {
+	clean := slices.Clone(groups)
+	for i, group := range clean {
+		windows := slices.Clone(group.Windows)
+		for j, window := range windows {
+			windows[j].Label, windows[j].Resets = singleLine(window.Label), singleLine(window.Resets)
+			windows[j].ResetsShort = singleLine(window.ResetsShort)
+		}
+		clean[i] = QuotaGroup{Name: singleLine(group.Name), Windows: windows}
+	}
+	return clean
+}
+
+func safeChanges(changes ChangesStatus) ChangesStatus {
+	changes.Entries = slices.Clone(changes.Entries)
+	for i, entry := range changes.Entries {
+		changes.Entries[i].Path, changes.Entries[i].Status = singleLine(entry.Path), singleLine(entry.Status)
+	}
+	return changes
+}
+
+func safeRoutes(routes []RouteStatus) []RouteStatus {
+	clean := slices.Clone(routes)
+	for i, route := range clean {
+		clean[i] = RouteStatus{Role: singleLine(route.Role), Target: singleLine(route.Target), Effort: singleLine(route.Effort), DisplayName: singleLine(route.DisplayName), Active: route.Active}
+	}
+	return clean
+}
+
+func singleLine(text string) string {
+	lines := strings.FieldsFunc(text, func(r rune) bool { return r == '\r' || r == '\n' })
+	return safeText(strings.Join(lines, " "))
 }
 
 func (m *model) setModels(msg modelsMsg) {
@@ -199,6 +241,10 @@ func (m *model) onTick(msg tickMsg) tea.Cmd {
 }
 
 func (m *model) wheel(msg tea.MouseWheelMsg) {
+	if m.sidebarColumn(msg.X) {
+		m.sidebarWheel(msg.Button)
+		return
+	}
 	switch msg.Button {
 	case tea.MouseWheelUp:
 		m.scrollBy(3)
@@ -208,7 +254,7 @@ func (m *model) wheel(msg tea.MouseWheelMsg) {
 }
 
 func (m *model) paste(content string) {
-	if m.viewingDiff() {
+	if m.viewingDiff() || m.sidebarFocused() {
 		return
 	}
 	if m.picker != pickerNone || m.selecting() {

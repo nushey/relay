@@ -11,7 +11,14 @@ import (
 const contextSeparator = "\n\nContext:\n"
 
 func (c *Coordinator) Delegate(r Request) (Job, error) {
-	quota := c.runtimeState().Quota
+	job, err := c.enqueue(r, c.runtimeState().Quota)
+	if err == nil && c.OnQueued != nil {
+		c.OnQueued(job)
+	}
+	return job, err
+}
+
+func (c *Coordinator) enqueue(r Request, quota map[string]Quota) (Job, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.accepting {
@@ -57,6 +64,9 @@ func (c *Coordinator) Delegate(r Request) (Job, error) {
 		id = c.nextJobID()
 	}
 	job := Job{ID: id, Harness: name, Model: model, Effort: effort, State: StateQueued, Task: task, TaskLength: len(r.Task), Access: r.Access}
+	if r.Harness == "" && r.Model == "" && r.Role != "" {
+		job.Role = r.Role
+	}
 	c.jobs[job.ID] = job
 	if len(c.queue) == 0 {
 		c.Batch, c.warnings, c.blocked = nil, nil, false

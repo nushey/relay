@@ -18,6 +18,26 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 	m.quitArmed = false
 	switch key.String() {
+	case "f4":
+		m.toggleSidebar()
+		return nil
+	case "f6":
+		if m.sidebarFocused() {
+			m.unfocusSidebar()
+		} else if m.focusSidebar() {
+			m.revealSidebarSelection()
+		}
+		return nil
+	}
+	if m.sidebarFocused() {
+		if key.String() == "f2" {
+			m.openModels()
+		} else {
+			m.sidebarKey(key.String())
+		}
+		return nil
+	}
+	switch key.String() {
 	case "pgup":
 		m.scrollBy(max(1, m.pageStep()))
 		return nil
@@ -70,7 +90,7 @@ func (m *model) consentKey(key tea.KeyPressMsg) {
 
 func (m *model) scrollConsent(delta int) {
 	m.consentScroll += delta
-	m.renderPanel(max(1, m.width), max(1, m.height))
+	m.renderPanel(m.mainWidth(), max(1, m.height))
 }
 
 func (m *model) interrupt() tea.Cmd {

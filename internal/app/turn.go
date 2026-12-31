@@ -78,7 +78,7 @@ func (a *app) runTurn(ctx context.Context, r turnRequest) error {
 	if run.persistErr != nil {
 		return run.persistErr
 	}
-	a.refreshBranch(ctx)
+	a.refreshWorkspace(ctx)
 	a.updateStatus()
 	a.publishSkills()
 	cancelled := a.modes.cancelled()
@@ -216,6 +216,13 @@ func (t *turnRun) quotaPause(err error, actions []session.Activity) error {
 	return &session.AttemptError{Attempt: t.conversation.attempt(actions), Err: fmt.Errorf("%w: %w", session.ErrPrincipal, err)}
 }
 
+func (a *app) showQueuedJob(job session.Job) {
+	if job.Role != "" {
+		a.conversation.refresh(a.coord, job.ID)
+		a.updateStatus()
+	}
+}
+
 func (t *turnRun) show(j session.Job) {
 	if t.ctx.Err() != nil {
 		return
@@ -239,6 +246,7 @@ func (t *turnRun) show(j session.Job) {
 	t.conversation.record(j)
 	t.refreshHandoff()
 	t.activity.publish()
+	t.updateStatus()
 	if j.State != session.StateRunning {
 		if err := t.save(); err != nil {
 			t.persistErr = err

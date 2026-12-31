@@ -70,29 +70,34 @@ type EffortSpec struct {
 }
 
 type ModelSpec struct {
-	ID      string
-	Aliases []string
-	Effort  EffortSpec
+	ID          string
+	DisplayName string
+	Aliases     []string
+	Effort      EffortSpec
 }
 
 func (c *Coordinator) SetModelSpecs(specs map[string][]ModelSpec) {
-	c.efforts = make(map[string]map[string]EffortSpec, len(specs))
+	c.modelSpecs = make(map[string]map[string]ModelSpec, len(specs))
 	for name, models := range specs {
-		index := make(map[string]EffortSpec)
+		index := make(map[string]ModelSpec)
 		for _, model := range models {
 			for _, alias := range model.Aliases {
-				index[alias] = model.Effort
+				index[alias] = model
 			}
 		}
 		for _, model := range models {
-			index[model.ID] = model.Effort
+			index[model.ID] = model
 		}
-		c.efforts[name] = index
+		c.modelSpecs[name] = index
 	}
 }
 
+func (c *Coordinator) DisplayName(name, model string) string {
+	return c.modelSpecs[name][model].DisplayName
+}
+
 func (c *Coordinator) Efforts(name, model string) EffortSpec {
-	spec := c.efforts[name][model]
+	spec := c.modelSpecs[name][model].Effort
 	spec.Levels = slices.Clone(spec.Levels)
 	return spec
 }

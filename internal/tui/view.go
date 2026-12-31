@@ -1,6 +1,9 @@
 package tui
 
 import (
+	"cmp"
+	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,13 +15,17 @@ func (m *model) View() tea.View {
 	width := max(1, m.width)
 	height := max(1, m.height)
 	if m.viewingDiff() {
+		m.sidebar.hits = sidebarHits{}
 		m.jobBarRow, m.jobSpans = -1, nil
 		return fullScreen(m.diffScreen(width, height), height)
 	}
 
-	panel, hints, cursorX, cursorRow := m.renderPanel(width, height)
+	main := m.mainWidth()
+	panel, hints, cursorX, cursorRow := m.renderPanel(main, height)
 	jobIdx := m.selectedJobIdx()
-	if jobIdx >= 0 {
+	if m.sidebarFocused() {
+		hints = "F2 Model · F4 Sidebar · Ctrl+C Quit"
+	} else if jobIdx >= 0 {
 		hints = "Esc Back to chat · F3 Next job · " + hints
 		if m.jobScroll > 0 {
 			hints = "↑ Scrolled · " + hints
@@ -33,23 +40,24 @@ func (m *model) View() tea.View {
 	}
 
 	if m.quitArmed {
-		hints = "Press Ctrl+C again to quit"
+		hints = quitHint
 	}
 
 	screen := []string{m.renderHeader(width)}
 	if height >= 6 {
 		screen = append(screen, styleBorderDim.Render(strings.Repeat("─", width)))
 	}
+	bodyTop := len(screen)
 
-	jobBar, jobSpans, jobGap := m.jobBarLayout(width, height, len(panel))
+	jobBar, jobSpans, jobGap := m.jobBarLayout(main, height, len(panel))
 	space := max(0, height-len(screen)-jobGap-len(jobBar)-len(panel)-1)
 	if jobIdx >= 0 {
-		rows := m.renderJobDetail(m.jobs[jobIdx], width)
+		rows := m.renderJobDetail(m.jobs[jobIdx], main)
 		top := max(0, min(m.jobScroll, max(0, len(rows)-space)))
 		bottom := min(len(rows), top+space)
 		screen = appendPadded(screen, rows[top:bottom], space)
 	} else if len(m.entries) == 0 && space >= 3 {
-		screen = append(screen, renderEmpty(width, space, m.status.Loading)...)
+		screen = append(screen, renderEmpty(main, space, m.status.Loading)...)
 	} else {
 		rows := m.rows()
 		bottom := max(0, len(rows)-m.scroll)
@@ -65,11 +73,32 @@ func (m *model) View() tea.View {
 	}
 
 	panelTop := len(screen)
+	bodyEnd := max(0, height-1)
+	if clipped := len(screen) + len(panel) - bodyEnd; clipped > 0 {
+		clipped = min(clipped, len(panel))
+		panel = panel[clipped:]
+		cursorRow -= clipped
+	}
 	screen = append(screen, panel...)
-	screen = append(screen, m.renderStatus(width, hints))
+	screen = screen[:min(len(screen), bodyEnd)]
+	var shown shownWarnings
+	if side := m.sidebarWidth(width, height); side > 0 {
+		lines, visible, hits := m.renderSidebar(side, len(screen)-bodyTop)
+		shown = visible
+		hits.top = bodyTop
+		m.sidebar.hits = hits
+		for i, sideLine := range lines {
+			row := bodyTop + i
+			left := ansi.Truncate(screen[row], main, "")
+			screen[row] = left + strings.Repeat(" ", main-cells(left)+sidebarGap) + sideLine
+		}
+	} else {
+		m.sidebar.hits = sidebarHits{}
+	}
+	screen = append(screen, m.renderFooter(width, hints, shown))
 
 	view := fullScreen(screen, height)
-	if cursorRow >= 0 && panelTop+cursorRow < height {
+	if cursorRow >= 0 && panelTop+cursorRow < height && !m.sidebarFocused() {
 		view.Cursor = tea.NewCursor(cursorX, panelTop+cursorRow)
 	}
 	return view
@@ -93,15 +122,17 @@ func fullScreen(screen []string, height int) tea.View {
 }
 
 func (m *model) renderHeader(width int) string {
+	badgeText, badgeStyled := m.statusBadge()
 	mark := "⇄ Relay"
-	if width < 56 {
+	leftWidth := 2 + cells(mark)
+	spare := width - leftWidth - 1 - cells(badgeText)
+	targetRoom := spare + 1 - min(2, spare) - 4
+	if spare < 0 || m.status.Target != "" && targetRoom < min(12, cells(m.status.Target)) {
 		mark = "⇄ R"
+		leftWidth = 2 + cells(mark)
+		spare = width - leftWidth - 1 - cells(badgeText)
 	}
 	left := "  " + styleBrand.Render(mark)
-	leftWidth := 2 + cells(mark)
-
-	badgeText, badgeStyled := m.statusBadge()
-	spare := width - leftWidth - 1 - cells(badgeText)
 	if spare < 0 {
 		margin := max(0, min(2, width-cells(badgeText)))
 		if cells(badgeText) > width-margin {
@@ -134,96 +165,109 @@ const hintSeparator = " · "
 
 const jobsHint = "F3 Jobs"
 
-func (m *model) renderStatus(width int, hints string) string {
+const quitHint = "Press Ctrl+C again to quit"
+
+func (m *model) renderFooter(width int, hints string, visible shownWarnings) string {
 	var notices, regular []string
-	jobs := false
+	jobs, quit := false, false
 	for hint := range strings.SplitSeq(hints, hintSeparator) {
 		switch hint {
 		case "":
 		case jobsHint:
 			jobs = true
-		case "Press Ctrl+C again to quit", "↑ Scrolled", "Esc Cancel turn":
+		case quitHint:
+			quit = true
+		case "↑ Scrolled", "Esc Cancel turn":
 			notices = append(notices, hint)
 		default:
 			regular = append(regular, hint)
 		}
 	}
+	if jobs {
+		notices = append(notices, jobsHint)
+	}
+	if quit {
+		notices, regular = []string{quitHint}, nil
+	}
 
-	mode, modeStyled := m.modeLabel(width)
+	mode, modeStyled := m.footerMode(width, max(1, m.height))
 	margin := max(0, min(2, width-cells(mode)))
 	left := strings.Repeat(" ", margin) + modeStyled
 	leftWidth := margin + cells(mode)
-
-	if jobs && len(notices) == 0 && leftWidth+2+cells(jobsHint) <= width {
-		notices, jobs = []string{jobsHint}, false
-	}
-
-	notice := strings.Join(notices, hintSeparator)
-	reserved := 0
-	if notice != "" {
-		notice = clip(notice, max(0, width-leftWidth-2))
-		if notice != "" {
-			reserved = 2 + cells(notice)
+	occupied := mode != ""
+	room := func() int {
+		if occupied {
+			return width - leftWidth - 2
 		}
+		return width - leftWidth
 	}
 
-	add := func(plain, styled string) {
-		if mode != "" || leftWidth > margin {
-			left += styleDim.Render(hintSeparator)
-			leftWidth += cells(hintSeparator)
-		}
-		left += styled
-		leftWidth += cells(plain)
-	}
-
-	figures, figuresWidth := m.figures(width - leftWidth - reserved)
-	wanted := 0
-	for _, text := range []string{m.status.Context, m.status.Quota} {
-		if text != "" {
-			wanted++
-		}
-	}
-	complete := strings.Count(ansi.Strip(figures), hintSeparator) == wanted
-	unclipped := notice == strings.Join(notices, hintSeparator)
-	if next := notice + hintSeparator + jobsHint; jobs && unclipped && notice != "" && leftWidth+figuresWidth+2+cells(next) <= width {
-		notices, notice, reserved = append(notices, jobsHint), next, 2+cells(next)
-	}
-
-	full := m.status.Repo
-	if full != "" && m.status.Branch != "" {
-		full += " (" + m.status.Branch + ")"
-	} else if m.status.Branch != "" {
-		full = m.status.Branch
-	}
-	if complete && full != "" {
-		room := width - leftWidth - reserved - figuresWidth - cells(hintSeparator)
-		switch {
-		case cells(full) <= room:
-			add(full, styleDim.Render(full))
-		case m.status.Repo != "" && cells(m.status.Repo) <= room:
-			add(m.status.Repo, styleDim.Render(m.status.Repo))
-			complete = false
-		default:
-			complete = false
-		}
-	}
-	if figures != "" {
-		if leftWidth == margin {
-			figures = strings.TrimPrefix(figures, styleDim.Render(hintSeparator))
-			figuresWidth -= cells(hintSeparator)
-		}
-		left += figures
-		leftWidth += figuresWidth
-	}
-
-	right := notice
-	if complete && unclipped {
-		for _, hint := range regular {
-			next := hint
-			if right != "" {
-				next = right + hintSeparator + hint
+	right, complete := "", true
+	for _, notice := range notices {
+		next := joinHint(right, notice)
+		if cells(next) > room() {
+			if right == "" {
+				right = clip(notice, max(0, room()))
 			}
-			if leftWidth+cells(next)+4 > width {
+			complete = false
+			break
+		}
+		right = next
+	}
+
+	if !quit {
+		reserved := 0
+		if right != "" {
+			reserved = 2 + cells(right)
+		}
+		shown := 0
+		for _, warning := range m.limitWarnings(visible) {
+			separator := ""
+			if occupied {
+				separator = hintSeparator
+			}
+			text := warning.full
+			compact := leftWidth+cells(separator+text)+reserved > width
+			if compact {
+				text = warning.compact
+				if shown == 0 && occupied && leftWidth+cells(separator+text) > width {
+					if avail := width - cells(" "+text); avail > 0 {
+						if short, shortStyled := m.modeLabel(avail); short != "" && strings.Contains(short, m.targetMode()) && cells(short+" "+text) <= width {
+							pad := min(2, width-cells(short+" "+text))
+							left, leftWidth, separator = strings.Repeat(" ", pad)+shortStyled, pad+cells(short), " "
+						}
+					}
+				}
+			}
+			if leftWidth+cells(separator+text)+reserved > width {
+				if shown > 0 || leftWidth+cells(separator+text) > width {
+					complete = false
+					break
+				}
+				right, reserved, complete = "", 0, false
+			}
+			left += styleDim.Render(separator) + styleAmberBold.Render(text)
+			leftWidth += cells(separator + text)
+			occupied = true
+			shown++
+		}
+		if complete {
+			if label := m.footerWorkspace(width-leftWidth-reserved, occupied); label != "" {
+				separator := ""
+				if occupied {
+					separator = hintSeparator
+				}
+				left += styleDim.Render(separator + label)
+				leftWidth += cells(separator + label)
+				occupied = true
+			}
+		}
+	}
+
+	if complete {
+		for _, hint := range regular {
+			next := joinHint(right, hint)
+			if cells(next) > room()-2 {
 				break
 			}
 			right = next
@@ -232,9 +276,88 @@ func (m *model) renderStatus(width int, hints string) string {
 	if right == "" {
 		return left
 	}
-	pad := max(0, min(2, width-leftWidth-2-cells(right)))
+	pad := max(0, min(2, room()-cells(right)))
 	gap := width - leftWidth - cells(right) - pad
 	return left + strings.Repeat(" ", gap) + styleDim.Render(right) + strings.Repeat(" ", pad)
+}
+
+func joinHint(hints, hint string) string {
+	if hints == "" {
+		return hint
+	}
+	return hints + hintSeparator + hint
+}
+
+func (m *model) footerWorkspace(avail int, occupied bool) string {
+	if occupied {
+		avail -= cells(hintSeparator)
+	}
+	full := m.status.Repo
+	if full != "" && m.status.Branch != "" {
+		full += " (" + m.status.Branch + ")"
+	} else if m.status.Branch != "" {
+		full = m.status.Branch
+	}
+	switch {
+	case full != "" && cells(full) <= avail:
+		return full
+	case m.status.Repo != "" && cells(m.status.Repo) <= avail:
+		return m.status.Repo
+	}
+	return ""
+}
+
+func (m *model) footerMode(width, height int) (plain, styled string) {
+	if !m.riskyMode() {
+		return "", ""
+	}
+	if m.picker == pickerNone && m.composing() {
+		_, framed := panelFrame(width, height)
+		label, _ := m.promptLabel(width, framed)
+		if framed || strings.Contains(label, m.targetMode()) {
+			return "", ""
+		}
+	}
+	return m.modeLabel(width)
+}
+
+type limitWarning struct {
+	full, compact string
+}
+
+type windowKey struct {
+	group, window int
+}
+
+type shownWarnings struct {
+	context bool
+	windows map[windowKey]bool
+}
+
+func (m *model) limitWarnings(shown shownWarnings) []limitWarning {
+	var warnings []limitWarning
+	if m.status.Context.High && !shown.context {
+		used := tokens(m.status.Context.Used)
+		warnings = append(warnings, limitWarning{"Context " + used, used})
+	}
+	type lowWindow struct {
+		name string
+		QuotaWindow
+	}
+	var low []lowWindow
+	for g, group := range m.status.Quota {
+		for w, window := range group.Windows {
+			if window.Low && !shown.windows[windowKey{g, w}] {
+				low = append(low, lowWindow{group.Name, window})
+			}
+		}
+	}
+	slices.SortStableFunc(low, func(a, b lowWindow) int { return cmp.Compare(a.LeftPercent, b.LeftPercent) })
+	for _, window := range low {
+		full := fmt.Sprintf("%s %s %d%% left", window.name, window.Label, window.LeftPercent)
+		warnings = append(warnings, limitWarning{strings.TrimSpace(full), fmt.Sprintf("%d%%", window.LeftPercent)})
+	}
+	return warnings
 }
 
 func (m *model) modeLabel(width int) (plain, styled string) {
@@ -250,43 +373,20 @@ func (m *model) modeLabel(width int) (plain, styled string) {
 	if cells(mode+arrow+pending) > width {
 		arrow = "→"
 	}
-	plain = mode + arrow + pending
+	from := mode
+	if cells(from+arrow+pending) > width {
+		from = ""
+	}
+	plain = from + arrow + pending
 	if cells(plain) > width {
 		plain = clip(plain, width)
 		return plain, styleAmberBold.Render(plain)
 	}
-	return plain, modeStyle(mode).Render(mode) + styleDim.Render(arrow) + styleAmberBold.Render(pending)
-}
-
-func (m *model) figures(budget int) (styled string, width int) {
-	quota := m.status.Quota
-	contextWidth := 0
-	if m.status.Context != "" {
-		contextWidth = 3 + cells(m.status.Context)
+	styled = styleDim.Render(arrow) + styleAmberBold.Render(pending)
+	if from != "" {
+		styled = modeStyle(from).Render(from) + styled
 	}
-	bothFitShort := contextWidth > 0 && contextWidth+3+cells(m.status.QuotaShort) <= budget
-	if 3+cells(quota) > budget || bothFitShort && contextWidth+3+cells(quota) > budget {
-		quota = m.status.QuotaShort
-	}
-	texts := [2]string{m.status.Context, quota}
-	high := [2]bool{m.status.ContextHigh, m.status.QuotaLow}
-	order := [2]int{0, 1}
-	if high[1] && !high[0] {
-		order = [2]int{1, 0}
-	}
-	var shown [2]string
-	for _, i := range order {
-		if texts[i] == "" || width+3+cells(texts[i]) > budget {
-			continue
-		}
-		style := styleDim
-		if high[i] {
-			style = styleAmberBold
-		}
-		width += 3 + cells(texts[i])
-		shown[i] = styleDim.Render(" · ") + style.Render(texts[i])
-	}
-	return shown[0] + shown[1], width
+	return plain, styled
 }
 
 func modeStyle(mode string) lipgloss.Style {

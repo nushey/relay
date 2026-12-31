@@ -83,7 +83,7 @@ func TestAgyACP(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer agy.Close()
-			if agy.ID() != "native-session" || agy.Model() != "chosen" || !reflect.DeepEqual(agy.models, []string{"default", "chosen"}) {
+			if agy.ID() != "native-session" || agy.Model() != "chosen" || len(agy.models) != 2 || agy.models[0].ID != "default" || agy.models[1].ID != "chosen" {
 				t.Fatalf("unexpected session %q, model %q, models %v", agy.ID(), agy.Model(), agy.models)
 			}
 			got, err := agy.Turn(t.Context(), "hello")
