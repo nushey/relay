@@ -346,6 +346,37 @@ func TestQuotaWarningOncePerReset(t *testing.T) {
 	}
 }
 
+func TestQuotaRefreshesAfterEveryTurn(t *testing.T) {
+	var out strings.Builder
+	a, _ := contextApp(t, tempStore(t, false), &out)
+	var status tui.Status
+	ui := captureUI(&out)
+	ui.Status = func(s tui.Status) { status = s }
+	a.setUI(ui)
+	fake := &quotaFake{results: map[string]harness.ProviderUsage{"fake": window(20, time.Time{})}}
+	a.usage = fake.query
+	defer a.limits.start(t.Context())()
+	a.warmQuota()
+	a.limits.checks.Wait()
+	if left, _ := firstQuota(status); left != 80 {
+		t.Fatalf("startup quota = %d", left)
+	}
+	fake.calls = nil
+	for _, used := range []int{30, 40} {
+		fake.results["fake"] = window(float64(used), time.Time{})
+		if err := a.chat(t.Context(), "go"); err != nil {
+			t.Fatal(err)
+		}
+		a.limits.checks.Wait()
+		if left, _ := firstQuota(status); left != 100-used {
+			t.Fatalf("quota after %d%% used = %d%% left", used, left)
+		}
+	}
+	if !slices.Equal(fake.calls, []string{"fake", "fake"}) {
+		t.Fatalf("post-turn checks = %q", fake.calls)
+	}
+}
+
 func TestQuotaChecksProvidersUsedByTheTurn(t *testing.T) {
 	var out strings.Builder
 	queued := false
@@ -367,15 +398,16 @@ func TestQuotaChecksProvidersUsedByTheTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.limits.checks.Wait()
-	}
-	slices.Sort(fake.calls)
-	if !slices.Equal(fake.calls, []string{"alt", "fake"}) {
-		t.Fatalf("checks within the interval = %q", fake.calls)
+		slices.Sort(fake.calls)
+		if !slices.Equal(fake.calls, []string{"alt", "fake"}) {
+			t.Fatalf("checks for one turn = %q", fake.calls)
+		}
+		fake.calls = nil
 	}
 	expire(a, "fake")
 	a.checkQuota("fake", "alt")
 	a.limits.checks.Wait()
-	if !slices.Equal(fake.calls, []string{"alt", "fake", "fake"}) {
+	if !slices.Equal(fake.calls, []string{"fake"}) {
 		t.Fatalf("checks after the interval = %q", fake.calls)
 	}
 }
@@ -821,7 +853,7 @@ func TestForcedRefreshWaitsForThePostTurnCheck(t *testing.T) {
 	}
 }
 
-func TestFirstUseDuringWarmingStillWarns(t *testing.T) {
+func TestTurnsDuringWarmingShareOneRefreshAndStillWarn(t *testing.T) {
 	var out strings.Builder
 	queued := false
 	a := fakeApp(t, tempStore(t, false), session.History{}, func(a *app, _ string) (string, error) {
@@ -835,30 +867,83 @@ func TestFirstUseDuringWarmingStillWarns(t *testing.T) {
 	a.setUI(captureUI(&out))
 	release := make(chan struct{})
 	var mu sync.Mutex
-	var calls []string
+	calls := map[string]int{}
 	a.usage = func(ctx context.Context, names []string) []harness.ProviderUsage {
+		name := names[0]
 		mu.Lock()
-		calls = append(calls, names...)
+		calls[name]++
+		first := calls[name] == 1
 		mu.Unlock()
+		if first {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil
+			}
+			return []harness.ProviderUsage{window(92, time.Time{})}
+		}
 		select {
 		case <-release:
-		case <-ctx.Done():
-			return nil
+		default:
+			t.Errorf("overlapping quota checks for %s", name)
 		}
-		result := window(92, time.Now().Add(time.Hour))
-		result.Provider = names[0]
-		return []harness.ProviderUsage{result}
+		return []harness.ProviderUsage{window(95, time.Time{})}
 	}
 	defer a.limits.start(t.Context())()
 	a.warmQuota()
-	if err := a.chat(t.Context(), "go"); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		queued = false
+		if err := a.chat(t.Context(), "go"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	close(release)
 	a.limits.checks.Wait()
-	slices.Sort(calls)
-	if !slices.Equal(calls, []string{"alt", "fake"}) || strings.Count(out.String(), "Warning: alt 5h quota has 8% left") != 1 {
-		t.Fatalf("calls = %q, output %q", calls, out.String())
+	if !maps.Equal(calls, map[string]int{"alt": 2, "fake": 2}) {
+		t.Fatalf("checks = %v", calls)
+	}
+	snapshot := a.limits.quotaSnapshot(time.Now())
+	for name := range calls {
+		quota := snapshot[name]
+		if quota.Remaining["5h"] != 5 || strings.Count(out.String(), "Warning: "+name+" 5h quota") != 1 {
+			t.Fatalf("quota for %s = %+v, output %q", name, quota, out.String())
+		}
+	}
+}
+
+func TestDelayedQuotaRefreshAfterModelSwitch(t *testing.T) {
+	var out strings.Builder
+	a, _ := contextApp(t, tempStore(t, false), &out)
+	var status tui.Status
+	ui := captureUI(&out)
+	ui.Status = func(s tui.Status) { status = s }
+	a.setUI(ui)
+	a.principal = func(_ context.Context, _, model, _ string) (harness.Agent, error) {
+		return &harnesstest.Agent{NativeID: "next", ModelName: model}, nil
+	}
+	alt := window(60, time.Time{})
+	alt.Provider = "alt"
+	a.recordUsage([]harness.ProviderUsage{alt})
+	started, release := make(chan struct{}), make(chan struct{})
+	a.usage = func(ctx context.Context, _ []string) []harness.ProviderUsage {
+		close(started)
+		select {
+		case <-release:
+			return []harness.ProviderUsage{window(20, time.Time{})}
+		case <-ctx.Done():
+			return nil
+		}
+	}
+	defer a.limits.start(t.Context())()
+	if err := a.chat(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	awaitProbe(t, started)
+	run(t, a, "/model alt/x")
+	close(release)
+	a.limits.checks.Wait()
+	if left, _ := firstQuota(status); status.Target != "alt/x" || left != 40 {
+		t.Fatalf("status after switch = %+v", status)
 	}
 }
 

@@ -136,7 +136,7 @@ Models that support reasoning effort prompt for a level after `/model`, `F2`, an
 On wide terminals, the right sidebar (`F4` toggle, `F6` focus) shows workspace, context usage, active-provider remaining quota, uncommitted changes, and configured routes, while the composer border pairs work and permission modes (`Code | ask`). When the sidebar is hidden, the footer surfaces compact amber warnings only when limits are approached. Warnings never switch or renew on their own:
 
 - **Context:** suggests `/renew` at 400,000 tokens or 80% of the model’s window.
-- **Quota:** checks at startup and after turns (at most every 5 minutes per CLI) and suggests `/model` at 10% or less left. Failed checks are silent; run `/usage` to inspect errors.
+- **Quota:** Relay checks quota at startup and after each turn for every CLI used in that turn. Turns that finish during a check share one follow-up check for that CLI. Relay suggests `/model` at 10% or less left. Automatic checks fail silently. Run `/usage` to inspect errors.
 
 When a quota limit pauses a turn or delegation, Relay opens a recovery menu (press `Esc` to stay paused, `/recover` to reopen). It keeps the pause across restarts and never retries automatically or undoes file edits.
 
