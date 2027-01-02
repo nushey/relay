@@ -104,7 +104,10 @@ func (a *app) runTurn(ctx context.Context, r turnRequest) error {
 		}
 	}
 	a.warnContext()
-	a.checkQuota(a.limits.takeUsed()...)
+	for _, name := range a.limits.takeUsed() {
+		a.limits.invalidate(name)
+		a.checkQuota(name)
+	}
 	return a.save()
 }
 
