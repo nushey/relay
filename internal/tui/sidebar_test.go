@@ -367,6 +367,24 @@ func TestSidebarContentColorsQuotaAndWarnsInAmberForContext(t *testing.T) {
 	assertContains(t, compactSidebarText(m), "Opus\nWeek", "5h [", "61%", "8%")
 }
 
+func TestSidebarRefreshesQuotaOnStatus(t *testing.T) {
+	m := sidebarModel(160, 24, Status{})
+	m.Update(statusMsg{Quota: quotaWindows(QuotaWindow{Label: "5-hour", LeftPercent: 80})})
+	before := sidebarText(m)
+	assertContains(t, before, "80%")
+	m.Update(statusMsg{Quota: quotaWindows(QuotaWindow{Label: "5-hour", LeftPercent: 8, Low: true})})
+	after := sidebarText(m)
+	assertContains(t, after, "8%")
+	assertOmits(t, after, "80%")
+	if strings.Count(after, "■") >= strings.Count(before, "■") {
+		t.Fatalf("quota bar did not shrink: %q", after)
+	}
+	press(m, tea.KeyF4)
+	assertContains(t, footerLine(m), "5-hour 8% left")
+	m.Update(statusMsg{Quota: quotaWindows(QuotaWindow{Label: "5-hour", LeftPercent: 7, Low: true})})
+	assertContains(t, footerLine(m), "5-hour 7% left")
+}
+
 func TestSidebarContentShortensPaths(t *testing.T) {
 	for _, test := range []struct {
 		path  string
